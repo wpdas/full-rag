@@ -1,0 +1,265 @@
+import { randomUUID } from "node:crypto";
+import { QdrantClient } from "@qdrant/js-client-rest";
+import type { FastifyInstance } from "fastify";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { buildApp } from "../../src/app.js";
+import { loadConfig } from "../../src/config.js";
+import { VectorStore, type VectorStoreOptions } from "../../src/services/vector-store.js";
+import { FakeEmbeddingProvider, makePdf } from "../helpers/fixtures.js";
+
+const KEYS = {
+	a: "key-of-tenant-a-0001",
+	b: "key-of-tenant-b-0002",
+	admin: "key-of-the-admin-003",
+};
+const url = process.env.QDRANT_URL ?? "http://localhost:6333";
+const apiKey = process.env.QDRANT_API_KEY;
+const collection = `test_${randomUUID()}`;
+const storeOptions: VectorStoreOptions = {
+	url,
+	apiKey,
+	collection,
+	embeddingModel: "fake",
+	dimensions: 256,
+};
+const qdrant = new QdrantClient({ url, ...(apiKey && { apiKey }), checkCompatibility: false });
+const embeddings = new FakeEmbeddingProvider();
+let app: FastifyInstance;
+
+beforeAll(async () => {
+	const store = new VectorStore(storeOptions);
+	await store.ensureCollection();
+	const config = loadConfig({
+		API_KEYS: `${KEYS.a}:tenant-a,${KEYS.b}:tenant-b,${KEYS.admin}:*`,
+		EMBEDDING_BASE_URL: "http://unused.test",
+		LOG_LEVEL: "silent",
+		CHUNK_MAX_CHARS: "100",
+		CHUNK_OVERLAP_CHARS: "20",
+		MAX_UPLOAD_MB: "0.1",
+	});
+	app = await buildApp({ config, store, embeddings });
+});
+afterAll(async () => {
+	await app?.close();
+	await qdrant.deleteCollection(collection);
+});
+beforeEach(() => {
+	embeddings.failing = false;
+	embeddings.calls = 0;
+});
+
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+async function call(method: Method, path: string, body?: object | FormData, key = KEYS.admin) {
+	const request = body instanceof FormData ? new Response(body) : null;
+	const response = await app.inject({
+		method,
+		url: path,
+		headers: {
+			"x-api-key": key,
+			...(request && { "content-type": request.headers.get("content-type") ?? "" }),
+		},
+		...(body && { payload: request ? Buffer.from(await request.arrayBuffer()) : (body as object) }),
+	});
+	return { status: response.statusCode, body: response.json() };
+}
+const create = async (tenant_id: string, content: string, extra = {}) =>
+	(await call("POST", "/v1/documents", { tenant_id, content, ...extra })).body;
+const search = async (tenant_id: string, query: string, key?: string) =>
+	(await call("POST", "/v1/retrieve", { tenant_id, query, score_threshold: 0.1 }, key)).body
+		.results;
+const pointsOf = async (tenant: string, docId: string) =>
+	(
+		await qdrant.count(collection, {
+			filter: {
+				must: [
+					{ key: "tenant_id", match: { value: tenant } },
+					{ key: "doc_id", match: { value: docId } },
+				],
+			},
+			exact: true,
+		})
+	).count;
+
+describe("access", () => {
+	it("requires a known key, but not for the health checks", async () => {
+		expect((await call("GET", "/v1/documents?tenant_id=x", undefined, "wrong")).status).toBe(401);
+		expect((await call("GET", "/health", undefined, "")).status).toBe(200);
+		expect((await call("GET", "/ready", undefined, "")).body).toEqual({ status: "ready" });
+	});
+
+	it("keeps a key within its tenant on every route", async () => {
+		const id = randomUUID();
+		const body = { tenant_id: "tenant-b", content: "x", query: "x" };
+		const { query, content, tenant_id } = body;
+		for (const response of [
+			await call("GET", "/v1/documents?tenant_id=tenant-b", undefined, KEYS.a),
+			await call("DELETE", `/v1/documents/${id}?tenant_id=tenant-b`, undefined, KEYS.a),
+			await call("POST", "/v1/documents", { tenant_id, content }, KEYS.a),
+			await call("PUT", `/v1/documents/${id}`, { tenant_id, content }, KEYS.a),
+			await call("POST", "/v1/retrieve", { tenant_id, query }, KEYS.a),
+		]) {
+			expect(response).toMatchObject({
+				status: 403,
+				body: { error: { code: "tenant_forbidden" } },
+			});
+		}
+		expect(embeddings.calls).toBe(0);
+	});
+});
+
+describe("isolation", () => {
+	it("never shows or changes documents of another tenant", async () => {
+		const secret = await create("tenant-a", "O limite secreto do cartão é 5000.");
+		await create("tenant-b", "O limite do cartão é 100.");
+
+		const found = await search("tenant-b", "limite secreto cartão", KEYS.b);
+		expect(found.map((r: { text: string }) => r.text)).toEqual(["O limite do cartão é 100."]);
+
+		const path = `/v1/documents/${secret.doc_id}`;
+		expect((await call("DELETE", `${path}?tenant_id=tenant-b`)).status).toBe(404);
+		expect((await call("PUT", path, { tenant_id: "tenant-b", content: "x" })).status).toBe(404);
+		expect(await pointsOf("tenant-a", secret.doc_id)).toBe(1);
+	});
+
+	it("is also enforced by Qdrant itself", async () => {
+		await expect(qdrant.scroll(collection, { limit: 1 })).rejects.toThrow();
+	});
+});
+
+describe("documents", () => {
+	it("goes through the whole life of a document", async () => {
+		const tenant = "life";
+		const created = await create(tenant, "Tarifa de saque internacional. ".repeat(20), {
+			title: "Tarifas",
+			source: "manual",
+		});
+		expect(created).toMatchObject({ title: "Tarifas", source: "manual", tenant_id: tenant });
+		expect(created.chunk_count).toBeGreaterThan(3);
+		expect(await pointsOf(tenant, created.doc_id)).toBe(created.chunk_count);
+
+		const [hit] = await search(tenant, "tarifa saque");
+		expect(Object.keys(hit).sort()).toEqual(
+			["chunk_index", "doc_id", "score", "source", "text", "title"].sort(),
+		);
+
+		const path = `/v1/documents/${created.doc_id}`;
+		const updated = await call("PUT", path, {
+			tenant_id: tenant,
+			content: "Novo prazo de estorno.",
+		});
+		expect(updated.status).toBe(200);
+		expect(updated.body).toMatchObject({
+			doc_id: created.doc_id,
+			title: "Tarifas",
+			created_at: created.created_at,
+			chunk_count: 1,
+		});
+		expect(await search(tenant, "tarifa saque")).toEqual([]);
+		expect(await search(tenant, "prazo estorno")).toHaveLength(1);
+
+		expect((await call("DELETE", `${path}?tenant_id=${tenant}`)).status).toBe(200);
+		expect(await pointsOf(tenant, created.doc_id)).toBe(0);
+		expect((await call("DELETE", `${path}?tenant_id=${tenant}`)).status).toBe(404);
+	});
+
+	it("keeps the previous version when the embedding fails", async () => {
+		const { doc_id } = await create("failing", "Versão original.");
+		embeddings.failing = true;
+		const body = { tenant_id: "failing", content: "Outra coisa." };
+		expect((await call("PUT", `/v1/documents/${doc_id}`, body)).status).toBe(502);
+		embeddings.failing = false;
+		expect(await search("failing", "versão original")).toHaveLength(1);
+	});
+
+	it("leaves one version after simultaneous updates", async () => {
+		const { doc_id } = await create("racing", "Início.");
+		const answers = await Promise.all(
+			Array.from({ length: 8 }, (_, i) =>
+				call("PUT", `/v1/documents/${doc_id}`, { tenant_id: "racing", content: `Versão ${i}.` }),
+			),
+		);
+		expect(answers.map(({ status }) => status)).toEqual(Array(8).fill(200));
+		expect(await pointsOf("racing", doc_id)).toBe(1);
+	});
+
+	it("lists each document once, in pages", async () => {
+		const long = "Uma frase qualquer para ocupar espaço. ".repeat(10);
+		const ids = [];
+		for (let i = 0; i < 5; i++) ids.push((await create("paged", long)).doc_id);
+
+		const seen: string[] = [];
+		let cursor: string | null = null;
+		do {
+			const query: string = cursor ? `&cursor=${cursor}` : "";
+			const { body } = await call("GET", `/v1/documents?tenant_id=paged&limit=2${query}`);
+			seen.push(...body.documents.map((d: { doc_id: string }) => d.doc_id));
+			cursor = body.next_cursor;
+		} while (cursor);
+		expect(seen.sort()).toEqual(ids.sort());
+	});
+});
+
+describe("uploads", () => {
+	const form = (data: string | Uint8Array<ArrayBuffer>, name: string, type: string) => {
+		const body = new FormData();
+		// The file goes first on purpose: the order of the parts must not matter.
+		body.append("file", new Blob([data], { type }), name);
+		body.append("tenant_id", "uploads");
+		return body;
+	};
+
+	it("indexes a PDF and a Markdown file", async () => {
+		const pdf = new Uint8Array(makePdf(["Fatura de dezembro"]));
+		const first = await call("POST", "/v1/documents", form(pdf, "fatura.pdf", "application/pdf"));
+		expect(first).toMatchObject({
+			status: 201,
+			body: { title: "fatura.pdf", source: "fatura.pdf" },
+		});
+		const md = form("# Metas", "metas.md", "application/octet-stream");
+		expect((await call("POST", "/v1/documents", md)).status).toBe(201);
+		expect(await search("uploads", "fatura dezembro")).toHaveLength(1);
+	});
+
+	it.each([
+		["a PDF without text", new Uint8Array(makePdf([])), "scan.pdf", 422, "no_text_found"],
+		["an unknown type", "x", "a.png", 415, "unsupported_media_type"],
+		["a large file", "x".repeat(200_000), "a.txt", 413, "payload_too_large"],
+	])("refuses %s", async (_name, data, name, status, code) => {
+		const response = await call("POST", "/v1/documents", form(data, name, ""));
+		expect(response).toMatchObject({ status, body: { error: { code } } });
+	});
+});
+
+describe("validation", () => {
+	it.each([
+		[{ content: "x" }],
+		[{ tenant_id: "v" }],
+		[{ tenant_id: "v", content: "x", url: "https://example.com" }],
+		[{ tenant_id: "bad tenant", content: "x" }],
+		[{ tenant_id: "v", url: "ftp://example.com" }],
+		[{ tenant_id: "v", content: "x", unknown: 1 }],
+	])("refuses %j", async (body) => {
+		const response = await call("POST", "/v1/documents", body);
+		expect(response).toMatchObject({ status: 400, body: { error: { code: "validation_error" } } });
+	});
+	it("refuses private URLs", async () => {
+		const body = { tenant_id: "v", url: "http://localhost:6333/collections" };
+		expect((await call("POST", "/v1/documents", body)).body.error.code).toBe("url_not_allowed");
+	});
+	it("serves the OpenAPI document", async () => {
+		const { body } = await call("GET", "/docs/json");
+		expect(Object.keys(body.paths)).toContain("/v1/retrieve");
+	});
+});
+
+describe("collection", () => {
+	it("accepts its own settings again and refuses another model or size", async () => {
+		await new VectorStore(storeOptions).ensureCollection();
+		await expect(
+			new VectorStore({ ...storeOptions, dimensions: 768 }).ensureCollection(),
+		).rejects.toThrow("768 dimensions");
+		await expect(
+			new VectorStore({ ...storeOptions, embeddingModel: "other" }).ensureCollection(),
+		).rejects.toThrow("cannot be compared");
+	});
+});

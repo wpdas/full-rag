@@ -1,0 +1,158 @@
+# System design
+
+Keep this document in step with the code: any change to the architecture updates it.
+
+## Components
+
+```mermaid
+flowchart LR
+    client["Client app or<br/>agent harness"]
+    subgraph api["Fastify API (rag-api)"]
+        auth["API key and<br/>tenant check"]
+        ingestion["Ingestion service"]
+        retrieval["Retrieval service"]
+        extractors["Extractors<br/>PDF, HTML, text"]
+        chunker["Chunker"]
+        store["Vector store"]
+    end
+    web["Public web"]
+    provider["Embedding provider<br/>(OpenAI-compatible)"]
+    qdrant[("Qdrant")]
+
+    client -->|"HTTP + x-api-key"| auth
+    auth --> ingestion
+    auth --> retrieval
+    auth -->|list| store
+    ingestion --> extractors
+    ingestion -->|"safeFetch"| web
+    ingestion --> chunker
+    ingestion --> provider
+    ingestion --> store
+    retrieval --> provider
+    retrieval --> store
+    store --> qdrant
+```
+
+The embedding model runs outside the Compose file, usually on a machine with a GPU, and is reached
+through `EMBEDDING_BASE_URL`.
+
+## Ingestion and update
+
+```mermaid
+sequenceDiagram
+    actor C as Client
+    participant A as API
+    participant E as Extractor
+    participant P as Embedding provider
+    participant Q as Qdrant
+
+    C->>A: POST /v1/documents or PUT /v1/documents/:doc_id
+    A->>A: Check key, tenant and body
+    opt PUT
+        A->>Q: Does the document exist in this tenant?
+        Q-->>A: No: answer 404
+    end
+    opt url
+        A->>A: Download with SSRF protection
+    end
+    A->>E: File or page
+    E-->>A: Text or Markdown
+    A->>A: Clean and split into chunks
+    loop Each batch of chunks
+        A->>P: POST /embeddings
+        P-->>A: Vectors
+    end
+    Note over A,Q: Nothing was written so far
+    A->>Q: Upsert the chunks with a new revision
+    opt PUT
+        A->>Q: Delete the chunks of the previous revisions
+    end
+    A-->>C: 201 or 200 with doc_id and chunk_count
+```
+
+## Retrieval
+
+```mermaid
+sequenceDiagram
+    actor C as Client
+    participant A as API
+    participant P as Embedding provider
+    participant Q as Qdrant
+
+    C->>A: POST /v1/retrieve (tenant_id, query, top_k, score_threshold)
+    A->>A: Check key, tenant and body
+    A->>P: Embed the query with the same model
+    P-->>A: Query vector
+    A->>Q: Nearest vectors with tenant_id = X and score >= threshold
+    Q-->>A: Chunks with payload and score
+    A-->>C: Passages in descending order of score, with their origin
+```
+
+## Data model
+
+One Qdrant point is one chunk. Its id is a random UUID.
+
+| Payload field | Index | Notes |
+| --- | --- | --- |
+| `tenant_id` | keyword, `is_tenant` | Isolation; also groups the vectors of a tenant on disk |
+| `doc_id` | keyword | Stable across updates |
+| `revision` | keyword | One indexing of the document |
+| `chunk_index` | integer | Position, from 0 |
+| `chunk_count`, `title`, `source` | | Repeated in every chunk, so a search needs no second read |
+| `text` | | The chunk itself |
+| `created_at`, `updated_at` | | ISO 8601, UTC |
+
+The collection keeps the name of the embedding model in its metadata.
+
+## Decisions
+
+**One collection for all tenants.** Each collection has a fixed cost in memory, and Qdrant recommends
+sharing one and filtering by payload when there are many tenants. The filter applies during the vector
+search, so `top_k` counts only results of the tenant.
+
+**Isolation in three layers.** Forgetting a filter is the typical flaw of a shared collection:
+
+1. Services accept only the `AuthorizedTenant` type, and only the access check produces it. A route
+   that skips the check does not compile.
+2. One function builds all the filters, and the tenant is not optional in it.
+3. The collection uses Qdrant's strict mode with `require_tenant_filter`, so the database refuses
+   searches and listings without a tenant. It does not cover writes or reads by point id; the service
+   does not read by point id.
+
+**Updates by revision.** Replacing chunks in place would mix versions if something failed halfway. The
+new revision is written completely before the previous one is removed, so a failure leaves the old
+version available.
+
+**Listing through chunk 0.** Qdrant has no `GROUP BY` for listings. As every document has exactly one
+chunk with index 0, filtering by it gives one point per document at the cost of an indexed filter.
+
+**Own chunker.** It is about a hundred lines, has no dependencies and can be explained. It slides a
+window over the text and cuts at the best boundary in its second half: paragraph, sentence, line, word.
+
+**The boot fails on a model mismatch.** The alternative is a service that is up and returns wrong
+results. See [MODELS.md](MODELS.md).
+
+**Snapshots for backups.** Copying the storage folder while Qdrant writes to it may give a corrupted
+copy. Its snapshot API does not have that problem.
+
+## Security
+
+- API keys come from the environment, are compared in constant time and are limited to tenants. A key
+  with `*` reaches all of them and is meant for administration.
+- URLs are only fetched from public addresses. The check happens in the DNS lookup of the connection
+  itself and again on each redirect. Size and time are limited, also after decompression.
+- Qdrant is published only on `127.0.0.1`. The API is too, unless `API_BIND` says otherwise.
+- Retrieved text is **untrusted input** for whoever puts it in a prompt: a document may contain
+  instructions aimed at the model. Applications should present it as data.
+
+## Known limits
+
+- **Ingestion is synchronous.** A large document keeps the request open while it is embedded.
+- **Simultaneous updates.** A lock in memory orders the updates of a document within one instance. With
+  several instances, two updates at the same moment may leave both versions; the next update or a
+  delete cleans them up. Neither can lose the document.
+- **Brief overlap in a `PUT`.** Between writing the new revision and deleting the previous one, a search
+  may return both, and the listing may show the document twice.
+- **A crash while writing** a document may leave part of its chunks. For a new document, delete the
+  `doc_id` shown by the listing and send it again; for an update, send it again.
+- **Tables and columns in PDFs** come out as lines of text, and scanned PDFs need OCR first.

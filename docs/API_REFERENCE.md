@@ -1,0 +1,199 @@
+# API reference
+
+Base URL: `http://localhost:3333`. The interactive version is at `/docs`, and the OpenAPI document at
+`/docs/json`.
+
+## Authentication
+
+Every `/v1` route needs the `x-api-key` header. Keys are set in `API_KEYS`, each with the tenants it may
+use. An unknown key gets 401; a known key asking for another tenant gets 403.
+
+## Endpoints
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /v1/documents` | Index a document |
+| `PUT /v1/documents/:doc_id` | Replace a document, keeping its id |
+| `GET /v1/documents?tenant_id=` | List documents |
+| `DELETE /v1/documents/:doc_id?tenant_id=` | Delete a document |
+| `POST /v1/retrieve` | Find passages for a question |
+| `GET /health` | Is the process up? No key needed |
+| `GET /ready` | Is Qdrant reachable? No key needed; 503 if not |
+
+### `POST /v1/documents`
+
+```ts
+z.strictObject({
+	tenant_id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
+	title: z.string().trim().min(1).max(500).optional(),
+	source: z.string().trim().min(1).max(2000).optional(),
+	content: z.string().min(1).optional(),
+	url: z.url({ protocol: /^https?$/ }).optional(),
+});
+```
+
+Send **exactly one** of `content`, `url` or a file. A file goes as `multipart/form-data` in the field
+`file`, with the other fields as form fields. Limit: `MAX_UPLOAD_MB`, 20 MB by default.
+
+Without `title`, the page title, file name or URL is used. Without `source`, the file name or URL, or
+`inline` for `content`.
+
+Answer, `201`:
+
+```json
+{
+	"doc_id": "0b9f4c1e-5a57-4a3e-9a0e-3f0f5d1c2b7a",
+	"tenant_id": "app-financeiro",
+	"title": "Tarifas",
+	"source": "manual-2026",
+	"chunk_count": 1,
+	"created_at": "2026-12-22T12:00:00.000Z",
+	"updated_at": "2026-12-22T12:00:00.000Z"
+}
+```
+
+The document can be searched as soon as the answer arrives.
+
+### `PUT /v1/documents/:doc_id`
+
+Same body and answer, with status `200`. The content is always replaced as a whole. `title` and `source`
+that are neither sent nor found in the new file or page keep their values. If it fails, the previous
+version stays.
+
+### `GET /v1/documents`
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `tenant_id` | required | |
+| `limit` | 50 | 1 to 100 |
+| `cursor` | | `next_cursor` of the previous page |
+
+```json
+{ "documents": [{ "doc_id": "...", "title": "...", "chunk_count": 1 }], "next_cursor": null }
+```
+
+Each document has the same fields as in the answer of `POST`. The order is stable but arbitrary. `null`
+means there are no more pages.
+
+### `DELETE /v1/documents/:doc_id`
+
+Answer, `200`: `{ "doc_id": "...", "deleted": true }`.
+
+### `POST /v1/retrieve`
+
+```ts
+z.strictObject({
+	tenant_id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
+	query: z.string().trim().min(1).max(4000),
+	top_k: z.number().int().min(1).max(50).default(5),
+	score_threshold: z.number().min(-1).max(1).default(0.5),
+});
+```
+
+Answer, `200`, best score first:
+
+```json
+{
+	"results": [
+		{
+			"text": "O saque internacional custa R$ 25,00.",
+			"score": 0.71,
+			"doc_id": "0b9f4c1e-5a57-4a3e-9a0e-3f0f5d1c2b7a",
+			"title": "Tarifas",
+			"source": "manual-2026",
+			"chunk_index": 0
+		}
+	]
+}
+```
+
+`score` is the cosine similarity; its usual range depends on the model. An empty list means that nothing
+reached `score_threshold`: say that the answer is not in the knowledge base, or try a lower threshold.
+
+## Errors
+
+```json
+{ "error": { "code": "validation_error", "message": "...", "details": [] } }
+```
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| 400 | `validation_error` | A field is missing or invalid; `details` says which when known |
+| 400 | `bad_request` | The body could not be read, for example malformed JSON |
+| 401 | `unauthorized` | Missing or unknown key |
+| 403 | `tenant_forbidden` | The key has no access to the tenant |
+| 404 | `document_not_found` | No such document **in this tenant** |
+| 404 | `route_not_found` | No such route |
+| 413 | `payload_too_large` | The body, file or page is over the limit |
+| 415 | `unsupported_media_type` | No extractor for this format |
+| 422 | `no_text_found` | Nothing to index, for example a scanned PDF |
+| 422 | `extraction_failed` | The file is corrupted or protected |
+| 422 | `url_not_allowed` | Not http(s), with credentials, or not a public address |
+| 422 | `url_fetch_failed` | The URL failed or took too long |
+| 502 | `embedding_provider_error` | The embedding server failed or is unreachable |
+| 502 | `embedding_provider_mismatch` | It returned vectors of another size or number |
+| 503 | `vector_store_unavailable` | Qdrant failed or is unreachable |
+| 500 | `internal_error` | Unexpected; see the logs |
+
+502 and 503 may be tried again, except `embedding_provider_mismatch`, which is a wrong setting.
+
+## Example: an agent looking after a knowledge base
+
+Needs `curl` and `jq`, and a key with access to `app-financeiro`.
+
+```bash
+export API=http://localhost:3333 TENANT=app-financeiro
+export API_KEY=<your key>
+rag() { curl -sS -H "x-api-key: $API_KEY" "$@"; }
+json() { rag -H 'content-type: application/json' "$@"; }
+```
+
+**1. See what is already there**, to avoid duplicates:
+
+```bash
+rag "$API/v1/documents?tenant_id=$TENANT" | jq
+```
+
+**2. Add a text** and keep its id:
+
+```bash
+DOC_ID=$(json "$API/v1/documents" -d '{
+  "tenant_id": "app-financeiro",
+  "title": "Tarifas do cartão",
+  "source": "manual-2026",
+  "content": "O saque internacional custa R$ 25,00 por operação.\n\nA anuidade é gratuita para gastos acima de R$ 1.000,00 por mês."
+}' | jq -r .doc_id)
+```
+
+**3. Add a file and a page:**
+
+```bash
+printf '# Contestação\n\nUma compra pode ser contestada em até 90 dias pelo aplicativo.\n' > contestacao.md
+rag "$API/v1/documents" -F "tenant_id=$TENANT" -F "file=@contestacao.md" | jq
+json "$API/v1/documents" -d '{"tenant_id":"app-financeiro","url":"https://example.com"}' | jq
+```
+
+**4. Ask a question:**
+
+```bash
+json "$API/v1/retrieve" -d '{
+  "tenant_id": "app-financeiro",
+  "query": "quanto pago para sacar dinheiro fora do Brasil?",
+  "top_k": 3
+}' | jq
+```
+
+**5. Correct the document** when the fee changes:
+
+```bash
+json -X PUT "$API/v1/documents/$DOC_ID" -d '{
+  "tenant_id": "app-financeiro",
+  "content": "O saque internacional custa R$ 30,00 por operação a partir de janeiro."
+}' | jq
+```
+
+**6. Remove it** when it no longer applies:
+
+```bash
+rag -X DELETE "$API/v1/documents/$DOC_ID?tenant_id=$TENANT" | jq
+```

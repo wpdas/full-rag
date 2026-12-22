@@ -1,0 +1,67 @@
+# full-rag
+
+A white-label RAG (Retrieval-Augmented Generation) microservice. Several applications share one
+deployment, each with its own isolated knowledge base. They send documents as files, URLs or text, and
+ask questions; the service returns the most relevant passages with their origin, ready to be cited by
+an LLM or an agent.
+
+- **Multi-tenant**: each API key is limited to its tenants, and Qdrant itself refuses reads without one
+- **Bring your own model**: any OpenAI-compatible embedding server; `bge-m3` by default, chosen for Portuguese
+- **PDF, HTML, Markdown and text**, with a registry to add more formats
+- **Safe updates**: the previous version of a document stays until the new one is indexed
+
+Stack: Node.js 22+, TypeScript, Fastify, Zod, Qdrant, Docker.
+
+## Getting started
+
+You need Docker and an embedding server. With [llama.cpp](https://github.com/ggml-org/llama.cpp):
+
+```bash
+llama-server -m bge-m3-Q8_0.gguf --embedding --pooling cls \
+  -c 8192 -b 8192 -ub 8192 --host 0.0.0.0 --port 8081
+```
+
+Other servers and models are in [docs/MODELS.md](docs/MODELS.md). Then:
+
+```bash
+cp .env.example .env
+# Set API_KEYS (for example my-long-random-key:app-financeiro) and EMBEDDING_BASE_URL.
+# If the model runs on this same machine, use http://host.docker.internal:8081/v1 for `make up`
+# and http://localhost:8081/v1 for `make dev`.
+make up
+```
+
+The API is at `http://localhost:3333` and its interactive reference at `http://localhost:3333/docs`.
+
+```bash
+export API_KEY=my-long-random-key
+
+curl -s localhost:3333/v1/documents -H "x-api-key: $API_KEY" -H 'content-type: application/json' \
+  -d '{"tenant_id":"app-financeiro","title":"Tarifas","content":"O saque internacional custa R$ 25,00."}'
+
+curl -s localhost:3333/v1/retrieve -H "x-api-key: $API_KEY" -H 'content-type: application/json' \
+  -d '{"tenant_id":"app-financeiro","query":"quanto custa sacar no exterior?"}'
+```
+
+## Development
+
+`pnpm install`, then `make dev`. Run `make check` and `make test-integration` before finishing a change;
+`make` lists every command.
+
+**Backups.** `make backup` saves a consistent snapshot in `backups/` without stopping the service, and
+`make restore FILE=backups/<name>.snapshot` puts it back. They only cover the collection in use.
+
+**Production.** The API is stateless, but see [the limits of running several
+instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS in front of it, set `QDRANT_API_KEY`, and turn
+off `ENABLE_API_DOCS` if the reference should not be public.
+
+## Documentation
+
+| Document | Content |
+| --- | --- |
+| [System design](docs/SYSTEM_DESIGN.md) | Components, flows and decisions |
+| [API reference](docs/API_REFERENCE.md) | Endpoints, schemas, errors and `curl` examples |
+| [Models](docs/MODELS.md) | Embedding models and how to change them |
+| [Extractors](docs/EXTRACTORS.md) | File formats and how to add one |
+| [Roadmap](ROADMAP.md) | What comes next |
+| [AGENTS.md](AGENTS.md) | Rules for coding agents and contributors |
