@@ -4,6 +4,7 @@ import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import { promisify } from "node:util";
 import { brotliDecompress, gunzip, inflate } from "node:zlib";
+import { VERSION } from "../version.js";
 import { AppError } from "./errors.js";
 
 /**
@@ -151,7 +152,7 @@ function request(
 				agent: false,
 				...(!options.allowPrivateHosts && { lookup: publicOnlyLookup }),
 				headers: {
-					"user-agent": "full-rag/0.1",
+					"user-agent": `full-rag/${VERSION}`,
 					accept: "text/html,application/pdf,text/markdown,text/plain;q=0.9,*/*;q=0.1",
 					"accept-encoding": "gzip, deflate, br",
 				},

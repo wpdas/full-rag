@@ -20,6 +20,7 @@ import { IngestionService } from "./services/ingestion.js";
 import { RetrievalService } from "./services/retrieval.js";
 import type { VectorStore } from "./services/vector-store.js";
 import { safeFetch } from "./utils/safe-fetch.js";
+import { VERSION } from "./version.js";
 
 export interface AppDependencies {
 	config: Config;
@@ -49,7 +50,7 @@ export async function buildApp({
 	if (config.ENABLE_API_DOCS) {
 		await app.register(swagger, {
 			openapi: {
-				info: { title: "full-rag", version: "0.1.0", description: "Multi-tenant RAG service" },
+				info: { title: "full-rag", version: VERSION, description: "Multi-tenant RAG service" },
 				components: {
 					securitySchemes: { apiKey: { type: "apiKey", in: "header", name: "x-api-key" } },
 				},

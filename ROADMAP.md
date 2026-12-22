@@ -37,11 +37,8 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 
 ## Next: releases and distribution
 
-- [ ] **Versioned releases**
-  - decide the trigger: a release made by hand, or one for every change that reaches `main`;
-  - semantic versions, with a Git tag, a GitHub release and its notes;
-  - one source for the version: today it is repeated in `package.json`, the OpenAPI document and the
-    user agent of `safeFetch`.
+- [x] **Versioned releases**, made on request with `make release` or the `/release` skill: semantic
+  version, Git tag and GitHub release with notes. `package.json` is the only source of the version
 - [ ] **Self-update on the host**: a script that checks for a new version, downloads it and restarts the
   service. Depends on the releases above.
   - follow releases, not every commit;
@@ -71,6 +68,7 @@ The first consumer is planned to be **Finnu**, a personal finance assistant.
 2. [ ] Implement the server over the existing services, without duplicating rules
 3. [ ] Optional traditional function calling, for clients that cannot run code
 4. [ ] Connect Finnu
+5. [ ] Present the feature in the README: what Code Mode is, how to connect an agent, and an example
 
 ## Future
 

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help up down restart build logs ps db-only dev check typecheck lint test test-integration backup restore
+.PHONY: help up down restart build logs ps db-only dev check typecheck lint test test-integration backup restore release release-notes
 
 help: ## Show this list
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -50,6 +50,15 @@ test: ## Unit tests
 
 test-integration: db-only ## Tests against a real Qdrant, in temporary collections
 	pnpm test:integration
+
+##@ Release
+
+release: ## Publish a version: make release VERSION=0.2.0 [TITLE="..."] [NOTES=file.md] [YES=1]
+	@# make exports the variables given on its command line, so quotes in a title are safe.
+	@scripts/release.sh publish
+
+release-notes: ## Show the notes that would be generated from the commits
+	@scripts/release.sh notes
 
 ##@ Data
 

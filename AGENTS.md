@@ -31,6 +31,7 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 | `make test-integration` | Tests against a real Qdrant (needs Docker) |
 | `make dev` | API on this machine with reload, Qdrant in Docker |
 | `make up` / `make down` | Everything in Docker / stop, keeping the data |
+| `make release VERSION=x.y.z` | Publish a version. Only when the user asks; prefer the `release` skill |
 | `pnpm format` | Fix formatting and import order |
 
 `make` alone lists the rest.
@@ -69,3 +70,9 @@ In the same change:
 - extractors or cleaning -> `docs/EXTRACTORS.md`;
 - models or embedding settings -> `docs/MODELS.md`;
 - environment variables -> `.env.example`.
+
+## Commits and releases
+
+- Commit subjects follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`...), with `!` for a
+  breaking change. The release notes are generated from them.
+- `package.json` is the only place that holds the version, and only `make release` changes it.

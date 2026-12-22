@@ -48,6 +48,10 @@ curl -s localhost:3333/v1/retrieve -H "x-api-key: $API_KEY" -H 'content-type: ap
 `pnpm install`, then `make dev`. Run `make check` and `make test-integration` before finishing a change;
 `make` lists every command.
 
+**Releases.** `make release VERSION=0.2.0` runs all checks, updates the version, tags it and publishes the
+release on GitHub, with notes made from the commits. With Claude Code, `/release` also suggests the
+version and writes better notes. It needs the [GitHub CLI](https://cli.github.com).
+
 **Backups.** `make backup` saves a consistent snapshot in `backups/` without stopping the service, and
 `make restore FILE=backups/<name>.snapshot` puts it back. They only cover the collection in use.
 
