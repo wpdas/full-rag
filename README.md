@@ -1,4 +1,9 @@
-# full-rag
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="Full RAG" width="420">
+  </picture>
+</h1>
 
 A white-label RAG (Retrieval-Augmented Generation) microservice. Several applications share one
 deployment, each with its own isolated knowledge base. They send documents as files, URLs or text, and

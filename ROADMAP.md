@@ -45,7 +45,7 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
   - save a snapshot (`make backup`) before updating;
   - check `/ready` afterwards, and go back to the previous version if it fails;
   - never touch `.env` or the data volume, and warn when a release needs new settings or reindexing.
-- [ ] **Logo**, at the top of the README
+- [x] **Logo**, at the top of the README
 
 ## Next: agent integration through MCP (Code Mode)
 

@@ -1,4 +1,4 @@
-# full-rag: instructions for coding agents
+# Full RAG: instructions for coding agents
 
 White-label, multi-tenant RAG microservice. Applications send documents and ask questions; the
 service returns the passages that answer them, with their origin. It does not generate text.

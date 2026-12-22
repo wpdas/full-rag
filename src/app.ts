@@ -50,7 +50,7 @@ export async function buildApp({
 	if (config.ENABLE_API_DOCS) {
 		await app.register(swagger, {
 			openapi: {
-				info: { title: "full-rag", version: VERSION, description: "Multi-tenant RAG service" },
+				info: { title: "Full RAG", version: VERSION, description: "Multi-tenant RAG service" },
 				components: {
 					securitySchemes: { apiKey: { type: "apiKey", in: "header", name: "x-api-key" } },
 				},
