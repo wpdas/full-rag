@@ -35,6 +35,21 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
   - What happens if the process dies in the middle of an update?
 - [ ] Write down what was learned and turn weak spots into issues
 
+## Next: releases and distribution
+
+- [ ] **Versioned releases**
+  - decide the trigger: a release made by hand, or one for every change that reaches `main`;
+  - semantic versions, with a Git tag, a GitHub release and its notes;
+  - one source for the version: today it is repeated in `package.json`, the OpenAPI document and the
+    user agent of `safeFetch`.
+- [ ] **Self-update on the host**: a script that checks for a new version, downloads it and restarts the
+  service. Depends on the releases above.
+  - follow releases, not every commit;
+  - save a snapshot (`make backup`) before updating;
+  - check `/ready` afterwards, and go back to the previous version if it fails;
+  - never touch `.env` or the data volume, and warn when a release needs new settings or reindexing.
+- [ ] **Logo**, at the top of the README
+
 ## Next: agent integration through MCP (Code Mode)
 
 An MCP server for agents to search and manage the knowledge base. A conventional server describes every
