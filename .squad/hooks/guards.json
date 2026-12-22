@@ -46,34 +46,16 @@
   },
   "developer": {
     "shell": [
-      "pnpm test",
-      "pnpm lint",
-      "pnpm typecheck",
-      "pnpm format",
-      "pnpm build",
-      "make check",
-      "make test-integration",
-      "cd",
+      "opencode run",
+      "mkdir",
       "git status",
-      "git diff",
-      "git log",
-      "git show",
-      "git rev-parse",
-      "git branch",
       "ls",
-      "pwd",
-      "cat",
-      "head",
-      "tail",
-      "wc",
-      "rg",
-      "grep",
-      "git add",
-      "git commit",
-      "git switch",
-      "git checkout"
+      "cat"
     ],
-    "edit": "all"
+    "edit": [
+      ".squad/runs/**"
+    ],
+    "env": []
   },
   "qa": {
     "shell": [
