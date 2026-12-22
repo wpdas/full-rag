@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "project": {
+    "name": "acme-web",
+    "docsLanguage": "en",
+    "commands": {
+      "install": "npm ci",
+      "build": "npm run build",
+      "test": "npm test",
+      "lint": "npm run lint",
+      "typecheck": "npx tsc --noEmit",
+      "e2e": "npx playwright test",
+      "screenshot": "npx playwright screenshot"
+    },
+    "testGlobs": ["**/*.test.ts", "**/*.spec.ts", "e2e/**"],
+    "extraAllowedCommands": []
+  },
+  "harnesses": ["claude-code", "opencode"],
+  "rigor": "light",
+  "limits": { "maxReviewCycles": 3 },
+  "defaultAgent": false,
+  "evidence": { "screens": "ui", "commit": false },
+  "tracker": {
+    "type": "github",
+    "access": "cli",
+    "project": "acme/acme-web",
+    "baseBranch": "main",
+    "autoComment": false,
+    "createMissing": true
+  },
+  "roles": {
+    "coordinator": {
+      "models": { "claude-code": "opus", "opencode": "anthropic/claude-opus-5-5" }
+    },
+    "analyst": {
+      "enabled": false
+    },
+    "developer": {
+      "models": {
+        "claude-code": { "via": "opencode", "model": "ollama/qwen3-coder" },
+        "opencode": "ollama/qwen3-coder"
+      }
+    },
+    "qa": {
+      "models": { "claude-code": "sonnet", "opencode": "anthropic/claude-sonnet-5-5" }
+    },
+    "reviewer": {
+      "models": { "claude-code": "opus", "opencode": "openai/<gpt-model-id>" }
+    },
+    "documenter": {
+      "models": { "claude-code": "haiku", "opencode": "anthropic/claude-haiku-5-5" }
+    }
+  }
+}

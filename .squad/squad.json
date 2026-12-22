@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "project": {
+    "name": "full-rag",
+    "docsLanguage": "en",
+    "commands": {
+      "install": "pnpm install",
+      "build": "pnpm build",
+      "test": "pnpm test",
+      "lint": "pnpm lint",
+      "typecheck": "pnpm typecheck",
+      "format": "pnpm format",
+      "e2e": "make test-integration"
+    },
+    "testGlobs": ["test/**"],
+    "extraAllowedCommands": ["make check", "make test-integration"]
+  },
+  "harnesses": ["claude-code", "opencode"],
+  "rigor": "light",
+  "limits": { "maxReviewCycles": 3 },
+  "defaultAgent": false,
+  "evidence": { "screens": "ui", "commit": false },
+  "tracker": {
+    "type": "github",
+    "access": "cli",
+    "project": "wpdas/full-rag",
+    "baseBranch": "main",
+    "autoComment": false,
+    "createMissing": true
+  },
+  "roles": {
+    "coordinator": {
+      "models": { "claude-code": "opus", "opencode": "basalt/qwen4" }
+    },
+    "analyst": {
+      "models": { "claude-code": "sonnet", "opencode": { "via": "claude-code", "model": "sonnet" } }
+    },
+    "developer": {
+      "models": { "claude-code": "opus", "opencode": "basalt/qwen4" }
+    },
+    "qa": {
+      "models": { "claude-code": "sonnet", "opencode": { "via": "claude-code", "model": "sonnet" } }
+    },
+    "reviewer": {
+      "models": { "claude-code": "opus", "opencode": { "via": "claude-code", "model": "opus" } }
+    }
+  }
+}

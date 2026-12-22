@@ -5,3 +5,6 @@ backups/
 *.log
 .DS_Store
 coverage/
+
+# agent-squad run state
+.squad/runs/

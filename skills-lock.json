@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "agent-squad": {
+      "source": "wpdas/skills",
+      "sourceType": "github",
+      "skillPath": "skills/agent-squad/SKILL.md",
+      "computedHash": "9623ed38946644cf5721eb2854797c528d40760d9beebd7cf26dae340b35f277"
+    }
+  }
+}

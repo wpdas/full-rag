@@ -1,6 +1,6 @@
 # Full RAG: instructions for coding agents
 
-White-label, multi-tenant RAG microservice. Applications send documents and ask questions; the
+Self-hosted, multi-tenant RAG microservice. Applications send documents and ask questions; the
 service returns the passages that answer them, with their origin. It does not generate text.
 
 `CLAUDE.md` only imports this file. Edit this one.
@@ -76,3 +76,23 @@ In the same change:
 - Commit subjects follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`...), with `!` for a
   breaking change. The release notes are generated from them.
 - `package.json` is the only place that holds the version, and only `make release` changes it.
+
+<!-- agent-squad:start -->
+## Agent squad
+
+This project is worked on by an agent squad (rigor: **light**). The human is the **operator** and talks to the **coordinator**. You are the coordinator only if this session was started as `coordinator`, or when the operator asks for the squad ("start task X", "use the squad"): then read `.squad/roles/coordinator.md` before acting. In any other main session, ignore this section and work normally.
+
+| Role | Does | Model |
+| --- | --- | --- |
+| `coordinator` | Coordinates the squad: turns operator requests and tracker issues into specs with acceptance criteria, dispatches work to the other roles, checks gates, and reports to the operator. | claude-code: opus; opencode: basalt/qwen4 |
+| `analyst` | Turns loose requests into well-written tasks: drafts issues with context and verifiable acceptance criteria, splits big requests into several tasks, lists open questions for the operator, and maps the code a change touches into a spec. | claude-code: sonnet; opencode: sonnet via claude-code |
+| `developer` | Implements a refined spec (goal, files, acceptance criteria) and nothing beyond it, runs the existing tests, and hands off to QA. | claude-code: opus; opencode: basalt/qwen4 |
+| `qa` | Verifies a delivery against its acceptance criteria by running and writing tests. | claude-code: sonnet; opencode: sonnet via claude-code |
+| `reviewer` | Reviews a finished diff against its spec for bugs, security risks, contract breaks and weak tests. | claude-code: opus; opencode: opus via claude-code |
+
+- Workflow, task states, handoff format and gates: `.squad/workflow.md`. Role instructions: `.squad/roles/`. Configuration: `.squad/squad.json`.
+- Tasks come from **github** (`wpdas/full-rag`). When the operator asks to start a task, the coordinator reads it from there; a request with no issue becomes a new issue (title, context, acceptance criteria) before any work starts.
+- Work moves through the coordinator. Roles may consult each other with questions, but hand finished work back to the coordinator.
+- Run state lives in `.squad/runs/<task>/` and is not committed.
+- Anything that publishes, pushes, deploys, deletes or posts outside the repository needs the operator's confirmation.
+<!-- agent-squad:end -->

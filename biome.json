@@ -1,6 +1,18 @@
 {
 	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-	"files": { "includes": ["**", "!dist", "!node_modules", "!backups", "!**/*.md"] },
+	"files": {
+		"includes": [
+			"**",
+			"!dist",
+			"!node_modules",
+			"!backups",
+			"!.agents",
+			"!.claude",
+			"!.squad",
+			"!skills-lock.json",
+			"!**/*.md"
+		]
+	},
 	"formatter": { "indentStyle": "tab", "lineWidth": 100 },
 	"linter": { "enabled": true }
 }
