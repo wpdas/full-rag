@@ -47,28 +47,13 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
   - never touch `.env` or the data volume, and warn when a release needs new settings or reindexing.
 - [x] **Logo**, at the top of the README
 
-## Next: agent integration through MCP (Code Mode)
+## Next: connecting applications
 
-An MCP server for agents to search and manage the knowledge base. A conventional server describes every
-operation as a tool, and all those schemas occupy the context on every turn. In **Code Mode** the server
-exposes a couple of small tools, and the agent writes code against a typed SDK. It loads only the
-definitions it needs, and can filter or combine results in the code instead of in the conversation.
-
-The first consumer is planned to be **Finnu**, a personal finance assistant.
-
-1. [ ] **Design the interface** before any code, in `docs/MCP_DESIGN.md`:
-   - the tools: likely `search_api` (find SDK definitions) and `execute` (run a script);
-   - the SDK the scripts see: `retrieve`, `documents.list`, `documents.create`, ...;
-   - the sandbox: no network or file access except the SDK, with limits of time, memory and output;
-   - identity: the tenant comes from the credential, never from the script;
-   - safety: reading and writing as separate permissions, and confirmation before deleting;
-   - how it fits Finnu: a separate MCP server next to the one of the app, or a retrieval service that
-     the app calls;
-   - how to measure the gain: tokens per task compared with one tool per endpoint.
-2. [ ] Implement the server over the existing services, without duplicating rules
-3. [ ] Optional traditional function calling, for clients that cannot run code
-4. [ ] Connect Finnu
-5. [ ] Present the feature in the README: what Code Mode is, how to connect an agent, and an example
+- [ ] **Integration guide**, linked from the README: an HTTPS address with TLS in front of the API, Qdrant
+  kept private with `QDRANT_API_KEY` set, one key limited to the tenant of each application, and calls
+  made from the application's server so that the key never reaches a browser or a mobile app
+- [ ] **Method to evaluate the answers**: real questions with the passages expected for each one, including
+  questions that the documents do not answer, used to choose `score_threshold` and `top_k`
 
 ## Future
 
@@ -79,3 +64,5 @@ The first consumer is planned to be **Finnu**, a personal finance assistant.
 - [ ] Rate limits and quotas per key
 - [ ] More extractors: DOCX, CSV, Notion, and OCR for scanned PDFs
 - [ ] Optional generation endpoint, using the reserved `LLM_*` settings
+- [ ] **MCP server** for agents such as Claude Code, possibly in Code Mode. The design is ready in
+  [docs/plans/MCP_DESIGN.md](docs/plans/MCP_DESIGN.md)
