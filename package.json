@@ -2,7 +2,7 @@
 	"name": "full-rag",
 	"version": "0.1.0",
 	"private": true,
-	"description": "White-label, multi-tenant RAG microservice",
+	"description": "Self-hosted, multi-tenant RAG microservice",
 	"type": "module",
 	"packageManager": "pnpm@10.33.0",
 	"engines": {

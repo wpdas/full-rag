@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-A white-label RAG (Retrieval-Augmented Generation) microservice. Several applications share one
+A self-hosted, multi-tenant RAG (Retrieval-Augmented Generation) microservice. Several applications share one
 deployment, each with its own isolated knowledge base. They send documents as files, URLs or text, and
 ask questions; the service returns the most relevant passages with their origin, ready to be cited by
 an LLM or an agent.

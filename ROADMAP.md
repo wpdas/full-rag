@@ -2,7 +2,7 @@
 
 Update this file whenever a phase advances or the architecture changes.
 
-## Current phase: white-label core REST API
+## Current phase: core REST API
 
 - [x] Multi-tenant ingestion of PDF, HTML, Markdown and text, by file, URL or content
 - [x] Own chunker with overlap
