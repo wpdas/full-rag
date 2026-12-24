@@ -1,0 +1,74 @@
+import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
+import { z } from "zod";
+import {
+	type AdminSessions,
+	adminCookie,
+	clearedAdminCookie,
+	createAdminSessionHook,
+	createSameOriginHook,
+	LoginRateLimitedError,
+	originIsSecure,
+	readAdminCookie,
+} from "../middlewares/admin-session.js";
+import { AppError } from "../utils/errors.js";
+
+const loginBody = z.strictObject({ key: z.string().min(1).max(500) });
+
+/**
+ * The routes of the panel, registered under /admin/api only when ENABLE_ADMIN is true.
+ *
+ * Everything here answers with tenant data or a session cookie: the whole plugin refuses
+ * foreign origins on state-changing methods, and no layer may cache the answers.
+ */
+export const adminRoutes: FastifyPluginAsyncZod<{ sessions: AdminSessions }> = async (
+	app,
+	{ sessions },
+) => {
+	app.decorateRequest("adminSession", false);
+	app.addHook("onRequest", createSameOriginHook());
+	app.addHook("onSend", async (_request, reply) => {
+		reply.header("cache-control", "no-store");
+	});
+
+	app.post(
+		"/session",
+		{
+			// The body is one short string; a small limit turns an oversized body away early.
+			bodyLimit: 4096,
+			schema: { hide: true, body: loginBody },
+		},
+		async (request, reply) => {
+			let token: string | null;
+			try {
+				token = sessions.login(request.body.key);
+			} catch (error) {
+				// The error handler builds the 429 body; the route adds the seconds to wait.
+				if (error instanceof LoginRateLimitedError) {
+					reply.header("retry-after", String(error.retryAfterSeconds));
+				}
+				throw error;
+			}
+			if (token === null) {
+				throw new AppError(401, "unauthorized", "The admin key is not valid.");
+			}
+			reply.header("set-cookie", adminCookie(token, originIsSecure(request.headers.origin)));
+			return reply.code(204).send();
+		},
+	);
+
+	// The inner scope: every route below it requires a session. Part B adds its routes here, so
+	// none of them can be left without a session.
+	await app.register(async (admin) => {
+		admin.addHook("onRequest", createAdminSessionHook(sessions));
+
+		admin.get("/session", { schema: { hide: true } }, async (_request, reply) =>
+			reply.code(204).send(),
+		);
+
+		admin.delete("/session", { schema: { hide: true } }, async (request, reply) => {
+			sessions.logout(readAdminCookie(request.headers.cookie));
+			reply.header("set-cookie", clearedAdminCookie(originIsSecure(request.headers.origin)));
+			return reply.code(204).send();
+		});
+	});
+};

@@ -97,10 +97,28 @@ const envSchema = z
 
 		// Requests per API key per minute on /v1. 0 turns the limit off.
 		RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(300),
+
+		// Admin panel at /admin. Off by default; the refine below checks ADMIN_KEY only when on.
+		ENABLE_ADMIN: flag(false),
+		ADMIN_KEY: z.string().optional(),
 	})
 	.refine((env) => env.CHUNK_OVERLAP_CHARS <= env.CHUNK_MAX_CHARS / 2, {
 		path: ["CHUNK_OVERLAP_CHARS"],
 		message: "must be at most half of CHUNK_MAX_CHARS",
+	})
+	.superRefine((env, ctx) => {
+		// The admin key is checked only when the panel is on, and the message never contains
+		// the key: configuration errors end up in logs.
+		if (!env.ENABLE_ADMIN) return;
+		const issue = (message: string) =>
+			ctx.addIssue({ code: "custom", path: ["ADMIN_KEY"], message });
+		if (!env.ADMIN_KEY) {
+			issue("is required when ENABLE_ADMIN is true");
+		} else if (env.ADMIN_KEY.length < 24) {
+			issue("must have at least 24 characters");
+		} else if (env.API_KEYS.some(({ key }) => key === env.ADMIN_KEY)) {
+			issue("must differ from every key in API_KEYS");
+		}
 	});
 
 export type Config = z.infer<typeof envSchema>;

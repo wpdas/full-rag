@@ -53,3 +53,52 @@ describe("loadConfig", () => {
 		});
 	});
 });
+
+const ADMIN_KEY = "admin-panel-key-0123456789abcdef"; // 32 characters
+const SHORT_ADMIN_KEY = "admin-panel-key-0123456"; // 23 characters, one short
+
+describe("the admin panel setting", () => {
+	it("is off by default and reads the key when on", () => {
+		expect(loadConfig({ ...env })).toMatchObject({ ENABLE_ADMIN: false });
+		expect(loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY })).toMatchObject({
+			ENABLE_ADMIN: true,
+			ADMIN_KEY,
+		});
+	});
+	it("does not check ADMIN_KEY at all when the panel is off", () => {
+		expect(() => loadConfig({ ...env, ADMIN_KEY: SHORT_ADMIN_KEY })).not.toThrow();
+		expect(() => loadConfig({ ...env, ENABLE_ADMIN: "false", ADMIN_KEY })).not.toThrow();
+		expect(() => loadConfig({ ...env, ENABLE_ADMIN: "false", ADMIN_KEY: KEY })).not.toThrow();
+	});
+	it("stops the boot for a missing or empty key", () => {
+		expect(() => loadConfig({ ...env, ENABLE_ADMIN: "true" })).toThrow("ADMIN_KEY");
+		expect(() => loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: "" })).toThrow("ADMIN_KEY");
+	});
+	it("stops the boot for a key shorter than 24 characters, without showing it", () => {
+		expect(() => loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: SHORT_ADMIN_KEY })).toThrow(
+			"ADMIN_KEY",
+		);
+		try {
+			loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: SHORT_ADMIN_KEY });
+		} catch (error) {
+			expect(String(error)).not.toContain(SHORT_ADMIN_KEY);
+		}
+	});
+	it("accepts exactly 24 characters", () => {
+		expect(loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: "x".repeat(24) })).toMatchObject({
+			ENABLE_ADMIN: true,
+			ADMIN_KEY: "x".repeat(24),
+		});
+	});
+	it("stops the boot for a key that repeats one of API_KEYS, without showing it", () => {
+		const keys = `${KEY}:app-financeiro,${ADMIN_KEY}:*`;
+		expect(() => loadConfig({ ...env, API_KEYS: keys, ENABLE_ADMIN: "true", ADMIN_KEY })).toThrow(
+			"ADMIN_KEY",
+		);
+		try {
+			loadConfig({ ...env, API_KEYS: keys, ENABLE_ADMIN: "true", ADMIN_KEY });
+		} catch (error) {
+			expect(String(error)).not.toContain(ADMIN_KEY);
+		}
+	});
+});
