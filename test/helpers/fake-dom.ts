@@ -162,4 +162,14 @@ export function reactProps(element: object): any {
 	return (element as any)[key ?? ""] ?? {};
 }
 
-export const tick = (ms = 25) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Waits about `ms`, in short turns of the event loop. A single timer is not enough on a busy
+ * machine: it can fire before React, which works in immediates, had a turn to render and to run the
+ * effects. Here every step gives React one, so the wait is counted in turns, not only in time.
+ */
+export async function tick(ms = 25): Promise<void> {
+	for (let waited = 0; waited < ms; waited += 5) {
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+}
