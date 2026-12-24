@@ -602,7 +602,7 @@ Proposed defaults, fixed in code at first.
 | SDK calls in flight, **whole server** | 2 | The embedding server may have a single slot, shared by all tenants |
 | HTTP timeout of one call | 240 s | Longer than three embedding attempts of 60 s |
 | Concurrent executions | 2 | Each one is a process |
-| SDK calls sent per 60 s, whole server | 60 | There is no rate limit in the API yet |
+| SDK calls sent per 60 s, whole server | 60 | The API limits requests per key and answers 429 with `retry-after` |
 
 **Ending an execution does not abort its calls.** The API passes no abort signal to the embedding
 provider: once a request arrives, it is embedded. So a slot of "in flight" is freed only when the API

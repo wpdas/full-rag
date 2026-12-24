@@ -12,7 +12,11 @@ use. An unknown key gets 401; a known key asking for another tenant gets 403.
 
 Each key has `RATE_LIMIT_PER_MINUTE` requests per minute (default 300; 0 turns it off). The limit is per
 key, not per IP. A response with 429 has a `retry-after` header (seconds until the next window) and
-`x-ratelimit-*` headers. The counter is in memory and resets on restart.
+`x-ratelimit-*` headers. Calls with a missing or unknown key share one separate counter: they get 401
+until it is used up, then 429. The counter is in memory and resets on restart.
+
+Every `/v1` answer that passes through the limit, not only a 429, has the headers
+`x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset`; only a 429 has `retry-after`.
 
 ## Endpoints
 
@@ -142,7 +146,9 @@ reached `score_threshold`: say that the answer is not in the knowledge base, or 
 | 503 | `vector_store_unavailable` | Qdrant failed or is unreachable |
 | 500 | `internal_error` | Unexpected; see the logs |
 
-502 and 503 may be tried again, except `embedding_provider_mismatch`, which is a wrong setting.
+502 and 503 may be tried again, except `embedding_provider_mismatch`, which is a wrong setting. A 429
+may be tried again after the seconds in `retry-after`; scripts that send or delete many documents should
+expect it.
 
 ## Example: an agent looking after a knowledge base
 
