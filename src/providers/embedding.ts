@@ -95,7 +95,11 @@ export class OpenAiCompatibleEmbeddingProvider implements EmbeddingProvider {
 		for (const item of data ?? []) vectors[item.index] = item.embedding;
 
 		for (let i = 0; i < Math.max(expected, vectors.length); i++) {
-			const size = vectors[i]?.length;
+			// Only an array has a size the error can repeat: a server that answers
+			// `"embedding": {"length": "text"}` would otherwise put that text in the message
+			// below, and the message goes to the caller and to the log.
+			const vector: unknown = vectors[i];
+			const size = Array.isArray(vector) ? vector.length : undefined;
 			if (i < expected && size === this.dimensions) continue;
 			throw new AppError(
 				502,
