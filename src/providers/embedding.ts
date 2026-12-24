@@ -109,24 +109,32 @@ export class OpenAiCompatibleEmbeddingProvider implements EmbeddingProvider {
 	}
 }
 
+/** A network code (e.g. ECONNREFUSED) and nothing else: echoed text never matches. */
+const NETWORK_CODE = /^[A-Z][A-Z0-9_]{1,40}$/;
+
 /**
- * What is safe to keep of an error from the SDK: the status, the code and the class name.
+ * What is safe to keep of an error from the SDK, as an Error whose message holds only the class
+ * name, the status and the network code, e.g. "BadRequestError 400" or
+ * "APIConnectionError ECONNREFUSED".
  *
  * The SDK error itself can carry the response body: a server that echoes the rejected input
  * fills it with the document or query text, and pino appends the message of every error in the
- * cause chain to the message it logs, so the error cannot be the cause as it is. When the server
- * could not be reached there is no status and no body: the network code (e.g. ECONNREFUSED) is
- * what tells the operator what is wrong.
+ * cause chain to the message it logs, so the error cannot be the cause as it is. Its `code`
+ * field comes from the body of the answer too, and is never read here. When the server could
+ * not be reached there is no status and no body: the network code (e.g. ECONNREFUSED) is what
+ * tells the operator what is wrong. This Error is made here, so its stack carries no message
+ * of the original one.
  */
-function safeCause(error: unknown): { status?: number; code?: string | null; name?: string } {
+function safeCause(error: unknown): Error | undefined {
 	if (error instanceof APIError) {
-		return {
-			status: error.status,
-			code: error.code ?? networkCode(error.cause),
-			name: error.constructor.name,
-		};
+		const parts = [error.constructor.name];
+		if (error.status !== undefined) parts.push(String(error.status));
+		const network = networkCode(error.cause);
+		if (typeof network === "string" && NETWORK_CODE.test(network)) parts.push(network);
+		return new Error(parts.join(" "));
 	}
-	return { name: error instanceof Error ? error.constructor.name : undefined };
+	if (error instanceof Error) return new Error(error.constructor.name);
+	return undefined;
 }
 
 /** The network code of a failed connection (e.g. ECONNREFUSED), walking the cause chain. */

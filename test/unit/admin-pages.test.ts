@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -234,6 +234,29 @@ describe("admin panel pages", () => {
 		expect(logs).toContain(dir);
 		expect(logs).toContain("pnpm build");
 		expect(logs).not.toContain(ADMIN_KEY);
+	});
+
+	it("starts and serves the rest when one file cannot be read", async () => {
+		const dir = await makePanel();
+		const locked = join(dir, "assets", "locked.js");
+		await writeFile(locked, "locked\n");
+		await chmod(locked, 0o000);
+		let logs = "";
+		vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+			logs += String(chunk);
+			return true;
+		});
+		const app = await build(dir, { ...adminOn, LOG_LEVEL: "warn" });
+		// The service is up and the readable files are served.
+		expect((await app.inject({ method: "GET", url: "/admin" })).statusCode).toBe(200);
+		expect(
+			(await app.inject({ method: "GET", url: "/admin/assets/index-abc123.js" })).statusCode,
+		).toBe(200);
+		// The unreadable file was left out: the warning names it, and it answers 404.
+		expect(logs).toContain(locked);
+		expect((await app.inject({ method: "GET", url: "/admin/assets/locked.js" })).statusCode).toBe(
+			404,
+		);
 	});
 
 	it("answers 503 when the folder exists but holds no index.html", async () => {

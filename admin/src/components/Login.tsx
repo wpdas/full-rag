@@ -10,12 +10,14 @@ interface LoginProps {
 /**
  * The sign-in page: the key in a password field inside a form. The field is cleared after the
  * attempt, whatever the answer; the error shows under the field; a 429 keeps the button off until
- * the seconds it names have passed.
+ * the seconds it names have passed; an empty key sends nothing; and while a request is in flight
+ * the button is off and a second Enter does nothing.
  */
 export function Login({ api, onSignedIn }: LoginProps) {
 	const [key, setKey] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const [waitSeconds, setWaitSeconds] = useState(0);
+	const [pending, setPending] = useState(false);
 	const inputRef = useRef<HTMLInputElement>(null);
 
 	useEffect(() => {
@@ -31,11 +33,14 @@ export function Login({ api, onSignedIn }: LoginProps) {
 
 	const submit = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
-		if (waitSeconds > 0) return;
+		// One request at a time: while it is in flight the button is off and a second Enter
+		// does nothing, and an empty key sends nothing.
+		if (waitSeconds > 0 || pending || key === "") return;
 		setError(null);
 		const attempted = key;
 		// The key is cleared after the attempt, whatever the answer: it never stays in the field.
 		setKey("");
+		setPending(true);
 		try {
 			await api.signIn(attempted);
 			onSignedIn();
@@ -45,6 +50,8 @@ export function Login({ api, onSignedIn }: LoginProps) {
 			if (isApiError(caught) && caught.status === 429) {
 				setWaitSeconds(caught.retryAfter ?? 1);
 			}
+		} finally {
+			setPending(false);
 		}
 	};
 
@@ -78,7 +85,11 @@ export function Login({ api, onSignedIn }: LoginProps) {
 							</div>
 						)}
 					</div>
-					<button type="submit" className="button button-primary" disabled={waitSeconds > 0}>
+					<button
+						type="submit"
+						className="button button-primary"
+						disabled={waitSeconds > 0 || pending}
+					>
 						Sign in
 					</button>
 				</form>

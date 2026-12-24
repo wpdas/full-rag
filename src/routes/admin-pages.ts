@@ -2,7 +2,7 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { AppError } from "../utils/errors.js";
@@ -59,8 +59,10 @@ interface PanelFile {
  * by an exact name, and a request never becomes a path on disk: an encoded traversal like
  * `..%2f..%2fpackage.json` is simply a name the Map does not hold, and answers the 404 of the
  * service. A folder that is missing or unreadable gives an empty Map, and the panel answers 503.
+ * A single file that cannot be read does not stop the service: a warning names it and the panel
+ * is served without it.
  */
-async function loadPanel(dir: string): Promise<Map<string, PanelFile>> {
+async function loadPanel(dir: string, log: FastifyBaseLogger): Promise<Map<string, PanelFile>> {
 	const files = new Map<string, PanelFile>();
 	const walk = async (current: string, prefix: string): Promise<void> => {
 		let entries: Dirent[];
@@ -73,8 +75,16 @@ async function loadPanel(dir: string): Promise<Map<string, PanelFile>> {
 			if (entry.isDirectory()) {
 				await walk(join(current, entry.name), `${prefix}${entry.name}/`);
 			} else if (entry.isFile()) {
-				const bytes = await readFile(join(current, entry.name));
-				files.set(`${prefix}${entry.name}`, { bytes, contentType: contentTypeOf(entry.name) });
+				try {
+					const bytes = await readFile(join(current, entry.name));
+					files.set(`${prefix}${entry.name}`, { bytes, contentType: contentTypeOf(entry.name) });
+				} catch {
+					// An unreadable file must not stop the service: the warning names it.
+					log.warn(
+						{ file: join(current, entry.name) },
+						"The admin panel file could not be read; /admin serves without it.",
+					);
+				}
 			}
 		}
 	};
@@ -95,7 +105,7 @@ export const adminPagesRoutes: FastifyPluginAsyncZod<{ panelDir?: string }> = as
 	{ panelDir },
 ) => {
 	const dir = panelDir ?? defaultPanelDir;
-	const files = await loadPanel(dir);
+	const files = await loadPanel(dir, app.log);
 	const built = files.has("index.html");
 	if (!built) {
 		// The warning names the folder, never a key: configuration errors end up in logs.
