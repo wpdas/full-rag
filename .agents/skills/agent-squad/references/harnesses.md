@@ -56,7 +56,7 @@ A role whose model is not native to a harness is configured as
 `"models": { "<harness>": { "via": "<other harness>", "model": "<id>" } }`. In that harness the role's agent
 file becomes a thin relay (a cheap model with Read, Write and Bash) that:
 
-1. writes the brief to `.squad/runs/<task>/<role>-brief.md`;
+1. writes the brief to `.squad/runs/<task>/<role>-brief.md`, with the Write tool and not the shell;
 2. runs the worker non-interactively in the other harness;
 3. returns the worker's handoff unchanged, or `BLOCKED` if it failed. It never does the work itself.
    In OpenCode the relay can read only `.squad/runs/`: a local model with access to the code answered the brief
@@ -81,6 +81,8 @@ Notes:
   At the limit OpenCode turns the tools off and the model answers with what it has; if that is no handoff, the relay
   reports `BLOCKED`. It does not stop a single command that hangs, and Claude Code and Codex workers have no such limit.
   Tested on 2026-12-24 with OpenCode 2.6.7 and a limit of 5: the worker returned a `BLOCKED` handoff.
+- A relay may run the worker, `mkdir` and `git status` (plus `ls` and `cat` in Claude Code), and its instructions list
+  them: otherwise it loses calls to harmless commands that are denied, such as `echo` or `git -C <folder> status`.
 - Workers can take minutes; the relay runs them in the background when its shell has a time limit (Claude
   Code's Bash stops at 10 minutes).
 - A relay from Codex runs inside Codex's sandbox: the worker may need network access to reach its model.

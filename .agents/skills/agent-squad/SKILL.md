@@ -3,7 +3,7 @@ name: agent-squad
 description: Sets up and runs a squad of AI coding agents for a project (coordinator, analyst, developer, QA, reviewer, documenter, devops) that works in Claude Code, OpenCode and Codex, with a model per role (Claude, GPT or local models through Ollama, LM Studio, llama.cpp or vLLM). Scans the project, writes agent-ready docs (AGENTS.md), asks which models and issue tracker to use (GitHub, GitLab, Jira, Linear, Notion, Azure DevOps or local files), and generates every harness's agent files from one config. Use when the user wants to set up agents, subagents or an agent team for a project, update an existing squad, choose models per role, connect agents to an issue tracker, or start a task with the squad ("start task X", "work on issue 123", or a request with no issue yet, which the squad first turns into one with acceptance criteria).
 license: MIT
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
 ---
 
 # Agent squad
