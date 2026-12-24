@@ -3,7 +3,7 @@
 // `html-worker.ts` loaded with tsx. The extraction itself is `extractHtml`, which the tests also
 // call directly, without a worker.
 import { parentPort } from "node:worker_threads";
-import { extractHtml } from "./html.js";
+import { extractHtml, MAX_MARKDOWN_CHARS } from "./html.js";
 
 if (!parentPort) {
 	throw new Error("The HTML worker must run as a worker thread.");
@@ -12,10 +12,19 @@ const port = parentPort;
 
 port.on("message", (message: { data?: Uint8Array; charset?: string }) => {
 	try {
+		const received = message.data ?? new Uint8Array();
+		// Buffer.from(d.buffer, d.byteOffset, d.byteLength) wraps the bytes the structured clone
+		// already copied for this thread, instead of copying them a third time.
 		const { text, title } = extractHtml({
-			data: Buffer.from(message.data ?? new Uint8Array()),
+			data: Buffer.from(received.buffer, received.byteOffset, received.byteLength),
 			charset: message.charset,
 		});
+		// Nested lists multiply the text of a page: over the limit the document is refused here,
+		// instead of sending a huge string back to the parent.
+		if (text.length > MAX_MARKDOWN_CHARS) {
+			port.postMessage({ ok: false, tooComplex: true });
+			return;
+		}
 		port.postMessage({ ok: true, text, title });
 	} catch (error) {
 		if (error instanceof RangeError) {
@@ -23,8 +32,17 @@ port.on("message", (message: { data?: Uint8Array; charset?: string }) => {
 			// it goes back to the caller or to the logs.
 			port.postMessage({ ok: false, tooComplex: true });
 		} else {
+			// The stack goes back for the log of the parent. The message of the failures that
+			// reach here names the setting at fault (an encoding error quotes the charset label,
+			// never the document); the error that could reflect the document is the RangeError
+			// above, refused without any text.
 			const failure = error instanceof Error ? error : new Error(String(error));
-			port.postMessage({ ok: false, name: failure.name, message: failure.message });
+			port.postMessage({
+				ok: false,
+				name: failure.name,
+				message: failure.message,
+				stack: failure.stack,
+			});
 		}
 	}
 });

@@ -1,6 +1,6 @@
 import { extname } from "node:path";
 import { AppError } from "../utils/errors.js";
-import { htmlExtractor } from "./html.js";
+import { createHtmlExtractor, type HtmlWorkerPool } from "./html.js";
 import { pdfExtractor } from "./pdf.js";
 import { textExtractor } from "./text.js";
 import type { Extractor } from "./types.js";
@@ -32,9 +32,13 @@ export class ExtractorRegistry {
 	}
 }
 
-export function createDefaultRegistry(): ExtractorRegistry {
-	return new ExtractorRegistry()
-		.register(pdfExtractor)
-		.register(htmlExtractor)
-		.register(textExtractor);
+export function createDefaultRegistry(htmlPool?: HtmlWorkerPool): ExtractorRegistry {
+	return (
+		new ExtractorRegistry()
+			.register(pdfExtractor)
+			// The HTML extractor reads with the pool of the app: closing the app ends only its own
+			// workers. Without a pool it uses the one of the module (tests, standalone use).
+			.register(createHtmlExtractor(htmlPool))
+			.register(textExtractor)
+	);
 }

@@ -12,7 +12,7 @@ import {
 	type ZodTypeProvider,
 } from "fastify-type-provider-zod";
 import type { Config } from "./config.js";
-import { terminateHtmlWorkers } from "./extractors/html.js";
+import { createHtmlPool } from "./extractors/html.js";
 import { createDefaultRegistry } from "./extractors/registry.js";
 import { AdminSessions } from "./middlewares/admin-session.js";
 import { createIdentifyHook, createRequireHook } from "./middlewares/auth.js";
@@ -111,10 +111,12 @@ export async function buildApp({
 	app.setSerializerCompiler(serializerCompiler);
 	registerErrorHandler(app);
 
-	// HTML parsing runs in worker threads. Ending the ones still running here keeps the process
-	// from outliving the app with a worker, after a request, an error or app.close().
+	// HTML parsing runs in worker threads. The pool belongs to this app: closing it refuses the
+	// documents waiting in line and ends only the workers of this app, never those of another one
+	// built in the same process.
+	const htmlPool = createHtmlPool();
 	app.addHook("onClose", async () => {
-		terminateHtmlWorkers();
+		await htmlPool.close();
 	});
 
 	await app.register(multipart, {
@@ -137,7 +139,7 @@ export async function buildApp({
 	const ingestion = new IngestionService({
 		store,
 		embeddings,
-		extractors: createDefaultRegistry(),
+		extractors: createDefaultRegistry(htmlPool),
 		fetchUrl: (url) =>
 			safeFetch(url, {
 				timeoutMs: config.URL_FETCH_TIMEOUT_MS,

@@ -152,7 +152,10 @@ describe("hostile HTML, by URL", () => {
 
 describe("the service keeps answering", () => {
 	it("answers /health in under 500 ms while the worst document is extracted", async () => {
-		// The document that keeps a worker busy the longest, and a question asked while it parses.
+		// The document that keeps a worker busy the longest. The questions are asked from before
+		// the upload, so the measurement covers the pause the document work causes from the first
+		// moment, not only the pauses between questions.
+		const started = performance.now();
 		const pending = index("nested-divs-50k", "file");
 		let done = false;
 		pending.then(
@@ -163,19 +166,18 @@ describe("the service keeps answering", () => {
 				done = true;
 			},
 		);
-		const started = performance.now();
 		let worstHealth = 0;
 		let checks = 0;
 		while (!done) {
-			// A pause between questions: the point is that the service answers while the
-			// document parses, not that it answers faster than everything else.
-			await new Promise((resolve) => setTimeout(resolve, 50));
 			const healthStarted = performance.now();
 			const response = await call("GET", "/health");
 			worstHealth = Math.max(worstHealth, performance.now() - healthStarted);
 			checks++;
 			expect(response.status).toBe(200);
 			expect(performance.now() - started).toBeLessThan(30_000);
+			// A pause between questions: the point is that the service answers while the
+			// document parses, not that it answers faster than everything else.
+			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 		const upload = await pending;
 		expect([201, 422]).toContain(upload.status);
