@@ -50,11 +50,26 @@ export function createRequireHook(): onRequestHookHandler {
 	};
 }
 
-/** Authorization: may this key use this tenant? The only way to get an `AuthorizedTenant`. */
+/**
+ * Authorization of /v1: may this API key use this tenant? One of the two functions that produce
+ * an `AuthorizedTenant`, one per kind of caller; the other is `authorizeAdminTenant`.
+ */
 export function authorizeTenant(request: FastifyRequest, tenantId: string): AuthorizedTenant {
 	const grant = request.tenantGrant;
 	if (grant !== "*" && !grant?.has(tenantId)) {
 		throw new AppError(403, "tenant_forbidden", "This API key has no access to this tenant.");
+	}
+	return tenantId as AuthorizedTenant;
+}
+
+/**
+ * Authorization of the admin panel: may this session use this tenant? The second of the two
+ * functions that produce an `AuthorizedTenant`, one per kind of caller: the API keys of /v1 and
+ * the sessions of /admin.
+ */
+export function authorizeAdminTenant(request: FastifyRequest, tenantId: string): AuthorizedTenant {
+	if (request.adminSession !== true) {
+		throw new AppError(401, "unauthorized", "Sign in to the admin panel.");
 	}
 	return tenantId as AuthorizedTenant;
 }

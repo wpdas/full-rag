@@ -11,10 +11,12 @@ import {
 } from "fastify-type-provider-zod";
 import type { Config } from "./config.js";
 import { createDefaultRegistry } from "./extractors/registry.js";
+import { AdminSessions } from "./middlewares/admin-session.js";
 import { createIdentifyHook, createRequireHook } from "./middlewares/auth.js";
 import { registerErrorHandler } from "./middlewares/error-handler.js";
 import { rateLimitOptions } from "./middlewares/rate-limit.js";
 import type { EmbeddingProvider } from "./providers/embedding.js";
+import { adminRoutes } from "./routes/admin.js";
 import { documentRoutes } from "./routes/documents.js";
 import { healthRoutes } from "./routes/health.js";
 import { retrieveRoutes } from "./routes/retrieve.js";
@@ -96,5 +98,14 @@ export async function buildApp({
 		},
 		{ prefix: "/v1" },
 	);
+
+	// The panel exists only when enabled. loadConfig already refuses a missing or weak
+	// ADMIN_KEY when it is on, so the check below only narrows the type.
+	if (config.ENABLE_ADMIN && config.ADMIN_KEY !== undefined) {
+		await app.register(adminRoutes, {
+			prefix: "/admin/api",
+			sessions: new AdminSessions(config.ADMIN_KEY),
+		});
+	}
 	return app;
 }
