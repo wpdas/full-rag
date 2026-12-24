@@ -1,0 +1,8 @@
+# Dependency settings for the whole workspace (pnpm reads overrides from here).
+overrides:
+  # cheerio 1.2.0 (its latest) asks for parse5 7, and parse5 < 8.1.1 has a high advisory: denial
+  # of service through incorrect low-surrogate pairing. cheerio parses every document with parse5,
+  # so hostile HTML reaches it. 8.1.1 keeps the exports and the tree adapter interface that cheerio
+  # uses. Remove this override when cheerio itself asks for parse5 >= 8.1.1. Overriding domutils or
+  # css-what breaks cheerio 1.2.0: docs/EXTRACTORS.md says what limits their advisories.
+  parse5@7: ^8.1.1
