@@ -84,7 +84,7 @@ This project is worked on by an agent squad (rigor: **light**). The human is the
 
 | Role | Does | Model |
 | --- | --- | --- |
-| `coordinator` | Coordinates the squad: turns operator requests and tracker issues into specs with acceptance criteria, dispatches work to the other roles, checks gates, and reports to the operator. | claude-code: opus; opencode: basalt/qwen4 |
+| `coordinator` | Coordinates the squad: turns operator requests and tracker issues into specs with acceptance criteria, dispatches work to the other roles, checks gates, and reports to the operator. | claude-code: opus; opencode: basalt/qwen4#high |
 | `analyst` | Turns loose requests into well-written tasks: drafts issues with context and verifiable acceptance criteria, splits big requests into several tasks, lists open questions for the operator, and maps the code a change touches into a spec. | claude-code: sonnet; opencode: sonnet via claude-code |
 | `developer` | Implements a refined spec (goal, files, acceptance criteria) and nothing beyond it, runs the existing tests, and hands off to QA. | claude-code: basalt/qwen4#high via opencode; opencode: basalt/qwen4#high |
 | `qa` | Verifies a delivery against its acceptance criteria by running and writing tests. | claude-code: sonnet; opencode: sonnet via claude-code |
