@@ -48,6 +48,60 @@ function exchange(port: number, request: string): Promise<string> {
 }
 
 describe("malformed requests (client errors)", () => {
+	const COOKIE_SECRET = "fake-cookie-token-000000000";
+	const headers = `x-api-key: ${SECRET}\r\nCookie: full_rag_admin=${COOKIE_SECRET}\r\n`;
+
+	it.each<[string, number, string]>([
+		["oversized headers", 431, `GET / HTTP/1.1\r\n${headers}x-big: ${"a".repeat(20_000)}\r\n\r\n`],
+		[
+			"a broken chunk in the body",
+			400,
+			`POST /v1/retrieve HTTP/1.1\r\nHost: a\r\n${headers}Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\nzz ${SECRET}\r\n`,
+		],
+		[
+			"a broken second request on the same connection",
+			400,
+			`GET /health HTTP/1.1\r\nHost: a\r\n\r\nGET / HTTP/1.1\r\n${headers}no-colon\r\n\r\n`,
+		],
+	])("keeps the secrets out of the log: %s", async (_name, status, request) => {
+		let logs = "";
+		vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+			logs += String(chunk);
+			return true;
+		});
+		const { port } = await build();
+
+		const answer = await exchange(port, request);
+		const health = await fetch(`http://127.0.0.1:${port}/health`);
+		await vi.waitFor(() => expect(logs).toMatch(/"msg":"client (error|header_overflow)"/));
+		vi.restoreAllMocks();
+
+		expect(answer).toContain(`HTTP/1.1 ${status} `);
+		expect(health.status).toBe(200); // still serving
+		expect(logs).not.toContain("rawPacket");
+		for (const secret of [SECRET, COOKIE_SECRET]) {
+			expect(logs).not.toContain(secret);
+			expect(logs).not.toContain([...Buffer.from(secret)].join(","));
+		}
+	});
+
+	it("does nothing on a reset or destroyed socket, and answers a timeout with 408", async () => {
+		const { app } = await build();
+		const emit = (code: string, destroyed: boolean) => {
+			const socket = { destroyed, writable: true, write: vi.fn(), destroy: vi.fn(), on: vi.fn() };
+			app.server.emit("clientError", Object.assign(new Error("fake"), { code }), socket);
+			return socket;
+		};
+
+		for (const socket of [emit("ECONNRESET", false), emit("HPE_INVALID_METHOD", true)]) {
+			expect(socket.write).not.toHaveBeenCalled();
+			expect(socket.destroy).not.toHaveBeenCalled();
+		}
+		const timedOut = emit("ERR_HTTP_REQUEST_TIMEOUT", false);
+		expect(timedOut.write.mock.calls[0]?.[0]).toMatch(/^HTTP\/1\.1 408 Request Timeout\r\n/);
+		expect(timedOut.destroy).toHaveBeenCalledOnce();
+	});
+
 	it("answers 400 and logs the error, never the raw bytes of the request", async () => {
 		let logs = "";
 		vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
