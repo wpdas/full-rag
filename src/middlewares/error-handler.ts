@@ -27,6 +27,8 @@ export function registerErrorHandler(app: FastifyInstance): void {
 		if (error instanceof AppError) {
 			if (error.statusCode >= 500) request.log.error({ err: error }, error.message);
 			const { code, message, details } = error;
+			// Some errors carry a header the caller needs, e.g. `retry-after` on 503.
+			if (error.headers) reply.headers(error.headers);
 			return reply.status(error.statusCode).send({ error: { code, message, details } });
 		}
 		if (hasZodFastifySchemaValidationErrors(error)) {

@@ -3,6 +3,12 @@
  * 500 in the error handler, so internal details never leak.
  */
 export class AppError extends Error {
+	/**
+	 * Response headers sent with the error's answer, for example `{ "retry-after": "10" }`. The
+	 * error handler sets them on the reply. Set after construction; most errors do not need one.
+	 */
+	headers?: Record<string, string>;
+
 	constructor(
 		readonly statusCode: number,
 		readonly code: string,

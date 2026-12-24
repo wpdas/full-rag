@@ -57,9 +57,16 @@ export function extractHtml({ data, charset }: ExtractionInput): ExtractionResul
 	// The noise goes over the whole document, not only under `root`: `root.find(NOISE)` re-walks
 	// root for every match and turns wide documents quadratic (100,000 paragraphs blocked the
 	// process for 15 s), while one pass over the document is linear. It gives the same
-	// `root.html()` because only the subtree of root is ever read, even when root itself or an
-	// ancestor of it matches NOISE and is detached together with it.
-	$(NOISE).remove();
+	// `root.html()` because only the subtree of root is ever read, even when an ancestor of it
+	// matches NOISE and is detached together with it. `.not(root)` keeps the root itself; the
+	// selection is linear, but removing many noise siblings of one parent is not (each removal
+	// scans and splices the parent children), and the worker time limit covers that.
+	//
+	// A `<template>` chosen as the root is the exception: the selection over the document reaches
+	// into the template content, while `root.find` does not, so removing the noise would take
+	// text the behaviour on main keeps. The root template is left alone: its content is what
+	// `root.html()` reads, and noise anywhere else cannot change it.
+	if (!root.is("template")) $(NOISE).not(root).remove();
 	// The header of the site is noise; the header of an article holds its title.
 	if (root.is("body")) root.children("header").remove();
 
@@ -67,8 +74,8 @@ export function extractHtml({ data, charset }: ExtractionInput): ExtractionResul
 }
 
 // Hostile HTML can burn CPU, memory or stack for a long time; none of that may touch the main
-// thread, so every document is parsed in a worker thread. The constants below are the limits;
-// there is no environment variable for them on purpose.
+// thread, so every document is parsed in a worker thread. The constants below are the defaults
+// of the pool; a pool can be made with lower limits (the tests do, to stay fast), never higher.
 
 /** One document may take this long; over it the worker is terminated and the document is
  * refused. The time waiting in line for a worker does not count against it. */
@@ -76,10 +83,18 @@ const WORKER_TIMEOUT_MS = 10_000;
 /** Two documents parse at the same time: more workers would only contend for the same cores.
  * The others wait in line. */
 const MAX_CONCURRENT_WORKERS = 2;
+/** Documents that may wait in line for a worker. Over the limit the request is refused with
+ * `extractor_busy` and may be tried again; a document whose client is gone may stay in line. */
+const MAX_WAITING_DOCUMENTS = 20;
+/** Seconds a caller is asked to wait before trying again after `extractor_busy`. */
+const RETRY_AFTER_SECONDS = 10;
 /** A document of MAX_UPLOAD_MB (20 MB by default) parses into a DOM many times its size in
  * bytes; 512 MB of old generation bounds what one document can use. Over it the worker dies
  * and the document is refused. */
 const WORKER_MEMORY_MB = 512;
+/** Markdown of at most this many characters goes back to the parent: nested lists multiply the
+ * text of a small page, so the worker refuses the document over the limit instead. */
+export const MAX_MARKDOWN_CHARS = 20_000_000;
 // The stack keeps its default size on purpose: it is the value proven safe here, and deeply
 // nested HTML overflows it into a RangeError, which the worker turns into a refusal. A larger
 // stack can crash the whole process.
@@ -87,11 +102,26 @@ const WORKER_MEMORY_MB = 512;
 type WorkerMessage =
 	| { ok: true; text: string; title?: string | undefined }
 	| { ok: false; tooComplex: true }
-	| { ok: false; name: string; message: string };
+	| { ok: false; name: string; message: string; stack?: string };
 
-const liveWorkers = new Set<Worker>();
-let activeWorkers = 0;
-const waitingForSlot: Array<() => void> = [];
+export interface HtmlPoolLimits {
+	/** Time given to one document, from the moment its worker starts. Default 10 s. */
+	timeoutMs?: number;
+	/** Documents that may wait in line for a worker. Default 20. */
+	maxWaiting?: number;
+	/** Documents parsed at the same time. Default 2. */
+	maxConcurrent?: number;
+}
+
+export interface HtmlWorkerPool {
+	/** Reads one document in a worker thread, waiting in line when the workers are busy. */
+	extract(input: ExtractionInput): Promise<ExtractionResult>;
+	/** Workers still running. Zero between requests; the tests check it to prove none leaks. */
+	liveCount(): number;
+	/** Ends the work of this moment: the documents waiting in line are refused and never start a
+	 * worker, and the running workers are terminated and awaited. */
+	close(): Promise<void>;
+}
 
 /** The entry the worker thread loads: the compiled file from dist/, or the bootstrap that
  * registers tsx and loads the TypeScript source when running from src/ (tsx, vitest). */
@@ -120,101 +150,161 @@ const documentTooComplex = () =>
 		"The HTML is too large or too deeply nested to be read.",
 	);
 
-/** Takes a worker slot, waiting in line when two are already running. */
-async function acquireSlot(): Promise<() => void> {
-	if (activeWorkers >= MAX_CONCURRENT_WORKERS) {
-		await new Promise<void>((resolve) => waitingForSlot.push(resolve));
+/** Refusal when the line is full or the service is shutting down: nothing was lost, the caller
+ * may try again. */
+const extractorBusy = () => {
+	const error = new AppError(
+		503,
+		"extractor_busy",
+		"Too many HTML documents are being read. Try again in a moment.",
+	);
+	error.headers = { "retry-after": String(RETRY_AFTER_SECONDS) };
+	return error;
+};
+
+/**
+ * The worker pool of one app: at most `maxConcurrent` workers run, the others wait in line, up
+ * to `maxWaiting` documents. The state belongs to the pool, not to the module: tests build many
+ * apps in one process, and closing one app must not end the workers of another.
+ */
+export function createHtmlPool(limits: HtmlPoolLimits = {}): HtmlWorkerPool {
+	const timeoutMs = limits.timeoutMs ?? WORKER_TIMEOUT_MS;
+	const maxWaiting = limits.maxWaiting ?? MAX_WAITING_DOCUMENTS;
+	const maxConcurrent = limits.maxConcurrent ?? MAX_CONCURRENT_WORKERS;
+
+	const liveWorkers = new Set<Worker>();
+	let activeWorkers = 0;
+	const waitingForSlot: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+
+	/** Takes a worker slot, waiting in line when the workers are busy. The slot is handed over
+	 * directly to the next in line when a worker ends: the count does not drop in between, so a
+	 * document arriving right after a release waits in line instead of starting a third worker. */
+	async function acquireSlot(): Promise<() => void> {
+		if (activeWorkers >= maxConcurrent) {
+			if (waitingForSlot.length >= maxWaiting) throw extractorBusy();
+			// close() refuses the line by rejecting the waiters, which throws out of the await.
+			await new Promise<void>((resolve, reject) => waitingForSlot.push({ resolve, reject }));
+		} else {
+			activeWorkers += 1;
+		}
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			const next = waitingForSlot.shift();
+			if (next) next.resolve();
+			// With no one in line the slot is simply freed.
+			else activeWorkers -= 1;
+		};
 	}
-	activeWorkers += 1;
-	let released = false;
-	return () => {
-		if (released) return;
-		released = true;
-		activeWorkers -= 1;
-		waitingForSlot.shift()?.();
+
+	async function extract(input: ExtractionInput): Promise<ExtractionResult> {
+		const release = await acquireSlot();
+		let worker: Worker | undefined;
+		try {
+			const w = new Worker(workerEntry(), {
+				resourceLimits: { maxOldGenerationSizeMb: WORKER_MEMORY_MB },
+			});
+			worker = w;
+			liveWorkers.add(w);
+			return await new Promise<ExtractionResult>((resolve, reject) => {
+				let settled = false;
+				let timedOut = false;
+				const finish = (error?: unknown, value?: ExtractionResult) => {
+					if (settled) return;
+					settled = true;
+					clearTimeout(timer);
+					if (error) reject(error);
+					else resolve(value as ExtractionResult);
+				};
+				// The timer starts when the worker starts: the time waiting in line is not
+				// counted against the document.
+				const timer = setTimeout(() => {
+					timedOut = true;
+					finish(documentTooComplex());
+					void w.terminate();
+				}, timeoutMs);
+				w.once("message", (message: WorkerMessage) => {
+					if (message.ok) {
+						finish(undefined, { text: message.text, title: message.title });
+					} else if ("tooComplex" in message) {
+						finish(documentTooComplex());
+					} else {
+						// Any other failure keeps the behaviour of before the worker: the error
+						// travels on and becomes the usual opaque 500.
+						const failure = new Error(message.message);
+						failure.name = message.name;
+						if (message.stack) failure.stack = message.stack;
+						finish(failure);
+					}
+				});
+				w.once("error", (error: Error) => {
+					finish(isMemoryFailure(error) ? documentTooComplex() : error);
+				});
+				w.once("exit", () => {
+					// Ended before answering: our own timeout, a shutdown, or something ended it.
+					finish(
+						timedOut
+							? documentTooComplex()
+							: new Error("The HTML extraction worker ended before answering."),
+					);
+				});
+				try {
+					w.postMessage({ data: input.data, charset: input.charset });
+				} catch (error) {
+					finish(error);
+				}
+			});
+		} finally {
+			if (worker) {
+				// One document per worker: it is ended as soon as it answers, fails or times out.
+				// The worker leaves the count only after terminate() has ended, so liveCount()
+				// never drops while it is still dying.
+				await worker.terminate();
+				liveWorkers.delete(worker);
+			}
+			release();
+		}
+	}
+
+	async function close(): Promise<void> {
+		// The documents waiting in line are refused and never start a worker. There is no
+		// permanent flag: the tests build many apps in one process and reuse the pool of the
+		// module, so closing refuses only the waiters of this moment.
+		for (const waiter of waitingForSlot.splice(0)) waiter.reject(extractorBusy());
+		// The running workers are terminated and awaited, so none is left when close() ends.
+		await Promise.all([...liveWorkers].map((worker) => worker.terminate()));
+	}
+
+	return { extract, liveCount: () => liveWorkers.size, close };
+}
+
+// The pool behind the module-level extractor: the tests and a standalone process read documents
+// with it. An app builds its own pool (see `createDefaultRegistry`), so closing an app never
+// ends the workers of another one.
+const defaultPool = createHtmlPool();
+
+/** The HTML extractor that reads with `pool`; without one, the pool of the module. */
+export function createHtmlExtractor(pool: HtmlWorkerPool = defaultPool): Extractor {
+	return {
+		name: "html",
+		mimeTypes: ["text/html", "application/xhtml+xml"],
+		extensions: [".html", ".htm"],
+
+		extract(input: ExtractionInput): Promise<ExtractionResult> {
+			return pool.extract(input);
+		},
 	};
 }
 
-/** Workers still running. Zero between requests; the tests check it to prove none leaks. */
+export const htmlExtractor: Extractor = createHtmlExtractor();
+
+/** Workers still running in the pool of the module. Zero between requests. */
 export function liveHtmlWorkerCount(): number {
-	return liveWorkers.size;
+	return defaultPool.liveCount();
 }
 
-/** Ends every worker still running, so app.close() never leaves one behind. */
+/** Ends every worker of the pool of the module, so a shutdown never leaves one behind. */
 export function terminateHtmlWorkers(): void {
-	for (const worker of liveWorkers) void worker.terminate();
+	void defaultPool.close();
 }
-
-async function extractInWorker(input: ExtractionInput): Promise<ExtractionResult> {
-	const release = await acquireSlot();
-	let worker: Worker | undefined;
-	try {
-		const w = new Worker(workerEntry(), {
-			resourceLimits: { maxOldGenerationSizeMb: WORKER_MEMORY_MB },
-		});
-		worker = w;
-		liveWorkers.add(w);
-		return await new Promise<ExtractionResult>((resolve, reject) => {
-			let settled = false;
-			let timedOut = false;
-			const finish = (error?: unknown, value?: ExtractionResult) => {
-				if (settled) return;
-				settled = true;
-				clearTimeout(timer);
-				if (error) reject(error);
-				else resolve(value as ExtractionResult);
-			};
-			const timer = setTimeout(() => {
-				timedOut = true;
-				finish(documentTooComplex());
-				void w.terminate();
-			}, WORKER_TIMEOUT_MS);
-			w.once("message", (message: WorkerMessage) => {
-				if (message.ok) {
-					finish(undefined, { text: message.text, title: message.title });
-				} else if ("tooComplex" in message) {
-					finish(documentTooComplex());
-				} else {
-					// Any other failure keeps the behaviour of before the worker: the error
-					// travels on and becomes the usual opaque 500.
-					const failure = new Error(message.message);
-					failure.name = message.name;
-					finish(failure);
-				}
-			});
-			w.once("error", (error: Error) => {
-				finish(isMemoryFailure(error) ? documentTooComplex() : error);
-			});
-			w.once("exit", () => {
-				// Ended before answering: our own timeout, or something ended it (shutdown).
-				finish(
-					timedOut
-						? documentTooComplex()
-						: new Error("The HTML extraction worker ended before answering."),
-				);
-			});
-			try {
-				w.postMessage({ data: input.data, charset: input.charset });
-			} catch (error) {
-				finish(error);
-			}
-		});
-	} finally {
-		if (worker) {
-			liveWorkers.delete(worker);
-			// One document per worker: it is ended as soon as it answers, fails or times out.
-			await worker.terminate();
-		}
-		release();
-	}
-}
-
-export const htmlExtractor: Extractor = {
-	name: "html",
-	mimeTypes: ["text/html", "application/xhtml+xml"],
-	extensions: [".html", ".htm"],
-
-	async extract(input: ExtractionInput): Promise<ExtractionResult> {
-		return extractInWorker(input);
-	},
-};
