@@ -90,6 +90,12 @@ missing or no longer true, even when the change did not cause it. Keep it short:
   breaking change. The release notes are generated from them.
 - `package.json` is the only place that holds the version, and only `make release` changes it.
 
+## The squad's local model
+
+`basalt`, in the agent squad below, is the name of a provider in the maintainer's OpenCode configuration,
+not a requirement. Any OpenAI-compatible server works, such as llama.cpp, Ollama, LM Studio or vLLM: set
+your own `provider/model` in `.squad/squad.json` and render the squad again with the `agent-squad` skill.
+
 <!-- agent-squad:start -->
 ## Agent squad
 
