@@ -14,7 +14,7 @@ export const retrieveRoutes: FastifyPluginAsyncZod<{ retrieval: RetrievalService
 				tags: ["retrieval"],
 				summary: "Find the chunks that best match a question",
 				body: retrieveBody,
-				response: { 200: retrieveResponse, ...errors(400, 401, 403, 502, 503) },
+				response: { 200: retrieveResponse, ...errors(400, 401, 403, 429, 502, 503) },
 			},
 		},
 		async (request) => {

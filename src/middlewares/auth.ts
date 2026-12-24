@@ -7,13 +7,21 @@ import type { AuthorizedTenant } from "../utils/tenant.js";
 declare module "fastify" {
 	interface FastifyRequest {
 		tenantGrant: TenantGrant | null;
+		/** What counts the requests in the rate limit. Never the key or a part of it. */
+		rateLimitId: string;
 	}
 }
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-/** Authentication: is this key known? Runs before the body is read. */
-export function createApiKeyHook(apiKeys: ApiKey[]): onRequestHookHandler {
+/**
+ * First of the three onRequest hooks of /v1: identifies the key without rejecting anything.
+ *
+ * Every unknown key shares one counter (`invalid`), so a random key cannot create counters and
+ * cannot use up the budget of a valid key. The position in `API_KEYS` is the id of a valid key:
+ * a key that comes and goes keeps only its own budget, and logs never see the key itself.
+ */
+export function createIdentifyHook(apiKeys: ApiKey[]): onRequestHookHandler {
 	const known = apiKeys.map(({ key, tenants }) => ({ hash: digest(key), tenants }));
 
 	return async (request) => {
@@ -21,13 +29,24 @@ export function createApiKeyHook(apiKeys: ApiKey[]): onRequestHookHandler {
 		const candidate = digest(typeof header === "string" ? header : "");
 		// Hashes have the same length and all are compared, so the time tells nothing about the keys.
 		let grant: TenantGrant | null = null;
-		for (const { hash, tenants } of known) {
-			if (timingSafeEqual(hash, candidate)) grant = tenants;
-		}
-		if (!grant) {
-			throw new AppError(401, "unauthorized", "The x-api-key header is missing or invalid.");
+		let id = "invalid";
+		for (const [index, { hash, tenants }] of known.entries()) {
+			if (timingSafeEqual(hash, candidate)) {
+				grant = tenants;
+				id = `key-${index}`;
+			}
 		}
 		request.tenantGrant = grant;
+		request.rateLimitId = id;
+	};
+}
+
+/** Last of the three onRequest hooks of /v1: the identified key must be a known one. */
+export function createRequireHook(): onRequestHookHandler {
+	return async (request) => {
+		if (!request.tenantGrant) {
+			throw new AppError(401, "unauthorized", "The x-api-key header is missing or invalid.");
+		}
 	};
 }
 

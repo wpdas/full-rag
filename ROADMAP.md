@@ -9,6 +9,7 @@ Update this file whenever a phase advances or the architecture changes.
 - [x] List, update and delete documents
 - [x] Retrieval with score and origin of each passage
 - [x] API keys limited to tenants
+- [x] Rate limit per API key
 - [x] Docker, Makefile, snapshots and documentation
 - [ ] Tune the default `score_threshold` with real questions and documents
 
@@ -89,7 +90,7 @@ manages documents. It is not a product for end users: no accounts, no login of i
 - [ ] **Reranking**: a cross-encoder over the best candidates
 - [ ] **Observability**: metrics, traces, and a set of questions to measure retrieval quality
 - [ ] Background ingestion with a queue, for large documents
-- [ ] Rate limits and quotas per key
+- [ ] Quotas per key and per day
 - [ ] More extractors: DOCX, CSV, Notion, and OCR for scanned PDFs
 - [ ] Optional generation endpoint, using the reserved `LLM_*` settings
 - [ ] **MCP server** for agents such as Claude Code, possibly in Code Mode. The design is ready in

@@ -94,6 +94,9 @@ const envSchema = z
 		MAX_UPLOAD_MB: z.coerce.number().positive().default(20),
 		URL_FETCH_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
 		URL_ALLOW_PRIVATE_HOSTS: flag(false),
+
+		// Requests per API key per minute on /v1. 0 turns the limit off.
+		RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(300),
 	})
 	.refine((env) => env.CHUNK_OVERLAP_CHARS <= env.CHUNK_MAX_CHARS / 2, {
 		path: ["CHUNK_OVERLAP_CHARS"],

@@ -135,6 +135,13 @@ results. See [MODELS.md](MODELS.md).
 **Snapshots for backups.** Copying the storage folder while Qdrant writes to it may give a corrupted
 copy. Its snapshot API does not have that problem.
 
+**Rate limit per API key.** Behind a proxy every request comes from the same IP, so the counter is the
+key, never the IP. Three `onRequest` hooks in this order: identify (hash the key, set the counter id),
+rate limit (reject with 429 when over the budget), require (reject with 401 when the key is unknown).
+All three run before the body is read. Unknown keys share one counter (`invalid`) so they cannot create
+counters or use up the budget of a valid key. The hook is added to the whole `/v1` scope, not to each
+route, so a new route cannot be left without a limit.
+
 ## Security
 
 - API keys come from the environment, are compared in constant time and are limited to tenants. A key
@@ -156,3 +163,5 @@ copy. Its snapshot API does not have that problem.
 - **A crash while writing** a document may leave part of its chunks. For a new document, delete the
   `doc_id` shown by the listing and send it again; for an update, send it again.
 - **Tables and columns in PDFs** come out as lines of text, and scanned PDFs need OCR first.
+- **Rate limit is in memory.** The counter is per instance and resets on restart. With several
+  instances, each has its own counter; the limit is not shared.

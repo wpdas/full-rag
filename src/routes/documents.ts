@@ -43,7 +43,10 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 				description: BODY_HELP,
 				consumes: CONSUMES,
 				body: documentBody,
-				response: { 201: documentResponse, ...errors(400, 401, 403, 413, 415, 422, 502, 503) },
+				response: {
+					201: documentResponse,
+					...errors(400, 401, 403, 413, 415, 422, 429, 502, 503),
+				},
 			},
 		},
 		async (request, reply) => {
@@ -66,7 +69,7 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 				body: documentBody,
 				response: {
 					200: documentResponse,
-					...errors(400, 401, 403, 404, 413, 415, 422, 502, 503),
+					...errors(400, 401, 403, 404, 413, 415, 422, 429, 502, 503),
 				},
 			},
 		},
@@ -83,7 +86,7 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 				tags: ["documents"],
 				summary: "List the documents of a tenant",
 				querystring: listQuery,
-				response: { 200: listResponse, ...errors(400, 401, 403, 503) },
+				response: { 200: listResponse, ...errors(400, 401, 403, 429, 503) },
 			},
 		},
 		async (request) => {
@@ -101,7 +104,7 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 				summary: "Delete a document and all its chunks",
 				params: documentParams,
 				querystring: tenantQuery,
-				response: { 200: deleteResponse, ...errors(400, 401, 403, 404, 503) },
+				response: { 200: deleteResponse, ...errors(400, 401, 403, 404, 429, 503) },
 			},
 		},
 		async (request) => {
