@@ -151,7 +151,14 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 		},
 		async listTenants() {
 			const response = await call("GET", "/tenants", { endsSession: true });
-			const body: unknown = await response.json();
+			let body: unknown;
+			try {
+				body = await response.json();
+			} catch {
+				// A 200 whose body is not JSON is a bad answer like any other: the page shows
+				// a readable error, not a SyntaxError that crashes the script.
+				throw badResponse();
+			}
 			if (!isRecord(body) || !Array.isArray(body.tenants)) throw badResponse();
 			return body.tenants.map((item) => {
 				if (

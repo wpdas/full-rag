@@ -192,6 +192,18 @@ describe("admin panel api client", () => {
 		expect(errorMessage(error)).toBe("The service answered something unexpected.");
 	});
 
+	it("answers a bad_response when a 200 holds a body that is not JSON", async () => {
+		// A SyntaxError here would crash the page: the bad answer becomes an ApiError.
+		stubFetch(() => new Response("<html>not json</html>", { status: 200 }));
+		const api = createApiClient();
+		const error = await thrownError(api.listTenants());
+		expect(error).toMatchObject({
+			status: 0,
+			code: "bad_response",
+			message: "The service answered something unexpected.",
+		});
+	});
+
 	it("shows a generic message for what is not an error of the panel", () => {
 		expect(errorMessage(new Error("boom"))).toBe("Something went wrong. Try again.");
 		expect(errorMessage(undefined)).toBe("Something went wrong. Try again.");

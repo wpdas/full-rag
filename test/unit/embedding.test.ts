@@ -202,9 +202,13 @@ describe("errors of the provider, in the logs of the API", () => {
 			statusCode: 502,
 			code: "embedding_provider_error",
 			message: "The embedding provider could not be reached.",
-			// Without a status there is nothing of the provider: the network code is what
-			// tells the operator what is wrong.
-			cause: { name: "APIConnectionError", code: "ECONNREFUSED" },
 		});
+		// Without a status there is nothing of the provider: the network code is what
+		// tells the operator what is wrong. The cause is an Error whose message holds only
+		// the class name and the network code, so pino logs it and nothing else.
+		const cause = (error as AppError).cause;
+		expect(cause).toBeInstanceOf(Error);
+		expect((cause as Error).message).toBe("APIConnectionError ECONNREFUSED");
+		expect((cause as Error).stack).toContain("Error: APIConnectionError ECONNREFUSED");
 	});
 });

@@ -174,7 +174,8 @@ only from the panel itself, and `frame-ancestors 'none'` — plus `nosniff`,
 `referrer-policy: same-origin` and `x-frame-options: DENY`; the index is `no-cache` and the hashed
 assets are immutable. The folder is a parameter of `buildApp`, resolved from the code by default, so
 it works from `src/` and from `dist/` alike. When it is missing the service still starts and `/admin`
-answers 503 `panel_not_built`, with a warning at the start.
+answers 503 `panel_not_built`, with a warning at the start. A single file that cannot be read is
+left out the same way, with a warning naming it, and the rest of the panel is still served.
 
 **The tenant list comes from `API_KEYS`, not from Qdrant.** Reading the tenants from the collection
 would need a query without a tenant, which the collection refuses on purpose. The names in the
