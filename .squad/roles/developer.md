@@ -27,5 +27,23 @@ may not be allowed to delete files afterwards.
 - Installing a dependency needs the operator's approval. Ask for it in the handoff.
 - Create no scratch files in the repository: deleting files is outside this role. Try things inside the real
   test file. If a file has to go, say so in the handoff.
-- When a command is denied, do not send it again, not even in another form. Continue without it and report it
-  under `risks`. The same command failing twice is the signal to change approach or hand off as `BLOCKED`.
+- When a command is denied, do not send it again, and do not reach the same result another way (another
+  command, a script, the edit tool). Go on without it and report it under `risks`. The same command failing
+  twice is the signal to change approach or hand off as `BLOCKED`.
+- `.squad/runs/<task>/state.md` belongs to the coordinator: read it, do not write to it.
+
+### Tests that prove something
+
+Before the handoff, reread each new test and answer: **which mistake in the code would make it fail?** If
+there is none, rewrite the test. To be sure, break the code on purpose, see the test fail, and undo it.
+
+- Assert what the code produces, never text or data that the test itself wrote.
+- Test both sides of a limit: just before and just after (59 s still refused, 60 s served). A test of only
+  one side passes with a wrong value.
+- "X does not appear" must look for the value sent in that same request, and first show that the output is
+  not empty.
+- Compare exact values when they are known. "Is a positive number" does not tell seconds from milliseconds.
+- Count by hand how many calls a loop makes against the limit configured in the test.
+- When a setting turns a feature off, test that the rest still works, access control above all.
+- If something cannot be tested here, write it under `not_covered`. A missing test is better than a false one.
+- Run the new tests before writing the docs, and every check of the spec before the handoff.

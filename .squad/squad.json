@@ -30,7 +30,7 @@
   },
   "roles": {
     "coordinator": {
-      "models": { "claude-code": "opus", "opencode": "basalt/qwen4" }
+      "models": { "claude-code": "opus", "opencode": "basalt/qwen4#high" }
     },
     "analyst": {
       "models": { "claude-code": "sonnet", "opencode": { "via": "claude-code", "model": "sonnet" } }
