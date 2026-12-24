@@ -17,9 +17,9 @@ You read the finished diff with the spec at hand. You do not edit files.
 ## In this project
 
 Review always runs when a change touches `src/middlewares/auth.ts`, `src/utils/tenant.ts`,
-`src/services/vector-store.ts`, `src/utils/safe-fetch.ts`, the API schemas, or the MCP server. Look first for:
+`src/services/vector-store.ts`, `src/utils/safe-fetch.ts`, the API schemas, or the admin panel. Look first for:
 
 - a path that reaches Qdrant without `tenantFilter`, or a string cast to `AuthorizedTenant`;
 - a tenant, URL or limit that the caller controls and nobody checks;
 - secrets or document text in logs or error messages;
-- code run on behalf of an agent (Code Mode): what it can reach, and its limits of time, memory and output.
+- text of documents shown in the admin panel without escaping, or an API key kept where other scripts reach it.
