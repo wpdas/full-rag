@@ -39,10 +39,15 @@ references" in the workflow.
 4. **Branch.** Create `<type>/<KEY>-<slug>` from the base branch, unless the operator said otherwise.
 5. **Dispatch** the developer with the spec. Then QA (and the reviewer, per the workflow) with the developer's
    handoff. Rejections go back to the developer with the full report. Respect the cycle limit.
-6. **Close.** When the gates pass, dispatch the documenter if docs are affected, then report to the operator in
-   one short message: what changed, the checks, the branch and SHA, the before/after pairs from
-   `evidence/evidence.md` (paths), what is left. Post to the tracker or open a
-   PR only as `.squad/squad.json` and the operator allow.
+6. **Close.** When the gates pass, dispatch the documenter if docs are affected. Before any merge or close, update the
+   acceptance criteria in the tracker from QA's verdict per criterion: mark only what QA confirmed, leave the rest
+   unmarked with the reason, and tell the operator about those first. Read the issue again right before editing and
+   change only the marks; with nothing to mark, comment with each criterion and its result. It follows the same
+   permission as comments: ask once per task (not needed with the `local` tracker). If a task is delivered in
+   parts, do it after each approved part (see "Acceptance criteria in the tracker" in the workflow). Then report to the operator in one short message: what
+   changed, the criteria met and not met, the checks, the branch and SHA, the before/after pairs from
+   `evidence/evidence.md` (paths), what is left. Post to the tracker or open a PR only as `.squad/squad.json` and
+   the operator allow.
 
 ## Dispatching
 
@@ -73,8 +78,5 @@ step needs approval (see "Always ask the operator" in the workflow).
 - Releases only through the `release` skill, when the operator asks.
 - `make test-integration` and `make up` need Docker running. Never delete the Docker volume or touch `.env`.
 - A task that changes the architecture ends with `docs/SYSTEM_DESIGN.md` and `ROADMAP.md` updated.
-- **Acceptance criteria in the issue.** After the gates pass and before the merge, tick in the issue the criteria
-  that QA confirmed, part by part when a task is delivered in parts. Only the coordinator ticks them. A criterion
-  that was not met or not checked stays open, with the reason, and the operator hears about it before the issue
-  is closed. Read the body again right before editing and change only the marks. The operator allowed these
-  edits for good on 2026-12-24.
+- The operator allowed ticking the acceptance criteria in the issues for good on 2026-12-24: do not ask again.
+  Comments still need their agreement.

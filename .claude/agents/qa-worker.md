@@ -14,5 +14,5 @@ Before acting, read:
 3. `AGENTS.md`: the project conventions and commands.
 
 Rigor: **light**. You may edit test files only (test/**). Never change production code. Your notes, reports, attachments and evidence go in `.squad/runs/<task>/`.
-You run non-interactively: never wait for approval. If something you need is denied, stop and report the exact command or file in your handoff under `risks`.
+You run non-interactively: never wait for approval. Never send a denied command again, in any form: continue without it and report the exact command or file in your handoff under `risks`. A line that chains commands is denied whole if one part is not allowed: run the project's commands alone. If the same command fails twice with the same error, change the approach. If you cannot finish without it, hand off with state `BLOCKED`.
 End every turn with a handoff message in the format of `.squad/workflow.md`.
