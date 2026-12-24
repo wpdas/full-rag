@@ -54,19 +54,24 @@ export function extractHtml({ data, charset }: ExtractionInput): ExtractionResul
 	const articles = $("article");
 	const main = $("main, [role=main]").first();
 	const root = main.length ? main : articles.length === 1 ? articles : $("body");
-	// The noise goes over the whole document, not only under `root`: `root.find(NOISE)` re-walks
-	// root for every match and turns wide documents quadratic (100,000 paragraphs blocked the
-	// process for 15 s), while one pass over the document is linear. It gives the same
-	// `root.html()` because only the subtree of root is ever read, even when an ancestor of it
-	// matches NOISE and is detached together with it. `.not(root)` keeps the root itself; the
-	// selection is linear, but removing many noise siblings of one parent is not (each removal
-	// scans and splices the parent children), and the worker time limit covers that.
+	// The noise goes over the whole document, not only under `root`: `root.find(NOISE)` passes
+	// every child of the root to `removeSubsets()`, which checks each child against the others
+	// and turns wide documents quadratic (100,000 paragraphs blocked the process for 15 s),
+	// while one pass over the document is linear. It gives the same `root.html()` because only
+	// the subtree of root is ever read, even when an ancestor of it matches NOISE and is
+	// detached together with it. `.not(root)` keeps the root itself; the selection is linear,
+	// but removing many noise siblings of one parent is not (each removal scans and splices the
+	// parent children), and the worker time limit covers that.
 	//
-	// A `<template>` chosen as the root is the exception: the selection over the document reaches
-	// into the template content, while `root.find` does not, so removing the noise would take
-	// text the behaviour on main keeps. The root template is left alone: its content is what
-	// `root.html()` reads, and noise anywhere else cannot change it.
-	if (!root.is("template")) $(NOISE).not(root).remove();
+	// A `<template>` of the HTML namespace chosen as the root is the exception: the selection
+	// over the document reaches into the template content, while `root.find` does not, so
+	// removing the noise would take text the behaviour on main keeps. The root template is left
+	// alone: its content is what `root.html()` reads, and noise anywhere else cannot change it.
+	// A `<template>` inside `<svg>` or `<math>` is an ordinary element — its children are plain
+	// DOM children, `root.find` reaches them, and the removal must run, as on main.
+	const isHtmlTemplate =
+		root.is("template") && root[0]?.namespace === "http://www.w3.org/1999/xhtml";
+	if (!isHtmlTemplate) $(NOISE).not(root).remove();
 	// The header of the site is noise; the header of an article holds its title.
 	if (root.is("body")) root.children("header").remove();
 
@@ -118,6 +123,13 @@ export interface HtmlWorkerPool {
 	extract(input: ExtractionInput): Promise<ExtractionResult>;
 	/** Workers still running. Zero between requests; the tests check it to prove none leaks. */
 	liveCount(): number;
+	/**
+	 * Refuses the documents waiting in line and every document that arrives after it; the
+	 * running workers keep going until `close()`. The app calls it from its `preClose` hook:
+	 * with a listening server, `onClose` runs only after the requests in progress end, and
+	 * the line would be read anyway while the service stops.
+	 */
+	refuseLine(): void;
 	/** Ends the work of this moment: the documents waiting in line are refused and never start a
 	 * worker, and the running workers are terminated and awaited. */
 	close(): Promise<void>;
@@ -175,6 +187,11 @@ export function createHtmlPool(limits: HtmlPoolLimits = {}): HtmlWorkerPool {
 	const liveWorkers = new Set<Worker>();
 	let activeWorkers = 0;
 	const waitingForSlot: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+	// Set by refuseLine(): from then on no document is read, and the line stays empty. The flag
+	// belongs to this pool and is set by the app of this pool only: the pool of the module is
+	// reused by the tests and by a standalone process, and one shutdown must not refuse its
+	// documents for good.
+	let refusing = false;
 
 	/** Takes a worker slot, waiting in line when the workers are busy. The slot is handed over
 	 * directly to the next in line when a worker ends: the count does not drop in between, so a
@@ -199,6 +216,10 @@ export function createHtmlPool(limits: HtmlPoolLimits = {}): HtmlWorkerPool {
 	}
 
 	async function extract(input: ExtractionInput): Promise<ExtractionResult> {
+		// After refuseLine() no document starts: the line is refused, and the workers that run
+		// end at close(). The check and the slot belong to the same moment: nothing runs in
+		// between, so a document either was in the line before the refusal or is refused here.
+		if (refusing) throw extractorBusy();
 		const release = await acquireSlot();
 		let worker: Worker | undefined;
 		try {
@@ -267,16 +288,23 @@ export function createHtmlPool(limits: HtmlPoolLimits = {}): HtmlWorkerPool {
 		}
 	}
 
+	function refuseLine(): void {
+		refusing = true;
+		// The documents waiting in line are refused and never start a worker.
+		for (const waiter of waitingForSlot.splice(0)) waiter.reject(extractorBusy());
+	}
+
 	async function close(): Promise<void> {
-		// The documents waiting in line are refused and never start a worker. There is no
-		// permanent flag: the tests build many apps in one process and reuse the pool of the
-		// module, so closing refuses only the waiters of this moment.
+		// The documents waiting in line are refused and never start a worker. close() does not
+		// set the flag of refuseLine(): the pool of the module outlives a single shutdown, and
+		// the tests build many apps in one process and reuse it; the app refuses its own pool
+		// from its preClose hook, where the flag belongs.
 		for (const waiter of waitingForSlot.splice(0)) waiter.reject(extractorBusy());
 		// The running workers are terminated and awaited, so none is left when close() ends.
 		await Promise.all([...liveWorkers].map((worker) => worker.terminate()));
 	}
 
-	return { extract, liveCount: () => liveWorkers.size, close };
+	return { extract, liveCount: () => liveWorkers.size, refuseLine, close };
 }
 
 // The pool behind the module-level extractor: the tests and a standalone process read documents

@@ -1,4 +1,4 @@
-// QA (task 5): for ordinary HTML the new extractor gives the text and title of the one on main.
+// For ordinary HTML the extractor gives the text and title of the one on main.
 import { describe, expect, it } from "vitest";
 import { extractHtml, htmlExtractor } from "../../src/extractors/html.js";
 import { extractOnMain } from "../helpers/html-main-reference.js";
@@ -74,9 +74,7 @@ function randomPage(seed: number): string {
 		for (let i = next(4); i >= 0; i--) children += node(depth + 1);
 		const close = next(10) === 0 ? "" : `</${tag}>`;
 		const attr = attrs[next(attrs.length)];
-		// Known difference, left out: <template role="main"> chosen as the root used to keep the
-		// text inside the template and now gives nothing.
-		return `<${tag}${tag === "template" && attr === " role=main" ? "" : attr}>${children}${close}`;
+		return `<${tag}${attr}>${children}${close}`;
 	};
 	let page = "";
 	for (let i = next(5); i >= 0; i--) page += node(0);

@@ -32,10 +32,13 @@ port.on("message", (message: { data?: Uint8Array; charset?: string }) => {
 			// it goes back to the caller or to the logs.
 			port.postMessage({ ok: false, tooComplex: true });
 		} else {
-			// The stack goes back for the log of the parent. The message of the failures that
-			// reach here names the setting at fault (an encoding error quotes the charset label,
-			// never the document); the error that could reflect the document is the RangeError
-			// above, refused without any text.
+			// The stack goes back for the log of the parent, message and all: neither holds the
+			// document. The only error that could reflect the document is the RangeError above
+			// — deeply nested HTML overflowing the stack — and it is refused without any text.
+			// What reaches here is an encoding error, whose message quotes the charset label at
+			// fault: the sniffer ignores a label it does not know and reads with the default
+			// encoding, so the label quoted is a known one — a name like "x-user-defined" —
+			// never the document's text. The stack frames below the message are code locations.
 			const failure = error instanceof Error ? error : new Error(String(error));
 			port.postMessage({
 				ok: false,

@@ -105,16 +105,28 @@ export async function buildApp({
 		logger: { level: config.LOG_LEVEL, redact: ["headers", "*.headers"] },
 		bodyLimit: maxBytes,
 		clientErrorHandler,
+		// An idle connection stays open this long after its last answer, and app.close()
+		// waits for every connection: with the 72 s default, a SIGTERM waited up to 72 s
+		// more for connections no one was using any more, after the last request had
+		// answered. Two seconds let a shutdown end soon after the last request; a
+		// connection that is still answering a request is not affected by this timeout.
+		keepAliveTimeout: 2_000,
 	}).withTypeProvider<ZodTypeProvider>();
 
 	app.setValidatorCompiler(validatorCompiler);
 	app.setSerializerCompiler(serializerCompiler);
 	registerErrorHandler(app);
 
-	// HTML parsing runs in worker threads. The pool belongs to this app: closing it refuses the
-	// documents waiting in line and ends only the workers of this app, never those of another one
-	// built in the same process.
+	// HTML parsing runs in worker threads. The pool belongs to this app: it ends only the
+	// workers of this app, never those of another one built in the same process.
 	const htmlPool = createHtmlPool();
+	// With a listening server, onClose runs only after the requests in progress end, so on
+	// SIGTERM the 20 documents waiting in line would still be read, for up to 110 s. preClose
+	// runs at the start of close(): it refuses the line and every document that arrives after
+	// it; onClose ends the workers that still run.
+	app.addHook("preClose", () => {
+		htmlPool.refuseLine();
+	});
 	app.addHook("onClose", async () => {
 		await htmlPool.close();
 	});

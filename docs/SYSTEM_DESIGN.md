@@ -146,7 +146,8 @@ limit, a bound on the Markdown sent back, and the default stack size, so deep ne
 `RangeError` refused the same way. The other documents wait in line, up to a bound; over it the
 request is refused with `extractor_busy`, which may be tried again. The main thread only waits for
 the answer, so `/health` keeps answering; the wait in line does not count against the limit. Closing
-an app refuses its line and ends only its own workers. The limits and the dependency advisories they
+an app refuses its line from the start of closing — a shutdown must not wait for the line to be
+read — and ends only its own workers. The limits and the dependency advisories they
 bound are in [EXTRACTORS.md](EXTRACTORS.md).
 
 **The boot fails on a model mismatch.** The alternative is a service that is up and returns wrong
