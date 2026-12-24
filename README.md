@@ -48,6 +48,18 @@ curl -s localhost:3333/v1/retrieve -H "x-api-key: $API_KEY" -H 'content-type: ap
   -d '{"tenant_id":"app-financeiro","query":"quanto custa sacar no exterior?"}'
 ```
 
+## Admin panel
+
+To turn the panel on, set `ENABLE_ADMIN=true` and an `ADMIN_KEY` of at least 24 characters, different
+from the application keys in `API_KEYS`, and restart. It lives at `http://localhost:3333/admin` and
+signs in with that key — the application keys do not work there. From it you list the tenants, add a
+file, a text or several URLs, replace and delete documents, and test a search with its scores.
+
+Keep it on a trusted, private network: over plain http the admin key and the session cookie travel
+unencrypted, and the panel does not keep `/admin` out of public proxies and tunnels, so publish only
+`/v1` and `/health` there. See the [system design](docs/SYSTEM_DESIGN.md) and the
+[API reference](docs/API_REFERENCE.md).
+
 ## Development
 
 `pnpm install`, then `make dev`. The admin panel has its own dev server: `make dev-admin`, next to
