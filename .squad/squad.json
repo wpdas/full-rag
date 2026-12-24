@@ -36,7 +36,7 @@
       "models": { "claude-code": "sonnet", "opencode": { "via": "claude-code", "model": "sonnet" } }
     },
     "developer": {
-      "models": { "claude-code": { "via": "opencode", "model": "basalt/qwen4" }, "opencode": "basalt/qwen4" }
+      "models": { "claude-code": { "via": "opencode", "model": "basalt/qwen4#high" }, "opencode": "basalt/qwen4#high" }
     },
     "qa": {
       "models": { "claude-code": "sonnet", "opencode": { "via": "claude-code", "model": "sonnet" } }

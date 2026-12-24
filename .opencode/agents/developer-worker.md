@@ -2,7 +2,7 @@
 description: "Non-interactive worker for the developer role, started by the squad relay."
 mode: primary
 hidden: true
-model: "basalt/qwen4"
+model: "basalt/qwen4#high"
 permissions:
   - action: "*"
     resource: "*"
