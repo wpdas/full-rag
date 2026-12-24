@@ -55,6 +55,13 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 - [ ] **Method to evaluate the answers**: real questions with the passages expected for each one, including
   questions that the documents do not answer, used to choose `score_threshold` and `top_k`
 
+## Next: security audit
+
+- [ ] Install [`cloudflare/security-audit-skill`](https://github.com/cloudflare/security-audit-skill), after
+  reading what it runs, and use it to look for security holes in the whole service. Best done after the
+  rate limit and the admin panel, so that it covers them. The repository is public: report a hole in
+  private and fix it before describing it in an issue
+
 ## Next: admin panel
 
 A simple page for whoever runs the service to feed and check the knowledge base without `curl`. It
