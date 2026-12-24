@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ApiClient, errorMessage, isAborted } from "../lib/api.js";
 import { mergeDocuments } from "../lib/documents.js";
-import { formatUtcTimestamp } from "../lib/format.js";
+import { consumeHeadingFocus } from "../lib/focus.js";
+import { formatCount, formatUtcTimestamp } from "../lib/format.js";
 import { buildHash } from "../lib/route.js";
 import type { DocumentRow } from "../lib/types.js";
 import { DeleteDialog } from "./DeleteDialog.js";
@@ -21,20 +22,28 @@ type ListState =
 
 /**
  * The documents of a tenant: the table of the design, with the title and source, the number of
- * chunks, the updated instant in UTC, and Replace and Delete. Load more reads the next page and
- * merges it, a `doc_id` seen twice kept once with the later `updated_at`. Delete opens the
- * confirmation, and after it the list and the count of the tenant are read again.
+ * chunks, the updated instant in UTC, and Replace and Delete. Every page is deduplicated, the
+ * first one too: a `doc_id` seen twice is kept once with the later `updated_at`. Delete opens the
+ * confirmation; after it the list and the count of the tenant are read again, and the focus lands
+ * on the heading of the page — as it does when a delete on the document page lands here too.
  */
 export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 	const [list, setList] = useState<ListState>({ kind: "loading" });
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [moreError, setMoreError] = useState<string | null>(null);
 	const [deleteTarget, setDeleteTarget] = useState<DocumentRow | null>(null);
+	const [focusHeading, setFocusHeading] = useState(false);
 	const [reload, setReload] = useState(0);
 	const moreController = useRef<AbortController | null>(null);
+	const headingRef = useRef<HTMLHeadingElement>(null);
+	// The control that opened the dialog, to give the focus back when the operator keeps: the
+	// Delete button of the row, taken from the map of the rows when the dialog opens.
+	const returnFocusRef = useRef<HTMLElement | null>(null);
+	const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
 
 	// The first page, read once per tenant and per reload; a late answer of one that was left is
-	// ignored, with its request cancelled.
+	// ignored, with its request cancelled. The page is deduplicated like every other: a repeat
+	// inside the one page keeps the row with the later `updated_at`.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reload is only a trigger: raising it reads the first page again
 	useEffect(() => {
 		const controller = new AbortController();
@@ -44,7 +53,11 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 			try {
 				const page = await api.listDocuments(tenant, {}, controller.signal);
 				if (alive) {
-					setList({ kind: "ready", documents: page.documents, nextCursor: page.nextCursor });
+					setList({
+						kind: "ready",
+						documents: mergeDocuments([], page.documents),
+						nextCursor: page.nextCursor,
+					});
 				}
 			} catch (error) {
 				if (alive && !isAborted(error)) setList({ kind: "error", message: errorMessage(error) });
@@ -59,6 +72,14 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 
 	// A load more under way is cancelled when the page is left.
 	useEffect(() => () => moreController.current?.abort(), []);
+
+	// The focus lands on the heading after a delete answered on this page, and on the page that a
+	// delete on the document page landed here: never on the body.
+	useEffect(() => {
+		if (!focusHeading && !consumeHeadingFocus()) return;
+		headingRef.current?.focus();
+		setFocusHeading(false);
+	}, [focusHeading]);
 
 	const loadMore = async () => {
 		if (list.kind !== "ready" || list.nextCursor === null || loadingMore) return;
@@ -85,9 +106,15 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 		}
 	};
 
+	const openDelete = (row: DocumentRow) => {
+		returnFocusRef.current = deleteButtons.current.get(row.docId) ?? null;
+		setDeleteTarget(row);
+	};
+
 	const handleDeleted = useCallback(() => {
 		setDeleteTarget(null);
 		setReload((count) => count + 1);
+		setFocusHeading(true);
 		onTenantsChanged();
 	}, [onTenantsChanged]);
 
@@ -96,7 +123,9 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 	return (
 		<>
 			<header className="content-header">
-				<h1 className="tenant-title">{tenant}</h1>
+				<h1 className="tenant-title" ref={headingRef} tabIndex={-1}>
+					{tenant}
+				</h1>
 				<a className="button button-primary" href={buildHash({ kind: "add", tenant })}>
 					Add document
 				</a>
@@ -123,6 +152,8 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 			{list.kind === "ready" && list.documents.length > 0 && (
 				<>
 					<div className="table-scroll">
+						{/* The markup stays a real table whatever the display: below 720 px each row is
+						    a block, and the head is out of sight but kept for the screen readers. */}
 						<table className="documents-table">
 							<thead>
 								<tr>
@@ -161,7 +192,11 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 												<button
 													type="button"
 													className="button button-danger-outline"
-													onClick={() => setDeleteTarget(row)}
+													ref={(element) => {
+														if (element === null) deleteButtons.current.delete(row.docId);
+														else deleteButtons.current.set(row.docId, element);
+													}}
+													onClick={() => openDelete(row)}
 												>
 													Delete
 												</button>
@@ -173,7 +208,7 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 						</table>
 					</div>
 					<div className="list-footer">
-						<span className="status">{list.documents.length} documents shown</span>
+						<span className="status">{formatCount(list.documents.length, "document")} shown</span>
 						{list.nextCursor !== null && (
 							<button
 								type="button"
@@ -201,6 +236,7 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 					api={api}
 					onDeleted={handleDeleted}
 					onClose={() => setDeleteTarget(null)}
+					returnFocusRef={returnFocusRef}
 				/>
 			)}
 		</>

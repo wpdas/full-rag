@@ -14,6 +14,8 @@ interface SearchProps {
 /** The limits of the API's `top_k` and `score_threshold`, which the controls mirror. */
 const TOP_K_MIN = 1;
 const TOP_K_MAX = 50;
+/** The `top_k` the search sends when the field is empty or not a number: the API's default. */
+const TOP_K_DEFAULT = 5;
 const THRESHOLD_MIN = -1;
 const THRESHOLD_MAX = 1;
 
@@ -23,24 +25,27 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
  * The search test: a question, `top_k` and `score_threshold`, the same limits as the API. The
  * service is asked once with no cut, so it returns the best passages whatever their score; the
  * operator's threshold then marks, on the spot, which of those the application would receive. Moving
- * the threshold needs no new request.
+ * the threshold needs no new request. A new search clears the results of the last one, so the screen
+ * never shows the answer of a question that is no longer asked.
  */
 export function Search({ api, tenant }: SearchProps) {
 	const [query, setQuery] = useState("");
-	const [topKInput, setTopKInput] = useState("5");
+	const [topKInput, setTopKInput] = useState(String(TOP_K_DEFAULT));
 	const [thresholdInput, setThresholdInput] = useState("0.5");
 	const [results, setResults] = useState<SearchResult[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [searching, setSearching] = useState(false);
 	const controllerRef = useRef<AbortController | null>(null);
 
-	// A search under way is cancelled when the page is left.
+	// A search under way is cancelled when the page is left: it is a read, so it may be.
 	useEffect(() => () => controllerRef.current?.abort(), []);
 
-	const parsedTopK = Number(topKInput);
+	// An empty field is the default, not a zero the clamp would turn into the minimum: only a number
+	// the operator typed is read, and it is clamped to the limits of the API.
+	const parsedTopK = topKInput.trim() === "" ? Number.NaN : Number(topKInput);
 	const topK = Number.isFinite(parsedTopK)
 		? clamp(Math.round(parsedTopK), TOP_K_MIN, TOP_K_MAX)
-		: 5;
+		: TOP_K_DEFAULT;
 	const parsedCut = Number(thresholdInput);
 	const cut = Number.isFinite(parsedCut) ? clamp(parsedCut, THRESHOLD_MIN, THRESHOLD_MAX) : 0.5;
 
@@ -51,6 +56,8 @@ export function Search({ api, tenant }: SearchProps) {
 		if (question === "") return;
 		setSearching(true);
 		setError(null);
+		// The results of the last question are cleared with the new search starting.
+		setResults(null);
 		controllerRef.current?.abort();
 		const controller = new AbortController();
 		controllerRef.current = controller;

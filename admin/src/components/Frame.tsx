@@ -1,6 +1,7 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { type ApiClient, errorMessage, type Tenant } from "../lib/api.js";
 import { buildHash, isEmptyHash, type PanelRoute, parseHash } from "../lib/route.js";
+import { SIGN_OUT_FAILED_MESSAGE, signOutOutcome } from "../lib/sign-out.js";
 import { Add } from "./Add.js";
 import { Document } from "./Document.js";
 import { Documents } from "./Documents.js";
@@ -23,7 +24,9 @@ const WIDE = "(min-width: 720px)";
  * sign out, and the page of the route in the content. The route is the hash
  * `#/t/<tenant>/...`; an id the API would refuse shows an error instead of a page. Below 720 px the
  * tenants and the form collapse into a menu whose summary is the tenant that is open, so the list
- * does not push the content down on a narrow screen.
+ * does not push the content down on a narrow screen; the menu closes once a tenant is chosen or
+ * opened. The sign out goes to the login only on its success or on a 401 — any other failure keeps
+ * the operator in the frame, signed in, and says so.
  */
 export function Frame({ api, onSignedOut }: FrameProps) {
 	const [tenants, setTenants] = useState<TenantsState>({ kind: "loading" });
@@ -31,9 +34,16 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 	const [hash, setHash] = useState(() => window.location.hash);
 	const [openTenant, setOpenTenant] = useState("");
 	const [signingOut, setSigningOut] = useState(false);
+	const [signOutError, setSignOutError] = useState<string | null>(null);
 	const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
+	// The tenants menu of a narrow screen: it closes once a tenant is chosen or opened.
+	const menuRef = useRef<HTMLDetailsElement>(null);
 
 	const route = parseHash(hash);
+
+	const closeMenu = () => {
+		if (menuRef.current !== null) menuRef.current.open = false;
+	};
 
 	// The title names the tenant that is open, so the tab tells which one it is.
 	const title = route === null ? "Full RAG admin" : `${route.tenant} - Full RAG admin`;
@@ -93,18 +103,24 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 		const tenant = openTenant.trim();
 		if (tenant === "") return;
 		setOpenTenant("");
+		closeMenu();
 		window.location.hash = buildHash({ kind: "documents", tenant });
 	};
 
 	const signOut = async () => {
 		setSigningOut(true);
+		setSignOutError(null);
 		try {
 			await api.signOut();
-		} catch {
-			// Whatever the answer, the operator asked to sign out: the login is next. A network
-			// failure leaves the cookie, and the next sign-in simply works.
+			onSignedOut();
+		} catch (error) {
+			// Only the success and a 401 end at the login: a 401 is the session already gone. Any
+			// other failure leaves the operator signed in, and the frame says so to try again.
+			if (signOutOutcome(error) === "signed_out") onSignedOut();
+			else setSignOutError(SIGN_OUT_FAILED_MESSAGE);
+		} finally {
+			setSigningOut(false);
 		}
-		onSignedOut();
 	};
 
 	const retry = () => setAttempt((count) => count + 1);
@@ -131,6 +147,7 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 							key={tenant.tenantId}
 							href={buildHash({ kind: "documents", tenant: tenant.tenantId })}
 							aria-current={route?.tenant === tenant.tenantId ? "true" : undefined}
+							onClick={closeMenu}
 						>
 							<span>{tenant.tenantId}</span>
 							<span className="count">{tenant.documentCount}</span>
@@ -233,7 +250,7 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 				{wide ? (
 					tenantControls
 				) : (
-					<details className="tenants-menu">
+					<details className="tenants-menu" ref={menuRef}>
 						<summary>{route?.tenant ?? "Tenants"}</summary>
 						{tenantControls}
 					</details>
@@ -246,6 +263,11 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 				>
 					Sign out
 				</button>
+				{signOutError !== null && (
+					<p className="error signout-error" role="alert">
+						{signOutError}
+					</p>
+				)}
 			</aside>
 			{/* The key is the hash: a change of page mounts a fresh one, and the late answers of
 			    the page that was left are ignored with it. */}

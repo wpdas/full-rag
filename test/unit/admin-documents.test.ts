@@ -59,4 +59,23 @@ describe("mergeDocuments", () => {
 			),
 		).toEqual(["a"]);
 	});
+
+	it("keeps the newest updated_at when the repeat sits inside the one list", () => {
+		const older = row("a", "2026-01-01T00:00:00.000Z", "old");
+		const newer = row("a", "2026-01-03T00:00:00.000Z", "new");
+		// The newest first or second inside the existing list: it wins either way.
+		expect(mergeDocuments([newer, older], [])[0]?.title).toBe("new");
+		expect(mergeDocuments([older, newer], [])[0]?.title).toBe("new");
+		// And inside the incoming list alone: the newest wins its place.
+		const merged = mergeDocuments([], [older, newer]);
+		expect(merged).toHaveLength(1);
+		expect(merged[0]?.title).toBe("new");
+	});
+
+	it("keeps the first of a tie inside the one list", () => {
+		const at = "2026-01-02T00:00:00.000Z";
+		const merged = mergeDocuments([row("a", at, "first"), row("a", at, "second")], []);
+		expect(merged).toHaveLength(1);
+		expect(merged[0]?.title).toBe("first");
+	});
 });
