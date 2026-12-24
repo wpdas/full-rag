@@ -107,10 +107,10 @@ const isRefusal = (body: { error?: { code?: string } }) =>
 	body.error?.code === "document_too_complex";
 
 describe("hostile HTML, by file", () => {
-	it("indexes 100,000 paragraphs in under 3 s", async () => {
+	it("indexes 100,000 paragraphs well before the time limit", async () => {
 		const started = performance.now();
 		const response = await index("paragraphs-100k", "file");
-		expect(performance.now() - started).toBeLessThan(3_000);
+		expect(performance.now() - started).toBeLessThan(8_000); // about 1 s alone; 15 s before the fix
 		expect(response.status).toBe(201);
 		expect(response.body.chunk_count).toBeGreaterThan(0);
 	}, 20_000);
@@ -129,10 +129,10 @@ describe("hostile HTML, by file", () => {
 });
 
 describe("hostile HTML, by URL", () => {
-	it("indexes 100,000 paragraphs in under 3 s", async () => {
+	it("indexes 100,000 paragraphs well before the time limit", async () => {
 		const started = performance.now();
 		const response = await index("paragraphs-100k", "url");
-		expect(performance.now() - started).toBeLessThan(3_000);
+		expect(performance.now() - started).toBeLessThan(8_000); // about 1 s alone; 15 s before the fix
 		expect(response.status).toBe(201);
 		expect(response.body.chunk_count).toBeGreaterThan(0);
 	}, 20_000);

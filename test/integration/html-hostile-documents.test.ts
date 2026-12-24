@@ -22,12 +22,12 @@ const isRefusal = (error: unknown) =>
 	error instanceof AppError && error.statusCode === 422 && error.code === "document_too_complex";
 
 describe("html hostile documents", () => {
-	it("indexes 100,000 paragraphs in under 3 s", async () => {
+	it("indexes 100,000 paragraphs well before the time limit", async () => {
 		const data = Buffer.from(PARAGRAPH.repeat(100_000));
 		const started = performance.now();
 		const { text } = await htmlExtractor.extract({ data });
 		const elapsed = performance.now() - started;
-		expect(elapsed).toBeLessThan(3_000);
+		expect(elapsed).toBeLessThan(8_000); // about 1 s alone; 15 s before the fix
 		// Every paragraph went through: none was dropped or truncated.
 		expect((text.match(/ok/g) ?? []).length).toBe(100_000);
 		expect(liveHtmlWorkerCount()).toBe(0);
