@@ -25,3 +25,7 @@ may not be allowed to delete files afterwards.
 - One test file: `pnpm test <name>`, for example `pnpm test chunker`.
 - There is no documenter: update the docs listed under "Living documentation" in `AGENTS.md` in the same change.
 - Installing a dependency needs the operator's approval. Ask for it in the handoff.
+- Create no scratch files in the repository: deleting files is outside this role. Try things inside the real
+  test file. If a file has to go, say so in the handoff.
+- When a command is denied, do not send it again, not even in another form. Continue without it and report it
+  under `risks`. The same command failing twice is the signal to change approach or hand off as `BLOCKED`.
