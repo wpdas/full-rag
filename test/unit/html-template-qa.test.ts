@@ -1,4 +1,4 @@
-// The text the extractor gives and the one on main, when the root is an element named
+// The text the extractor gives and the one before the worker, when the root is an element named
 // `template`: an HTML template keeps its content apart, a template inside <svg> or <math> does
 // not.
 import { expect, it } from "vitest";

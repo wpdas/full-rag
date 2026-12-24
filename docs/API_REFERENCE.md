@@ -217,7 +217,7 @@ from, always the newest one. `next_from` is the `from` of the next page, and `nu
 
 502 and 503 may be tried again, except `embedding_provider_mismatch`, which is a wrong setting, and
 `panel_not_built`, which needs a build. `extractor_busy` means the HTML readers were all busy and
-the line of waiting documents was full: it may be tried again after the seconds in `retry-after`.
+the line of waiting documents was full, or the service is stopping: it may be tried again after the seconds in `retry-after`.
 A 429 may be tried again after the seconds in `retry-after`; scripts that send or delete many
 documents should expect it.
 

@@ -65,10 +65,10 @@ export function extractHtml({ data, charset }: ExtractionInput): ExtractionResul
 	//
 	// A `<template>` of the HTML namespace chosen as the root is the exception: the selection
 	// over the document reaches into the template content, while `root.find` does not, so
-	// removing the noise would take text the behaviour on main keeps. The root template is left
+	// removing the noise would take text the behaviour before the worker kept. The root template is left
 	// alone: its content is what `root.html()` reads, and noise anywhere else cannot change it.
 	// A `<template>` inside `<svg>` or `<math>` is an ordinary element — its children are plain
-	// DOM children, `root.find` reaches them, and the removal must run, as on main.
+	// DOM children, `root.find` reaches them, and the removal must run, as before the worker.
 	const isHtmlTemplate =
 		root.is("template") && root[0]?.namespace === "http://www.w3.org/1999/xhtml";
 	if (!isHtmlTemplate) $(NOISE).not(root).remove();

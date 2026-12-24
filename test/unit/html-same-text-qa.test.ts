@@ -1,4 +1,4 @@
-// For ordinary HTML the extractor gives the text and title of the one on main.
+// For ordinary HTML the extractor gives the text and title of the one before the worker.
 import { describe, expect, it } from "vitest";
 import { extractHtml, htmlExtractor } from "../../src/extractors/html.js";
 import { extractOnMain } from "../helpers/html-main-reference.js";
@@ -131,7 +131,7 @@ const LABELS = [
 
 const ACCENTS = "<title>Cartão</title><main><p>Ação é R$ 10</p></main>";
 
-describe("same text and title as on main", () => {
+describe("same text and title as before", () => {
 	it("over hand-written pages", () => {
 		for (const [name, html] of Object.entries(pages)) same({ data: u(html) }, name);
 	});
@@ -153,7 +153,7 @@ describe("same text and title as on main", () => {
 		}
 	});
 
-	it("through the worker, errors of odd charsets stay what they were on main", async () => {
+	it("through the worker, errors of odd charsets stay what they were", async () => {
 		const seen: Record<string, string> = {};
 		for (const charset of [
 			"bogus",
@@ -176,6 +176,6 @@ describe("same text and title as on main", () => {
 			if ("thrown" in before) expect(after, charset).toEqual({ message: before.message });
 			else expect(after, charset).toEqual(before);
 		}
-		console.log("charsets that throw, on main and now:", JSON.stringify(seen));
+		console.log("charsets that throw, before and now:", JSON.stringify(seen));
 	}, 30_000);
 });
