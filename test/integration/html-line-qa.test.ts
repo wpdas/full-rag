@@ -15,8 +15,9 @@ const TENANT = "line";
 const url = process.env.QDRANT_URL ?? "http://localhost:6333";
 const apiKey = process.env.QDRANT_API_KEY;
 const collection = `test_${randomUUID()}`;
-// Keeps a worker busy until the 10 s limit, or until the stack overflows.
-const SLOW = Buffer.from(`<div>${"<div>".repeat(50_000)}x${"</div>".repeat(50_000)}</div>`);
+// Keeps a worker busy until the 10 s limit. The time grows with the square of the depth: 50,000 take
+// about 6 s alone and may end just before the limit, so this one is twice as deep.
+const SLOW = Buffer.from(`<div>${"<div>".repeat(100_000)}x${"</div>".repeat(100_000)}</div>`);
 const apps: FastifyInstance[] = [];
 let store: VectorStore;
 
