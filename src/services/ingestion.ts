@@ -5,6 +5,7 @@ import { cleanText } from "../utils/clean-text.js";
 import { AppError, documentNotFound } from "../utils/errors.js";
 import type { FetchedResource } from "../utils/safe-fetch.js";
 import type { AuthorizedTenant } from "../utils/tenant.js";
+import { limitTitle } from "../utils/title.js";
 import { type ChunkOptions, chunkText } from "./chunker.js";
 import type { DocumentSummary, VectorStore } from "./vector-store.js";
 
@@ -117,6 +118,12 @@ export class IngestionService {
 		return { chunks, title, source };
 	}
 
+	/**
+	 * Extracts the text and the title of the document. The title found in the document, the file
+	 * name and the URL can be longer than the API accepts, and the title goes next to every
+	 * chunk: it is cut here, where every extractor and the file name meet. The title the caller
+	 * sends is limited by the schema (routes/schemas.ts).
+	 */
 	private async extract(
 		input: DocumentInput,
 	): Promise<{ text: string; title?: string | undefined; source?: string | undefined }> {
@@ -126,7 +133,7 @@ export class IngestionService {
 			case "file": {
 				const extractor = this.deps.extractors.resolve(input);
 				const { text, title } = await extractor.extract({ data: input.data });
-				return { text, title: title ?? input.filename, source: input.filename };
+				return { text, title: limitTitle(title ?? input.filename), source: input.filename };
 			}
 			case "url": {
 				const page = await this.deps.fetchUrl(input.url);
@@ -135,7 +142,7 @@ export class IngestionService {
 					filename: page.finalUrl.pathname,
 				});
 				const { text, title } = await extractor.extract(page);
-				return { text, title: title ?? input.url, source: input.url };
+				return { text, title: limitTitle(title ?? input.url), source: input.url };
 			}
 		}
 	}

@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { TENANT_ID_PATTERN } from "../utils/tenant.js";
+import { TITLE_MAX_CHARS } from "../utils/title.js";
 
 export const tenantId = z.string().regex(TENANT_ID_PATTERN).meta({
 	description: "Application that owns the knowledge base.",
 	example: "app-financeiro",
 });
 
-const title = z.string().trim().min(1).max(500);
+const title = z.string().trim().min(1).max(TITLE_MAX_CHARS);
 const source = z.string().trim().min(1).max(2000);
 
 /** Body of POST and PUT. In a multipart request the same fields come as form fields. */

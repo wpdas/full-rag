@@ -8,6 +8,13 @@
 export function cleanText(raw: string): string {
 	return (
 		raw
+			// A run of combining marks out of canonical order makes the normalization below
+			// quadratic: "a" + 10,000 pairs of "\u0316\u0301" took 124 ms, 40,000 pairs took
+			// 1,977 ms, about 4 times per step. The runs are cut to 30 marks before
+			// normalizing: no script stacks more than a handful of marks on one letter (the
+			// tests check the scripts that use many), and the replacement is linear — one
+			// match consumes a whole run.
+			.replace(/(\p{M}{30})\p{M}+/gu, "$1")
 			// One representation per accented letter ("ã" is not "a" + combining tilde).
 			.normalize("NFC")
 			.replace(/\r\n?/g, "\n")
