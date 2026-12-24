@@ -13,4 +13,8 @@ az boards work-item update --id 123 --discussion "$(cat .squad/runs/<KEY>/commen
 - Key format `AB#123` (links commits and PRs to the work item). Branch `feat/123-short-slug`.
 - Acceptance criteria usually live in the `Microsoft.VSTS.Common.AcceptanceCriteria` field: read it, not just
   the description.
+- Updating them: that field is HTML, and checklists are documented only for PRs and wikis. If the team already writes
+  marks in it, read it again, change only the marks and send it whole with
+  `az boards work-item update --id 123 --fields "Microsoft.VSTS.Common.AcceptanceCriteria=<html>"`. Otherwise comment with
+  `--discussion`: each criterion and its result.
 - Descriptions are HTML; convert the template from [common.md](common.md) when creating.

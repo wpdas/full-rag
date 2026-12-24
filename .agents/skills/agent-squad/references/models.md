@@ -32,7 +32,17 @@ provider's docs).
 - **Local** (Ollama, LM Studio, llama.cpp, vLLM): see below. Use only for roles with a closed spec and QA in the
   loop.
 - **Effort**: `effort` in `squad.json` is passed as `effort` (Claude Code) and `model_reasoning_effort`
-  (Codex). In OpenCode, add the variant to the model id (`provider/model#high`) as `opencode models` lists it.
+  (Codex). In OpenCode the renderer turns it into a variant of the model id (`provider/model#high`), if the model has
+  it: see [config.md](config.md#effort-in-opencode). `opencode models` does not show variants; this does, from the
+  project folder (print only the ids: the full answer includes provider settings, which may hold keys):
+
+  ```sh
+  opencode api get "/api/model?location[directory]=$PWD" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const m of JSON.parse(s).data)console.log(m.providerID+"/"+m.id,(m.variants||[]).map(v=>v.id).join(" ")||"(no variants)")})'
+  ```
+
+  In a project OpenCode has not opened yet the first answer may be empty: run it again.
+
+  With a variant that does not exist, OpenCode does not fall back: it stops with `Variant unavailable` and exit code 1.
 
 Mixing providers inside one harness:
 
@@ -64,11 +74,27 @@ What this means for the squad:
 
 - A local model is a reasonable **developer** (or documenter) when the spec is closed and QA runs real tests.
   Without the QA loop, use a small Claude or GPT model instead.
-- Turn reasoning on (high effort or the model's thinking mode). Raise the client's output limit: long reasoning
-  answers passed 30k tokens.
+- Turn reasoning on: a local model in OpenCode may run with it **off** unless a variant asks for it, with no warning.
+  Ask the operator for the level, recommend `"effort": "high"` for the developer, and
+  [check that it reasons](#check-that-it-reasons). Raise the client's output limit: long reasoning answers passed 30k
+  tokens.
 - Not for coordinator, QA, or the reviewer of critical changes.
 - Privacy is partial: the coordinator (a cloud model) still reads the spec and the code it integrates.
 - Check which model the server really loaded: some servers ignore the requested name.
+
+### Check that it reasons
+
+A listed variant only says what OpenCode will ask for, not that the server obeys. Run a logic question on the exact model
+id the squad will use, variant included, and look at `part.tokens.reasoning` in the `step_finish` events:
+
+```sh
+opencode run -m <provider/model#variant> --format json "A bat and a ball cost 1.10 in total. The bat costs 1.00 more than the ball. How much is the ball? Answer with the number only." </dev/null | grep -o '"reasoning":[0-9]*'
+```
+
+Above zero: reasoning is on. Zero, or no output: it is off, the server does not report it, or the run failed (run it again
+without the `grep`). Try another variant or the server's own setting, and tell the operator before going on. On 2026-12-24
+(OpenCode 2.6.7), a local Qwen model gave 0 without a variant and 174 with `#high`; both answers were right, so the answer
+alone does not show it.
 
 ### Wiring a local model
 

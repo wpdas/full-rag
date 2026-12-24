@@ -21,7 +21,10 @@ Full example: `templates/squad.example.json`.
   },
   "harnesses": ["claude-code", "opencode", "codex"],
   "rigor": "light",                      // "light" | "strict"
-  "limits": { "maxReviewCycles": 3 },
+  "limits": {
+    "maxReviewCycles": 3,
+    "workerSteps": 100                   // model turns an OpenCode relay worker may take (default 100; 0 = no limit)
+  },
   "defaultAgent": false,                 // true: coordinator becomes the default agent (Claude Code, OpenCode)
   "evidence": {
     "screens": "ui",                     // before/after captures: "ui" (user-facing changes), "always", "off"
@@ -33,7 +36,7 @@ Full example: `templates/squad.example.json`.
     "project": "acme/acme-web",          // repo, project key, team, database or board
     "url": "https://...",                // for browser access
     "baseBranch": "main",
-    "autoComment": false,                // may the coordinator comment on issues without asking?
+    "autoComment": false,                // may the coordinator comment and mark acceptance criteria without asking?
     "createMissing": true                // create an issue for requests that have none
   },
   "roles": {
@@ -46,7 +49,7 @@ Full example: `templates/squad.example.json`.
         "opencode": "anthropic/claude-sonnet-5-5",
         "codex": { "via": "opencode", "model": "ollama/qwen3-coder", "effort": "high", "env": {} }
       },
-      "effort": "high",                  // low | medium | high | xhigh | max (where the harness supports it)
+      "effort": "high",                  // low | medium | high | xhigh | max; in OpenCode, a variant of the model (see below)
       "edit": "all",                     // all | tests | docs | none  (coordinator: squad)
       "shell": "project",                // all | project | read | none
       "web": false,                      // WebFetch/WebSearch
@@ -56,6 +59,22 @@ Full example: `templates/squad.example.json`.
   }
 }
 ```
+
+## Effort in OpenCode
+
+OpenCode has no effort field: the level is a variant in the model id, `provider/model#variant`. The renderer adds it to
+the agent file and to the relay command (`opencode run -m`), for native roles and relays:
+
+| In `squad.json` | Result |
+| --- | --- |
+| `effort` in the relay or, without it, in the role | `#<effort>` is added to the model |
+| the model already has `#variant` | kept; a different `effort` is reported as not used |
+| `effort` the model has no variant for | not added, and reported with the variants it has |
+| variants cannot be listed (no CLI, unknown model) | added, and reported as not checked |
+| only the catalog default (coordinator, reviewer) | not added, and reported |
+
+Variant names are per model (some have `off` or `on`, some have no `medium`), and `effort` accepts any of them if the role
+runs only in OpenCode. Read the `notes` of the render, and [test that the model reasons](models.md#check-that-it-reasons).
 
 ## Role catalog defaults
 

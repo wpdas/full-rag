@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,6 +68,8 @@ const CATALOG = {
   },
 };
 
+// Model turns an OpenCode worker may take: at the limit OpenCode turns its tools off and it has to answer.
+const DEFAULT_WORKER_STEPS = 100;
 const DEFAULT_TEST_GLOBS = ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/*_test.*', '**/test_*.py'];
 // Every role may write its notes, reports, attachments and evidence under the task's run folder.
 const RUN_DIR = '.squad/runs/**';
@@ -90,6 +93,7 @@ for (let i = 0; i < args.length; i++) {
 
 const report = { written: [], unchanged: [], skipped: [], removed: [], notes: [] };
 const expected = new Set(); // adapter files this run generates; others with MARK are stale
+let opencodeCatalog; // model id -> variant ids, from the OpenCode CLI (see opencodeVariants)
 const claudeGuards = {}; // role -> { shell, edit } limits enforced by the Claude Code guard hook
 const squadDir = path.join(opt.project, '.squad');
 const squadFile = path.join(squadDir, 'squad.json');
@@ -115,8 +119,10 @@ for (const r of roles) {
 // 2. Harness adapters.
 for (const r of roles) {
   for (const h of harnesses) {
-    const m = r.models[h];
+    let m = r.models[h];
     if (r.id === 'coordinator' && h === 'codex') continue; // the Codex main session is the coordinator, via AGENTS.md
+    if (isProxy(m) && m.via === 'opencode') m = { ...m, model: opencodeModel(`${r.id} (${h} via opencode)`, r, m.model, m.effort) };
+    else if (!isProxy(m) && h === 'opencode') m = opencodeModel(`${r.id} (opencode)`, r, m);
     if (isProxy(m)) {
       emitAdapter(h, r, { proxy: m });
       emitWorker(m.via, r, m);
@@ -159,6 +165,8 @@ function validate(s) {
   if (!Array.isArray(s.harnesses) || !s.harnesses.length) e.push('"harnesses" must list at least one of ' + HARNESSES.join(', '));
   else for (const h of s.harnesses) if (!HARNESSES.includes(h)) e.push(`unknown harness "${h}" (use ${HARNESSES.join(', ')})`);
   if (s.rigor && !['light', 'strict'].includes(s.rigor)) e.push('"rigor" must be "light" or "strict"');
+  const steps = s.limits?.workerSteps;
+  if (steps != null && (!Number.isInteger(steps) || steps < 0)) e.push('"limits.workerSteps" must be a whole number (0 = no limit)');
   if (!s.roles || typeof s.roles !== 'object') { e.push('"roles" must be an object'); return e; }
   if (!s.roles.coordinator || s.roles.coordinator.enabled === false) e.push('the coordinator role is required');
   for (const [id, r] of Object.entries(s.roles)) {
@@ -191,6 +199,7 @@ function resolveRoles(s) {
       shell: r.shell || cat.shell,
       web: r.web ?? cat.web ?? false,
       effort: r.effort ?? cat.effort,
+      ownEffort: r.effort, // set by the operator, not the catalog default
       canCall: r.canCall ?? cat.canCall ?? [],
       models: r.models || {},
       claudeTools: r.claudeTools,
@@ -215,13 +224,13 @@ function emitAdapter(harness, r, { model, proxy }) {
 
 function emitWorker(via, r, m) {
   const id = `${r.id}-worker`;
-  const body = roleBody(r, { worker: true });
+  const body = roleBody(r, { worker: true, steps: via === 'opencode' ? workerSteps() : 0 });
   if (via === 'claude-code') writeClaude(id, r, m.model, body, { worker: true });
   if (via === 'opencode') writeOpenCode(id, r, m.model, body, { worker: true });
   // codex exec has no agent selector: the proxy prompt points the worker at .squad/roles/<id>.md instead.
 }
 
-function roleBody(r, { worker = false } = {}) {
+function roleBody(r, { worker = false, steps = 0 } = {}) {
   const isCoord = r.id === 'coordinator';
   const calls = isCoord
     ? `You dispatch these squad roles: ${r.canCall.map(c => '`' + c + '`').join(', ') || '(none)'}.`
@@ -238,7 +247,7 @@ function roleBody(r, { worker = false } = {}) {
     '3. `AGENTS.md`: the project conventions and commands.',
     '',
     `Rigor: **${squad.rigor || 'light'}**. ${limitsLine(r)}${r.id === 'coordinator' ? '' : ' Your notes, reports, attachments and evidence go in `.squad/runs/<task>/`.'}`,
-    worker ? 'You run non-interactively: never wait for approval. If something you need is denied, stop and report the exact command or file in your handoff under `risks`.' : calls,
+    worker ? 'You run non-interactively: never wait for approval. Never send a denied command again, in any form: continue without it and report the exact command or file in your handoff under `risks`. A line that chains commands is denied whole if one part is not allowed: run the project\'s commands alone. If the same command fails twice with the same error, change the approach. If you cannot finish without it, hand off with state `BLOCKED`.' + (steps ? ` You have at most ${steps} steps, then your tools stop: if that happens, answer with the handoff, state \`BLOCKED\`, saying what is done and what is left.` : '') : calls,
     isCoord
       ? 'Talk to the operator in short status lines; require a handoff message (format in `.squad/workflow.md`) from every role you dispatch.'
       : 'End every turn with a handoff message in the format of `.squad/workflow.md`.',
@@ -289,7 +298,10 @@ function workerCommand(r, p, brief) {
   }
   const sandbox = r.edit === 'none' ? 'read-only' : 'workspace-write';
   const local = p.localProvider ? ` --oss --local-provider ${p.localProvider}` : '';
-  return `${env}codex exec -m ${shq(p.model)}${local} -s ${sandbox} --ephemeral -o ${brief.replace(/-brief\.md$/, '-result.md')} "You are the ${r.id} of this squad: follow .squad/roles/${r.id}.md and .squad/workflow.md. Read and carry out the brief in ${brief}."`;
+  // A local model may not take the catalog's default level: there, only one the operator chose.
+  const level = p.effort ?? (p.localProvider ? r.ownEffort : r.effort);
+  const effort = level ? ` -c model_reasoning_effort=${shq(level)}` : '';
+  return `${env}codex exec -m ${shq(p.model)}${local}${effort} -s ${sandbox} --ephemeral -o ${brief.replace(/-brief\.md$/, '-result.md')} "You are the ${r.id} of this squad: follow .squad/roles/${r.id}.md and .squad/workflow.md. Read and carry out the brief in ${brief}."`;
 }
 
 function relayGuard(p) { return { shell: [WORKER_BIN[p.via], 'mkdir', 'git status', 'ls', 'cat'], edit: ['.squad/runs/**'], env: Object.keys(p.env || {}) }; }
@@ -399,11 +411,64 @@ function relayPermissions(p) {
   ];
 }
 
+// OpenCode has no effort field: the level is a variant in the model id (provider/model#variant). It refuses to run a
+// variant the model does not have, so only a level the operator chose is added, and only if the model may have it.
+function opencodeModel(where, r, model, relayEffort) {
+  const chosen = relayEffort ?? r.ownEffort;
+  const effort = chosen ?? r.effort;
+  const note = text => report.notes.push(`${where}: ${text}`);
+  if (!effort) return model;
+  if (model?.includes('#')) {
+    if (chosen && model.split('#')[1] !== chosen) note(`effort "${chosen}" not used: the variant in "${model}" has priority.`);
+    return model;
+  }
+  if (!chosen) {
+    note(`the role's default effort "${effort}" is not applied in OpenCode. To choose a level, set "effort" in squad.json or write the model as provider/model#variant.`);
+    return model;
+  }
+  if (!model) {
+    note(`effort "${effort}" not applied: in OpenCode it is part of the model id, and this role has no model set.`);
+    return model;
+  }
+  const { variants, problem } = opencodeVariants(model);
+  if (variants && !variants.includes(effort)) {
+    note(`effort "${effort}" not applied: ${model} has ${variants.length ? `only the variants ${variants.join(', ')}` : 'no variants'}. It runs at the model's default, which may be no reasoning at all.`);
+    return model;
+  }
+  if (!variants) note(`effort "${effort}" added as ${model}#${effort} without checking it (${problem}). OpenCode refuses to run a variant the model does not have: test it with \`opencode run\`.`);
+  return `${model}#${effort}`;
+}
+
+function opencodeVariants(model) {
+  const { models, problem } = (opencodeCatalog ??= listOpencodeModels());
+  if (!models) return { problem };
+  return models.has(model) ? { variants: models.get(model) } : { problem: 'OpenCode does not list this model here' };
+}
+
+// `opencode models` lists ids without variants; the API has them. The location includes the project's own providers.
+// In a project OpenCode has not opened yet, the first answers come empty or partial while it loads: ask until two match.
+function listOpencodeModels() {
+  const url = `/api/model?location%5Bdirectory%5D=${encodeURIComponent(opt.project)}`;
+  let last;
+  for (let i = 0; i < 10; i++) {
+    if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    const r = spawnSync('opencode', ['api', 'get', url], { encoding: 'utf8', timeout: 20000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    if (r.error?.code === 'ENOENT') return { problem: 'the opencode CLI is not installed here' };
+    let list;
+    try { list = JSON.parse(r.stdout).data.map(m => [`${m.providerID}/${m.id}`, (m.variants || []).map(v => v.id)]); } catch { break; }
+    const now = JSON.stringify(list);
+    if (list.length && now === last) return { models: new Map(list) };
+    last = now;
+  }
+  return { problem: 'the opencode CLI did not list its models' };
+}
+
 function writeOpenCode(id, r, model, body, { proxy = null, worker = false } = {}) {
   const file = path.join(opt.project, '.opencode', 'agents', `${id}.md`);
   const mode = r.id === 'coordinator' ? 'primary' : worker ? 'primary' : 'subagent';
   const fm = ['---', `description: ${yq(worker ? `Non-interactive worker for the ${r.id} role, started by the squad relay.` : r.description)}`, `mode: ${mode}`];
   if (worker) fm.push('hidden: true');
+  if (worker && workerSteps()) fm.push(`steps: ${workerSteps()}`);
   if (model && !proxy) fm.push(`model: ${yq(model)}`);
   const rules = proxy
     ? relayPermissions(proxy)
@@ -510,6 +575,8 @@ function mergeJson(file, fn) {
 // ===========================================================================
 // Helpers
 // ===========================================================================
+function workerSteps() { return squad.limits?.workerSteps ?? DEFAULT_WORKER_STEPS; }
+
 function testGlobs() { return squad.project?.testGlobs?.length ? squad.project.testGlobs : DEFAULT_TEST_GLOBS; }
 
 // Commands a role with shell "project" or "read" may run without asking.

@@ -22,6 +22,7 @@ Tasks live in the repository, in `.squad/tasks/`, one file per task. Good for so
 
 - Attachments of a local task live next to it, in `.squad/tasks/SQ-7/` (committed with the task), and the
   task's `## References` section lists them. Keep large or private files out of the repository.
-- The coordinator updates `status` and ticks criteria as gates pass, and adds a `## Result` section at the end
+- The coordinator marks the criteria QA confirmed (`- [x]`) once the gates pass, as in [common.md](common.md), updates
+  `status`, and adds a `## Result` section at the end
   (branch, SHA, checks). Commit the task file with the change.
 - To move to a real tracker later, create the issues from these files and switch `tracker` in `squad.json`.

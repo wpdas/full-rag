@@ -17,6 +17,9 @@
 
 - `tracker.project` is the project key (`PROJ`). Key format `PROJ-42`; branch `feat/PROJ-42-short-slug`.
 - Acceptance criteria may live in a custom field or in the description: read both.
+- Updating them: if they are in a field of their own, read it with `getJiraIssue` and update it with `editJiraIssue` (MCP
+  server). If they are in the description, use a comment with each criterion and its result: we found no official
+  confirmation of markable boxes there, and rewriting the description can lose its formatting.
 - Status changes follow the board's workflow; never move an item without the operator's say-so.
 - Jira descriptions use Atlassian Document Format through the API; plain text or Markdown through the CLI and
   MCP is converted for you.
