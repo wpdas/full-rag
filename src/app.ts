@@ -1,3 +1,5 @@
+import { STATUS_CODES } from "node:http";
+import type { Socket } from "node:net";
 import multipart from "@fastify/multipart";
 import rateLimit from "@fastify/rate-limit";
 import swagger from "@fastify/swagger";
@@ -32,6 +34,53 @@ export interface AppDependencies {
 	embeddings: EmbeddingProvider;
 }
 
+/**
+ * Fastify's default clientErrorHandler logs the whole error of a malformed request. That error
+ * carries `rawPacket`, the raw bytes the parser had already read, so an API key or a cookie sent
+ * with a broken request can be decoded from the log at trace level. This handler answers exactly
+ * like the default - the same status codes, the same handling of ECONNRESET and destroyed sockets,
+ * the same body - but logs only the error code, never the bytes.
+ */
+function clientErrorHandler(
+	this: FastifyInstance,
+	error: Error & { code?: string },
+	socket: Socket,
+): void {
+	// A reset connection or a socket already gone has nowhere to answer: the default does nothing.
+	if (error.code === "ECONNRESET" || socket.destroyed) return;
+
+	let errorCode: string;
+	let errorStatus: string;
+	let message: string;
+	let label: string;
+	if (error.code === "ERR_HTTP_REQUEST_TIMEOUT") {
+		errorCode = "408";
+		errorStatus = STATUS_CODES[408] ?? "Request Timeout";
+		message = "Client Timeout";
+		label = "timeout";
+	} else if (error.code === "HPE_HEADER_OVERFLOW") {
+		errorCode = "431";
+		errorStatus = STATUS_CODES[431] ?? "Request Header Fields Too Large";
+		message = "Exceeded maximum allowed HTTP header size";
+		label = "header_overflow";
+	} else {
+		errorCode = "400";
+		errorStatus = STATUS_CODES[400] ?? "Bad Request";
+		message = "Client Error";
+		label = "error";
+	}
+
+	this.log.trace({ code: error.code }, `client ${label}`);
+
+	if (socket.writable) {
+		const body = `{"error":"${errorStatus}","message":"${message}","statusCode":${errorCode}}`;
+		socket.write(
+			`HTTP/1.1 ${errorCode} ${errorStatus}\r\nContent-Length: ${body.length}\r\nContent-Type: application/json\r\n\r\n${body}`,
+		);
+	}
+	socket.destroy(error);
+}
+
 /** Wires the modules together. The external services are parameters, so tests can replace them. */
 export async function buildApp({
 	config,
@@ -42,6 +91,7 @@ export async function buildApp({
 	const app = Fastify({
 		logger: { level: config.LOG_LEVEL },
 		bodyLimit: maxBytes,
+		clientErrorHandler,
 	}).withTypeProvider<ZodTypeProvider>();
 
 	app.setValidatorCompiler(validatorCompiler);
