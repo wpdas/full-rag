@@ -213,9 +213,9 @@ from, always the newest one. `next_from` is the `from` of the next page, and `nu
 | 503 | `panel_not_built` | The admin panel is not built; run `pnpm build` |
 | 500 | `internal_error` | Unexpected; see the logs |
 
-502 and 503 may be tried again, except `embedding_provider_mismatch`, which is a wrong setting. A 429
-may be tried again after the seconds in `retry-after`; scripts that send or delete many documents should
-expect it.
+502 and 503 may be tried again, except `embedding_provider_mismatch`, which is a wrong setting, and
+`panel_not_built`, which needs a build. A 429 may be tried again after the seconds in `retry-after`;
+scripts that send or delete many documents should expect it.
 
 ## Example: an agent looking after a knowledge base
 

@@ -270,7 +270,9 @@ export function Add({ api, tenant, onTenantsChanged, mode, docId }: AddProps) {
 								disabled={sending}
 								onChange={(event) => setFile(event.target.files?.[0] ?? null)}
 							/>
-							<div className="hint">PDF, HTML, Markdown or text, up to 20 MB.</div>
+							<div className="hint">
+								PDF, HTML, Markdown or text, up to the size limit of the server.
+							</div>
 						</div>
 					)}
 					{kind === "url" && (
