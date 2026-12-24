@@ -152,8 +152,11 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 			{list.kind === "ready" && list.documents.length > 0 && (
 				<>
 					<div className="table-scroll">
-						{/* The markup stays a real table whatever the display: below 720 px each row is
-						    a block, and the head is out of sight but kept for the screen readers. */}
+						{/* The markup stays a real table whatever the display: below 720 px each row and
+						    cell of the body is a block, where some browsers drop the implicit table
+						    roles, so the body carries them explicitly; the head keeps its display and
+						    its implicit roles. The head is out of sight but kept for the screen
+						    readers, and the bare cells name themselves there. */}
 						<table className="documents-table">
 							<thead>
 								<tr>
@@ -165,8 +168,10 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 							</thead>
 							<tbody>
 								{list.documents.map((row) => (
-									<tr key={row.docId}>
-										<th scope="row">
+									/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */
+									<tr key={row.docId} role="row">
+										{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+										<th scope="row" role="rowheader">
 											<a
 												className="document-title"
 												href={buildHash({ kind: "document", tenant, docId: row.docId })}
@@ -175,13 +180,22 @@ export function Documents({ api, tenant, onTenantsChanged }: DocumentsProps) {
 											</a>
 											<div className="document-source">{row.source}</div>
 										</th>
-										<td>
+										{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+										<td role="cell">
+											<span className="cell-label" aria-hidden="true">
+												Chunks
+											</span>
 											<span className="num">{row.chunkCount}</span>
 										</td>
-										<td>
+										{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+										<td role="cell">
+											<span className="cell-label" aria-hidden="true">
+												Updated (UTC)
+											</span>
 											<span className="num date">{formatUtcTimestamp(row.updatedAt)}</span>
 										</td>
-										<td>
+										{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+										<td role="cell">
 											<div className="row-actions">
 												<a
 													className="button button-secondary"

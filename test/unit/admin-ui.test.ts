@@ -3,9 +3,10 @@
 /**
  * The fixes of the panel's pages, each on the real App over the minimal DOM of the helper: the
  * focus after the delete dialog, the file the field no longer shows, the replace that names its
- * document, the first page deduplicated, the delete answered after the page was left, the sign out
- * that failed, the send in flight, the search that clears, the queue that stops, and the menu that
- * closes on a narrow screen.
+ * document, the first page deduplicated, the delete answered after the page was left, the dialog
+ * the browser closes while it works, the sign out that failed, the send in flight, the single add
+ * that gets no answer, the search that clears, the queue that stops, the table that stays a table
+ * below 720 px, and the menu that closes on a narrow screen.
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -208,7 +209,10 @@ describe("the file the field no longer shows", () => {
 		await tick(60);
 		const sent = app.calls.find((c) => c.method === "POST");
 		expect(sent?.body).toBeInstanceOf(FormData);
-		expect((sent?.body as FormData | undefined)?.get("file")).not.toBeUndefined();
+		// The field holds the file chosen: not a field that is absent or holds something else.
+		const file = (sent?.body as FormData | undefined)?.get("file");
+		expect(file).toBeInstanceOf(File);
+		expect((file as File).name).toBe("chosen.txt");
 	});
 
 	it("sends nothing after the kind moved away and back", async () => {
@@ -281,6 +285,35 @@ describe("the first page of the list", () => {
 	});
 });
 
+describe("the documents table", () => {
+	it("carries its roles explicitly, and labels the count and the date", async () => {
+		app = await mount("#/t/t-a/documents", (r) => {
+			if (r.path.startsWith("/documents?")) return json({ documents: [row()], next_cursor: null });
+			return undefined;
+		});
+		// Below 720 px each row and cell of the body is a block, where some browsers drop the
+		// implicit table roles: the body carries them explicitly. The head keeps its display, so
+		// the implicit roles are enough for it — the first row is the head's one.
+		expect(
+			allElements(app.container, (e) => e.localName === "tr").map((tr) => reactProps(tr).role),
+		).toEqual([undefined, "row"]);
+		expect(
+			allElements(app.container, (e) => e.localName === "th" && reactProps(e).scope === "row").map(
+				(th) => reactProps(th).role,
+			),
+		).toEqual(["rowheader"]);
+		expect(
+			allElements(app.container, (e) => e.localName === "td").map((td) => reactProps(td).role),
+		).toEqual(["cell", "cell", "cell"]);
+		// On the block layout the head is out of sight: the bare cells name themselves.
+		expect(
+			allElements(app.container, (e) => reactProps(e).className === "cell-label").map(
+				(label) => label.textContent,
+			),
+		).toEqual(["Chunks", "Updated (UTC)"]);
+	});
+});
+
 describe("the delete in flight", () => {
 	const documentPage = (r: Req, pending: { promise: Promise<Response> }) => {
 		if (r.method === "DELETE") return pending.promise;
@@ -318,6 +351,61 @@ describe("the delete in flight", () => {
 		await tick(60);
 		expect(app.window.location.hash).toBe("#/t/t-b/add");
 		expect(tenantReads()).toBe(2);
+	});
+
+	it("navigates nowhere when the answer arrives after Back and Forward to the same page", async () => {
+		const pending = deferred();
+		app = await mount(`#/t/t-a/d/${DOC}`, (r) => documentPage(r, pending));
+		await app.click(app.button("Delete"));
+		await app.click(app.button("Delete document"));
+		app.window.location.hash = "#/t/t-a/documents"; // Back to the list
+		await tick(50);
+		app.window.location.hash = `#/t/t-a/d/${DOC}`; // Forward to the same document
+		await tick(50);
+		pending.answer(json({ doc_id: DOC, deleted: true }));
+		await tick(60);
+		// The hash is the one the delete was opened from, yet the page that was left must not
+		// navigate: the operator reads the document page again, and only the count is told.
+		expect(app.window.location.hash).toBe(`#/t/t-a/d/${DOC}`);
+		expect(tenantReads()).toBe(2);
+	});
+});
+
+describe("the dialog the browser closes while it works", () => {
+	const oneRow = (r: Req) => {
+		if (r.path.startsWith("/documents?")) return json({ documents: [row()], next_cursor: null });
+		return undefined;
+	};
+
+	it("is shown again when the browser closes it while the delete is in flight", async () => {
+		const pending = deferred();
+		app = await mount("#/t/t-a/documents", (r) =>
+			r.method === "DELETE" ? pending.promise : oneRow(r),
+		);
+		await app.click(app.button("Delete"));
+		await app.click(app.button("Delete document"));
+		// Chrome blocks only one Esc per user activation: a second one closes the dialog for
+		// real, with no cancel to stop it.
+		const dialog = app.find((e) => e.localName === "dialog");
+		dialog.open = false;
+		await app.fire(dialog, "onClose");
+		expect(dialog.open).toBe(true);
+		// The delete fails after the dialog was closed: the error is in the open dialog.
+		pending.answer(json({ error: { code: "x", message: "boom" } }, 500));
+		await tick(60);
+		expect(app.text()).toContain("boom");
+		expect(app.find((e) => e.localName === "dialog")).toBeTruthy();
+	});
+
+	it("is closed through React, with the focus back, when it is gone and nothing is in flight", async () => {
+		app = await mount("#/t/t-a/documents", oneRow);
+		const opener = app.button("Delete");
+		await app.click(opener);
+		const dialog = app.find((e) => e.localName === "dialog");
+		dialog.open = false;
+		await app.fire(dialog, "onClose");
+		expect(allElements(app.container, (e) => e.localName === "dialog")).toHaveLength(0);
+		expect(app.document.activeElement).toBe(opener);
 	});
 });
 
@@ -405,6 +493,37 @@ describe("the send in flight", () => {
 		await app.submit();
 		await tick(80);
 		expect(posts().map((c) => c.body.url)).toEqual(["http://a.test/1", "http://a.test/2"]);
+	});
+});
+
+describe("a single add that gets no answer", () => {
+	it("says it may have been added, and reads the count again", async () => {
+		app = await mount("#/t/t-a/add", (r) =>
+			r.method === "POST" ? json({ error: { code: "x", message: "boom" } }, 504) : undefined,
+		);
+		await app.change(app.byId("add-urls"), "http://a.test/1");
+		await app.submit();
+		await tick(60);
+		// The document may exist for all the operator knows: the message says to check, as the
+		// queue of several URLs says, and the count of the tenant is read again.
+		expect(app.text()).toContain("it may have been added");
+		expect(tenantReads()).toBe(2);
+	});
+
+	it("keeps the error's own message on a replace, and reads no count", async () => {
+		app = await mount(`#/t/t-a/d/${DOC}/replace`, (r) => {
+			if (r.method === "PUT") return json({ error: { code: "x", message: "boom" } }, 504);
+			if (r.path.includes("/chunks"))
+				return json({ document: { ...row(), revision: "r1" }, chunks: [], next_from: null });
+			return undefined;
+		});
+		await app.change(app.byId("add-urls"), "http://a.test/1");
+		await app.submit();
+		await tick(60);
+		// Overwriting changes no count: the replace keeps the error's own message.
+		expect(app.text()).toContain("boom");
+		expect(app.text()).not.toContain("it may have been added");
+		expect(tenantReads()).toBe(1);
 	});
 });
 

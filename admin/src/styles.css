@@ -309,8 +309,9 @@ input {
 
 /* The documents table, as the design's one: a border that clips to its radius, no line under the
    last row. The layout is fixed and every long text wraps, so a title without spaces can never push
-   the table wider than its column: at 1280 px nothing scrolls sideways, and below 720 px each row
-   becomes a block (the roles in the markup keep it a real table for screen readers). */
+   the table wider than its column: at 1280 px nothing scrolls sideways, and below 720 px the rows
+   of the body become blocks — the explicit roles in their markup keep the table a real table for
+   screen readers, and the head is kept out of sight for them. */
 .table-scroll {
 	overflow-x: auto;
 }
@@ -411,7 +412,9 @@ input {
 	font-family: ui-monospace, "SF Mono", Menlo, monospace;
 }
 
-/* The page of one document: a back link, the title, the metadata, and the chunks. */
+/* The page of one document: a back link, the title, the metadata, and the chunks. The title wraps
+   wherever it needs to — a title without spaces must not push the actions of the header out of
+   sight, at 1280 px or at 360 px. */
 .back-link {
 	align-self: flex-start;
 	display: inline-flex;
@@ -423,6 +426,7 @@ input {
 	margin: 0;
 	font-size: 26px;
 	line-height: 1.25;
+	overflow-wrap: anywhere;
 }
 
 .metadata {
@@ -614,6 +618,7 @@ input {
 
 .result-title {
 	font-weight: 600;
+	overflow-wrap: anywhere;
 }
 
 .result-chunk {
@@ -714,7 +719,8 @@ input {
 	color: #b3261e;
 }
 
-/* The dialog title and actions, shared by the add card and the delete dialog. */
+/* The dialog title and actions, shared by the add card and the delete dialog. The text wraps
+   wherever it needs to: the title of the document it names has no spaces of its own to break at. */
 .dialog-title {
 	margin: 0;
 	font-size: 22px;
@@ -722,6 +728,7 @@ input {
 
 .dialog-text {
 	margin: 0;
+	overflow-wrap: anywhere;
 }
 
 .dialog-actions {
@@ -793,9 +800,16 @@ input {
 	margin-top: 12px;
 }
 
-/* Below 720 px each row of the documents table is a block, so the title and the actions of a row
-   are visible without scrolling sideways; the table markup stays, and the head is kept out of
-   sight for the screen readers. */
+/* Below 720 px each row of the body of the documents table is a block, so the title and the
+   actions of a row are visible without scrolling sideways; the table markup stays — the body
+   carries explicit roles, so the blocks are still a table for the screen readers — and the head is
+   kept out of sight for them. There the count and the date would be bare numbers: the label of
+   each names it, visible only on this layout, hidden from the readers that already hear the column
+   from the head. */
+.cell-label {
+	display: none;
+}
+
 @media (max-width: 719.98px) {
 	.documents-table thead {
 		position: absolute;
@@ -828,6 +842,14 @@ input {
 
 	.documents-table tbody th {
 		padding-bottom: 0;
+	}
+
+	.cell-label {
+		display: inline;
+		margin-inline-end: 8px;
+		font-size: 13px;
+		font-weight: 600;
+		color: #55607a;
 	}
 
 	.sidebar-signout {

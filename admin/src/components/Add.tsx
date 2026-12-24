@@ -2,7 +2,13 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type AddKind, cancelMode, fileAfterKindChange } from "../lib/add-flow.js";
 import { type ApiClient, type DocumentInput, errorMessage, isAborted } from "../lib/api.js";
 import { buildHash } from "../lib/route.js";
-import { remainingUrls, runUrlQueue, type UrlResult } from "../lib/url-queue.js";
+import {
+	gotNoAnswer,
+	queueErrorText,
+	remainingUrls,
+	runUrlQueue,
+	type UrlResult,
+} from "../lib/url-queue.js";
 import { parseUrls } from "../lib/urls.js";
 
 interface AddBaseProps {
@@ -155,8 +161,9 @@ export function Add({ api, tenant, onTenantsChanged, mode, docId }: AddProps) {
 					},
 					controller.signal,
 				);
-				// Even when the page was left mid-way, the count of what was added is told again.
-				if (outcomes.some((outcome) => outcome.ok)) onTenantsChanged();
+				// Anything was sent: a write that got no answer may have been added all the same,
+				// so the count of the tenant is told again — even when the page was left mid-way.
+				if (outcomes.length > 0) onTenantsChanged();
 				// The results and the field are shown only on a page that is there: the failed and
 				// the unsent URLs stay in the field, in the order they were queued in.
 				if (!controller.signal.aborted || stopped.current) {
@@ -181,7 +188,12 @@ export function Add({ api, tenant, onTenantsChanged, mode, docId }: AddProps) {
 				window.location.hash = buildHash({ kind: "document", tenant, docId: created.docId });
 			}
 		} catch (caught) {
-			if (!isAborted(caught) && !controller.signal.aborted) setError(errorMessage(caught));
+			// A single add that got no answer may have been added all the same: it says so, as the
+			// queue does, and the count of the tenant is told again. A replace keeps its own
+			// message: overwriting changes no count.
+			if (mode === "add" && gotNoAnswer(caught)) onTenantsChanged();
+			if (!isAborted(caught) && !controller.signal.aborted)
+				setError(mode === "add" ? queueErrorText(caught) : errorMessage(caught));
 		} finally {
 			if (!controller.signal.aborted || stopped.current) setSending(false);
 		}
