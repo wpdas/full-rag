@@ -20,8 +20,8 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
 const tokenHash = (token: string) => digest(token).toString("hex");
 
 /**
- * The 429 of a login. It carries the seconds to wait so the route can set `retry-after`, and
- * keeps that number out of the error body the error handler builds.
+ * The 429 of a login. It carries the seconds to wait as a field so the route can set `retry-after`;
+ * the message repeats the number, so the caller that reads the body sees it too.
  */
 export class LoginRateLimitedError extends AppError {
 	constructor(readonly retryAfterSeconds: number) {
@@ -34,9 +34,9 @@ export class LoginRateLimitedError extends AppError {
 }
 
 /**
- * The admin sessions, in memory. The key and the tokens never stay as they are: only their
- * SHA-256 digests are kept, so a memory dump does not hand out the panel. A restart ends every
- * session, which is what the panel promises.
+ * The admin sessions, in memory. This class keeps only SHA-256 digests, of the admin key and of
+ * each token; the service holds no copy of a token as it is. A restart ends every session, which
+ * is what the panel promises.
  */
 export class AdminSessions {
 	private readonly keyDigest: Buffer;
@@ -130,12 +130,13 @@ const originNotAllowed = () =>
 
 /**
  * Refuses a state-changing request whose Origin is not the host the browser reached: a page of
- * another origin must not drive the panel through the visitor's cookie.
+ * another origin must not drive the panel through the visitor's cookie. A `sec-fetch-site` that a
+ * browser sends must also say same-origin; see the comment in the hook for why.
  */
 export function createSameOriginHook(): onRequestHookHandler {
 	return async (request) => {
 		if (request.method === "GET" || request.method === "HEAD") return;
-		const { origin, host } = request.headers;
+		const { origin, host, "sec-fetch-site": secFetchSite } = request.headers;
 		if (typeof origin !== "string" || typeof host !== "string") throw originNotAllowed();
 		let originHost: string;
 		try {
@@ -145,6 +146,11 @@ export function createSameOriginHook(): onRequestHookHandler {
 			throw originNotAllowed();
 		}
 		if (originHost !== host) throw originNotAllowed();
+		// The Host header has no scheme, so the comparison above cannot tell an http page from an
+		// https page of the same host: they look equal. `sec-fetch-site`, when a browser sends it,
+		// says whether the request is truly same-origin, so same-site and cross-site are refused.
+		// Its absence stays allowed: browsers do not send it over plain http.
+		if (secFetchSite !== undefined && secFetchSite !== "same-origin") throw originNotAllowed();
 	};
 }
 

@@ -101,4 +101,41 @@ describe("the admin panel setting", () => {
 			expect(String(error)).not.toContain(ADMIN_KEY);
 		}
 	});
+	it("trims a valid key, so padding spaces are not part of it", () => {
+		expect(
+			loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: `  ${ADMIN_KEY}  ` }),
+		).toMatchObject({ ENABLE_ADMIN: true, ADMIN_KEY });
+	});
+	it("refuses a padded API key, which trims to the key itself", () => {
+		const longKey = "0123456789abcdef01234567"; // 24 characters, an API key
+		const keys = `${KEY}:app-financeiro,${longKey}:*`;
+		const padded = ` ${longKey} `;
+		expect(() =>
+			loadConfig({ ...env, API_KEYS: keys, ENABLE_ADMIN: "true", ADMIN_KEY: padded }),
+		).toThrow("ADMIN_KEY");
+		try {
+			loadConfig({ ...env, API_KEYS: keys, ENABLE_ADMIN: "true", ADMIN_KEY: padded });
+		} catch (error) {
+			expect(String(error)).not.toContain(longKey);
+		}
+	});
+	it("refuses 24 blanks, which trim to nothing", () => {
+		expect(() => loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: " ".repeat(24) })).toThrow(
+			"ADMIN_KEY",
+		);
+	});
+	it("accepts 500 characters and refuses 501, without showing the key", () => {
+		expect(loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: "k".repeat(500) })).toMatchObject({
+			ADMIN_KEY: "k".repeat(500),
+		});
+		const over = "k".repeat(501);
+		expect(() => loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: over })).toThrow(
+			"ADMIN_KEY",
+		);
+		try {
+			loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY: over });
+		} catch (error) {
+			expect(String(error)).not.toContain(over);
+		}
+	});
 });
