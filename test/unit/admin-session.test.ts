@@ -1,10 +1,12 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
+import { authorizeAdminTenant, authorizeTenant } from "../../src/middlewares/auth.js";
 import type { VectorStore } from "../../src/services/vector-store.js";
+import { AppError } from "../../src/utils/errors.js";
 import { FakeEmbeddingProvider } from "../helpers/fixtures.js";
 
 const KEYS = {
@@ -87,7 +89,10 @@ const signOut = (app: FastifyInstance, cookie: string, origin?: string | null) =
 function loginToken(statusCode: number, setCookie: unknown, secure = false): string {
 	expect(statusCode).toBe(204);
 	expect(typeof setCookie).toBe("string");
-	const parts = String(setCookie).slice(`${COOKIE}=`.length).split("; ");
+	const cookie = String(setCookie);
+	// The name is asserted, not assumed: slicing by length alone would pass a wrong name.
+	expect(cookie.startsWith(`${COOKIE}=`)).toBe(true);
+	const parts = cookie.slice(`${COOKIE}=`.length).split("; ");
 	const [token, ...attributes] = parts;
 	// 32 random bytes in base64url: 43 characters, and nothing that could end the cookie.
 	expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -251,6 +256,43 @@ describe("admin panel sessions", () => {
 		expect((await session(app, { cookie })).statusCode).toBe(204); // the session is still there
 	});
 
+	it("refuses a state-changing request whose sec-fetch-site is not same-origin", async () => {
+		const app = await build(adminOn);
+		const post = (secFetchSite?: string) =>
+			app.inject({
+				method: "POST",
+				url: "/admin/api/session",
+				headers: {
+					...headers(),
+					...(secFetchSite === undefined ? {} : { "sec-fetch-site": secFetchSite }),
+				},
+				payload: { key: ADMIN_KEY },
+			});
+		// Absence stays allowed: browsers do not send it over plain http.
+		expect((await post()).statusCode).toBe(204);
+		// A true same-origin request is allowed.
+		expect((await post("same-origin")).statusCode).toBe(204);
+		// Anything else is refused, and no session is created.
+		for (const site of ["same-site", "cross-site"]) {
+			const answer = await post(site);
+			expect(answer.statusCode).toBe(403);
+			expect(answer.headers["set-cookie"]).toBeUndefined();
+		}
+	});
+
+	it("answers the panel with cache-control no-store on a 204, a 401 and a 403", async () => {
+		const app = await build(adminOn);
+		const ok = await signIn(app, ADMIN_KEY); // 204
+		expect(ok.statusCode).toBe(204);
+		expect(ok.headers["cache-control"]).toBe("no-store");
+		const unauthorised = await session(app); // 401, no cookie
+		expect(unauthorised.statusCode).toBe(401);
+		expect(unauthorised.headers["cache-control"]).toBe("no-store");
+		const forbidden = await signIn(app, ADMIN_KEY, "http://evil.test"); // 403, foreign origin
+		expect(forbidden.statusCode).toBe(403);
+		expect(forbidden.headers["cache-control"]).toBe("no-store");
+	});
+
 	it("answers 429 with retry-after after 10 wrong keys, even with the right one", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const app = await build(adminOn);
@@ -279,7 +321,7 @@ describe("admin panel sessions", () => {
 		const app = await build(adminOn);
 		expect((await signIn(app, ADMIN_KEY)).statusCode).toBe(204);
 		expect((await signIn(app, ADMIN_KEY)).statusCode).toBe(204);
-		// Had the two successes counted, the 8th wrong key would already be blocked.
+		// Had the two successes counted, the 9th wrong key would already be blocked.
 		for (let i = 0; i < 10; i++) {
 			expect((await signIn(app, WRONG_KEY)).statusCode).toBe(401);
 		}
@@ -438,5 +480,35 @@ describe("admin panel sessions", () => {
 				for (const body of errorBodies) expect(body).not.toContain(part);
 			}
 		}
+	});
+});
+
+describe("tenant authorization", () => {
+	const asRequest = (adminSession: unknown) =>
+		({ adminSession, tenantGrant: null }) as unknown as FastifyRequest;
+
+	it("authorizeAdminTenant admits only a request marked with an admin session", () => {
+		expect(authorizeAdminTenant(asRequest(true), "tenant-a")).toBe("tenant-a");
+		for (const value of [false, undefined, null, "true", 1]) {
+			let thrown: unknown;
+			try {
+				authorizeAdminTenant(asRequest(value), "tenant-a");
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toBeInstanceOf(AppError);
+			expect((thrown as AppError).statusCode).toBe(401);
+		}
+	});
+
+	it("authorizeTenant still refuses a request that has only an admin session", () => {
+		let thrown: unknown;
+		try {
+			authorizeTenant(asRequest(true), "tenant-a");
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(AppError);
+		expect((thrown as AppError).statusCode).toBe(403);
 	});
 });

@@ -99,8 +99,9 @@ const envSchema = z
 		RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(300),
 
 		// Admin panel at /admin. Off by default; the refine below checks ADMIN_KEY only when on.
+		// The key is trimmed, so padding spaces cannot make it look different from an API key.
 		ENABLE_ADMIN: flag(false),
-		ADMIN_KEY: z.string().optional(),
+		ADMIN_KEY: z.string().trim().optional(),
 	})
 	.refine((env) => env.CHUNK_OVERLAP_CHARS <= env.CHUNK_MAX_CHARS / 2, {
 		path: ["CHUNK_OVERLAP_CHARS"],
@@ -116,6 +117,9 @@ const envSchema = z
 			issue("is required when ENABLE_ADMIN is true");
 		} else if (env.ADMIN_KEY.length < 24) {
 			issue("must have at least 24 characters");
+		} else if (env.ADMIN_KEY.length > 500) {
+			// The login body accepts at most 500 characters, so a longer key could never sign in.
+			issue("must have at most 500 characters");
 		} else if (env.API_KEYS.some(({ key }) => key === env.ADMIN_KEY)) {
 			issue("must differ from every key in API_KEYS");
 		}
