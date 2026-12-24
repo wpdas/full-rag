@@ -73,3 +73,8 @@ step needs approval (see "Always ask the operator" in the workflow).
 - Releases only through the `release` skill, when the operator asks.
 - `make test-integration` and `make up` need Docker running. Never delete the Docker volume or touch `.env`.
 - A task that changes the architecture ends with `docs/SYSTEM_DESIGN.md` and `ROADMAP.md` updated.
+- **Acceptance criteria in the issue.** After the gates pass and before the merge, tick in the issue the criteria
+  that QA confirmed, part by part when a task is delivered in parts. Only the coordinator ticks them. A criterion
+  that was not met or not checked stays open, with the reason, and the operator hears about it before the issue
+  is closed. Read the body again right before editing and change only the marks. The operator allowed these
+  edits for good on 2026-12-24.
