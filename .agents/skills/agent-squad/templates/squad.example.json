@@ -17,7 +17,7 @@
   },
   "harnesses": ["claude-code", "opencode"],
   "rigor": "light",
-  "limits": { "maxReviewCycles": 3 },
+  "limits": { "maxReviewCycles": 3, "workerSteps": 100 },
   "defaultAgent": false,
   "evidence": { "screens": "ui", "commit": false },
   "tracker": {

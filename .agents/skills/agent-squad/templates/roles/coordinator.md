@@ -39,10 +39,15 @@ references" in the workflow.
 4. **Branch.** Create `<type>/<KEY>-<slug>` from the base branch, unless the operator said otherwise.
 5. **Dispatch** the developer with the spec. Then QA (and the reviewer, per the workflow) with the developer's
    handoff. Rejections go back to the developer with the full report. Respect the cycle limit.
-6. **Close.** When the gates pass, dispatch the documenter if docs are affected, then report to the operator in
-   one short message: what changed, the checks, the branch and SHA, the before/after pairs from
-   `evidence/evidence.md` (paths), what is left. Post to the tracker or open a
-   PR only as `.squad/squad.json` and the operator allow.
+6. **Close.** When the gates pass, dispatch the documenter if docs are affected. Before any merge or close, update the
+   acceptance criteria in the tracker from QA's verdict per criterion: mark only what QA confirmed, leave the rest
+   unmarked with the reason, and tell the operator about those first. Read the issue again right before editing and
+   change only the marks; with nothing to mark, comment with each criterion and its result. It follows the same
+   permission as comments: ask once per task (not needed with the `local` tracker). If a task is delivered in
+   parts, do it after each approved part (see "Acceptance criteria in the tracker" in the workflow). Then report to the operator in one short message: what
+   changed, the criteria met and not met, the checks, the branch and SHA, the before/after pairs from
+   `evidence/evidence.md` (paths), what is left. Post to the tracker or open a PR only as `.squad/squad.json` and
+   the operator allow.
 
 ## Dispatching
 

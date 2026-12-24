@@ -28,7 +28,8 @@ harness stops loading the files, check its docs and fix `scripts/render.mjs`, no
 ## OpenCode
 
 - **Files**: `.opencode/agents/<role>.md` (v2 format: `description`, `mode`, `model` as `provider/model`,
-  `permissions` as an ordered list of `{action, resource, effect}`; the last matching rule wins).
+  `permissions` as an ordered list of `{action, resource, effect}`; the last matching rule wins). `effort` becomes a
+  variant, `provider/model#variant` ([rules](config.md#effort-in-opencode)).
 - **Start**: `opencode --agent coordinator` (or `default_agent` in `opencode.json`).
 - **Calls**: the coordinator is `mode: primary` and starts the others (`mode: subagent`) through the subagent
   tool. `permissions` with `action: subagent` allow exactly the roles in `canCall`.
@@ -65,15 +66,21 @@ Worker commands generated:
 
 | via | Command | Worker definition |
 | --- | --- | --- |
-| `opencode` | `opencode run --agent <role>-worker -m <model> --format json "<brief>"` | `.opencode/agents/<role>-worker.md`, hidden, asks become denies |
+| `opencode` | `opencode run --agent <role>-worker -m <model>[#<effort>] --format json "<brief>"` | `.opencode/agents/<role>-worker.md`, hidden, asks become denies |
 | `claude-code` | `claude -p --agent <role>-worker --model <model> --permission-mode dontAsk --allowedTools '<list>' --output-format json "<brief>"` | `.claude/agents/<role>-worker.md` |
-| `codex` | `codex exec -m <model> [--oss --local-provider <p>] -s workspace-write --ephemeral -o <result> "<brief>"` | none: the prompt points at `.squad/roles/<role>.md` |
+| `codex` | `codex exec -m <model> [--oss --local-provider <p>] [-c model_reasoning_effort=<effort>] -s workspace-write --ephemeral -o <result> "<brief>"` | none: the prompt points at `.squad/roles/<role>.md` |
 
 Optional fields: `effort`, `env` (non-secret environment variables, for example a local server address) and,
 for Codex, `localProvider`.
 
 Notes:
 
+- `opencode run -m` replaces the agent file's model, variant included, so the renderer writes the variant in both
+  (checked on 2026-12-24 with OpenCode 2.6.7).
+- `limits.workerSteps` (default 100) becomes `steps` in OpenCode workers, so one that repeats itself does not run forever.
+  At the limit OpenCode turns the tools off and the model answers with what it has; if that is no handoff, the relay
+  reports `BLOCKED`. It does not stop a single command that hangs, and Claude Code and Codex workers have no such limit.
+  Tested on 2026-12-24 with OpenCode 2.6.7 and a limit of 5: the worker returned a `BLOCKED` handoff.
 - Workers can take minutes; the relay runs them in the background when its shell has a time limit (Claude
   Code's Bash stops at 10 minutes).
 - A relay from Codex runs inside Codex's sandbox: the worker may need network access to reach its model.

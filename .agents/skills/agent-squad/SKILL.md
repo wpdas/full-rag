@@ -3,7 +3,7 @@ name: agent-squad
 description: Sets up and runs a squad of AI coding agents for a project (coordinator, analyst, developer, QA, reviewer, documenter, devops) that works in Claude Code, OpenCode and Codex, with a model per role (Claude, GPT or local models through Ollama, LM Studio, llama.cpp or vLLM). Scans the project, writes agent-ready docs (AGENTS.md), asks which models and issue tracker to use (GitHub, GitLab, Jira, Linear, Notion, Azure DevOps or local files), and generates every harness's agent files from one config. Use when the user wants to set up agents, subagents or an agent team for a project, update an existing squad, choose models per role, connect agents to an issue tracker, or start a task with the squad ("start task X", "work on issue 123", or a request with no issue yet, which the squad first turns into one with acceptance criteria).
 license: MIT
 metadata:
-  version: "0.1.0"
+  version: "0.3.0"
 ---
 
 # Agent squad
@@ -18,7 +18,8 @@ Pick the mode from the request and the project:
 - **init**: there is no `.squad/squad.json`. Set the squad up (steps 1 to 6).
 - **update**: `.squad/squad.json` exists and the user wants to change roles, models, tracker or rigor, or the
   project changed a lot. Re-scan, show what changes, edit the config, re-render (steps 1, 4, 5, 6; ask only
-  what changes).
+  what changes). `.squad/workflow.md` and `.squad/roles/*.md` are never rewritten: compare them with
+  `<skill>/templates/` and propose the rules they are missing, keeping what the project changed.
 - **task**: the user asks to start or continue a task ("start PROJ-42", "work on #123", "build X"). Go to
   [Running a task](#running-a-task).
 
@@ -73,7 +74,8 @@ It writes `.squad/workflow.md` and `.squad/roles/*.md` (only if missing: from th
 project), the agent files of each harness (`.claude/agents/`, `.opencode/agents/`, `.codex/agents/`), the squad
 section of `AGENTS.md`, `CLAUDE.md` (if missing), the Claude Code guard hook, and a `.gitignore` entry for
 `.squad/runs/`. It refuses to overwrite agent files it did not generate: if it reports skipped files, show
-them to the operator and rerun with `--force` only with their agreement.
+them to the operator and rerun with `--force` only with their agreement. Show them the `notes` too: they say when an
+`effort` was not applied or not checked in OpenCode.
 
 Then adapt `.squad/roles/*.md` to the project: real commands, test layout, modules that need care. Keep the
 role files about how this project works; harness details stay in the generated files.
@@ -85,6 +87,8 @@ role files about how this project works; harness details stay in the generated f
   config (Biome, ESLint, Prettier...). Do not reformat them: the next render would undo it.
 - Check each harness loads the agents: `opencode debug agents` (OpenCode), the `/agents` list (Claude Code),
   asking Codex which subagents it can spawn (the project must be trusted in Codex).
+- If a role uses a local model in OpenCode, check that it reasons
+  ([test](references/models.md#check-that-it-reasons)).
 - If there is a relay, run its command once with a trivial brief and confirm a handoff comes back.
 - Tell the operator: the files created, how to start (`claude --agent coordinator`, `opencode --agent
   coordinator`, or plain `codex`), and how to ask for a task. Suggest committing `.squad/` and the agent files.
@@ -99,14 +103,15 @@ You are the coordinator: read `.squad/roles/coordinator.md` and `.squad/workflow
    split into several tasks if it is big, plus open questions. Ask the operator the questions in one round,
    create the issues after they agree, and continue with the first key.
 3. Write the spec in `.squad/runs/<KEY>/spec.md`, branch, dispatch the developer, then QA (and the reviewer),
-   loop on rejections up to the cycle limit, and report.
+   loop on rejections up to the cycle limit, update the acceptance criteria in the tracker, and report.
 
 If `.squad/squad.json` does not exist, offer to run init first.
 
 ## Rules
 
 - Anything that pushes, merges, deploys, publishes, deletes outside the task branch, or posts in the tracker
-  needs the operator's confirmation, whatever else they allowed.
+  needs the operator's confirmation, whatever else they allowed. The one exception is `tracker.autoComment: true`, for
+  comments and acceptance criteria.
 - Do not create roles the project will not use: each role costs context and money.
 - A model without refusals ("uncensored", "abliterated") never gets network, upload or unattended shell tools.
 - Keep secrets out of `.squad/` and the generated files: relays read keys from the environment or a key helper.

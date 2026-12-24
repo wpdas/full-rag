@@ -36,7 +36,8 @@ any state -> BLOCKED (needs the operator) -> back to where it stopped
   runs when the change touches security, data, public contracts or architecture, or when the operator asks.
   Strict mode: always, in parallel with QA.
 - **CHANGES**: QA or review rejected. Back to the developer with the report.
-- **APPROVED**: all required gates passed on the same SHA. The documenter runs if docs are affected.
+- **APPROVED**: all required gates passed on the same SHA. The documenter runs if docs are affected,
+  and the coordinator updates the acceptance criteria in the tracker (below) before any merge or close.
 - **DONE**: the coordinator reported to the operator and, if configured, to the tracker. Opening the PR,
   merging and closing the issue follow the operator's instructions.
 
@@ -53,7 +54,7 @@ goal: <one or two sentences>
 context: <why, links to the issue and docs>
 scope: <files or modules expected to change>
 out of scope: <what must not change>
-acceptance criteria:
+acceptance criteria:            (same numbers and order as in the issue)
   1. <observable, verifiable statement>
   2. ...
 checks: <commands that must pass: test, lint, typecheck>
@@ -71,6 +72,7 @@ Every role ends its turn with this block, at most 12 lines. The coordinator rela
 branch: <branch> | sha: <full SHA or "none">
 summary: <what was done, one or two lines>
 checks: <commands run and their result>
+criteria: <QA only: 1 pass | 2 fail | 3 not checked (reason), numbered as in the issue>
 evidence: <test names, report path, evidence/F<n> pairs, PR or comment link>
 not_covered: <what was not checked, or "none">
 risks: <what could break, denied commands, open questions, or "none">
@@ -88,6 +90,20 @@ next: <the action you expect, for example "qa: verify criteria 1-3">
   coordinator checks both before APPROVED.
 - *(strict)* QA and review run in separate worktrees at the same SHA, so they do not disturb each other.
 - *(strict)* New tests must pass five times in a row; mocks must follow the real contract.
+
+## Acceptance criteria in the tracker
+
+After the gates pass and before the merge or the close (or after each approved part, if the task is delivered in parts),
+the coordinator updates the criteria in the issue. The developer never marks its own work.
+
+- Mark only what QA confirmed with a test or a command. The rest stays unmarked, with the reason, and the operator is told
+  before anything closes.
+- Mark the checklist or the boxes in the description; without them, update the criteria field; without anything to mark,
+  or without permission to edit, comment with each criterion and its result.
+- Read the current text right before editing and change only the marks: someone may have edited the issue, and many tools
+  replace the whole description. A criterion that is new or was reworded has not been checked: leave it unmarked.
+- It follows the same rule as comments (`tracker.autoComment` or the operator's agreement), asked once per task. With the
+  `local` tracker the task is a file in the repository: no need to ask.
 
 ## Attachments and references
 
@@ -138,5 +154,5 @@ each one gets a record, and the operator sees every fix without rerunning anythi
 
 ## Always ask the operator
 
-Push, merge, deploy, publish, delete outside the task branch, change CI secrets, post in the tracker *(unless
-`tracker.autoComment` is true)*, and install new dependencies.
+Push, merge, deploy, publish, delete outside the task branch, change CI secrets, post in the tracker or edit an issue
+*(except comments and acceptance criteria when `tracker.autoComment` is true)*, and install new dependencies.
