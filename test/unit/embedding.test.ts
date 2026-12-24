@@ -95,6 +95,18 @@ it("reports a provider error as 502", async () => {
 	});
 });
 
+it("does not repeat a malformed vector in the error", async () => {
+	// A server that answers `"embedding": {"length": "text"}` must not put that text in the
+	// message: the message goes to the caller and to the log. Only an array has a size the
+	// error can repeat; anything else gets the generic message.
+	answer = () => ({ data: [{ index: 0, embedding: { length: "sigiloso-do-vetor" } }] });
+	await expect(provider().embedQuery("a")).rejects.toMatchObject({
+		statusCode: 502,
+		code: "embedding_provider_mismatch",
+		message: "The embedding provider returned a different number of vectors than requested.",
+	});
+});
+
 describe("errors of the provider, in the logs of the API", () => {
 	const KEY = "fake-key-aaaaaaaa-0001";
 	/** The uploads and queries of these tests never reach the store: the provider fails first. */
@@ -174,6 +186,62 @@ describe("errors of the provider, in the logs of the API", () => {
 			for (let at = 0; at + 8 <= secret.length; at++) {
 				expect(logs, secret.slice(at, at + 8)).not.toContain(secret.slice(at, at + 8));
 			}
+		}
+	});
+
+	it("keeps a malformed vector out of the logs", async () => {
+		// The size of the vector only goes into the message when the vector is an array. A
+		// server that answers `"embedding": {"length": "<text>"}` must leave that text out
+		// of the 502 body and of the log, the way an echoed input stays out above.
+		const leak = "Vetor malformado 99887766 do servidor.";
+		answer = () => ({ data: [{ index: 0, embedding: { length: leak } }] });
+
+		let logs = "";
+		vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+			logs += String(chunk);
+			return true;
+		});
+		const app = await buildApp({
+			config: loadConfig({
+				API_KEYS: `${KEY}:tenant-a`,
+				EMBEDDING_BASE_URL: "http://unused.test",
+				LOG_LEVEL: "error",
+				CHUNK_MAX_CHARS: "100",
+				CHUNK_OVERLAP_CHARS: "20",
+			}),
+			store: stubStore,
+			embeddings: new OpenAiCompatibleEmbeddingProvider({
+				baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+				apiKey: "x",
+				model: "m",
+				dimensions: 2,
+				sendDimensions: false,
+				batchSize: 2,
+				timeoutMs: 5000,
+				documentPrefix: "",
+				queryPrefix: "",
+			}),
+		});
+		apps.push(app);
+
+		const posted = await app.inject({
+			method: "POST",
+			url: "/v1/documents",
+			headers: { "x-api-key": KEY },
+			payload: { tenant_id: "tenant-a", content: "um texto qualquer." },
+		});
+		expect(posted.statusCode).toBe(502);
+		expect(posted.json().error.code).toBe("embedding_provider_mismatch");
+
+		// The log carries the generic message; every 8 characters of the text the server
+		// put in the vector must be absent from it and from the body.
+		await vi.waitFor(() => {
+			expect(logs).toContain("different number of vectors");
+		});
+		expect(posted.body).not.toContain(leak);
+		for (let at = 0; at + 8 <= leak.length; at++) {
+			const window = leak.slice(at, at + 8);
+			expect(logs, window).not.toContain(window);
 		}
 	});
 
