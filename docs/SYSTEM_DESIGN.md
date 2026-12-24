@@ -11,6 +11,7 @@ flowchart LR
     subgraph api["Fastify API (rag-api)"]
         auth["API key and<br/>tenant check"]
         admin["Admin session<br/>and tenant check"]
+        pages["Panel pages<br/>(built files)"]
         ingestion["Ingestion service"]
         retrieval["Retrieval service"]
         extractors["Extractors<br/>PDF, HTML, text"]
@@ -23,6 +24,7 @@ flowchart LR
 
     client -->|"HTTP + x-api-key"| auth
     operator -->|"HTTP + session cookie"| admin
+    operator -->|"GET /admin"| pages
     auth --> ingestion
     auth --> retrieval
     auth -->|list| store
@@ -159,6 +161,21 @@ token kept in memory as a hash, so a restart ends it and the store leaks nothing
 `authorizeAdminTenant`. Keeping them apart means a proxy that publishes only `/v1` and `/health`
 never exposes the panel, and the credentials and the authorization of the two surfaces are separate.
 
+**The panel pages are built files, served by exact name.** The panel is a React app that Vite builds
+into `dist/admin-panel` (`pnpm build` builds the API and the panel; `make dev-admin` runs the panel
+dev server, whose proxy keeps the Host of the page, so the same-origin check is not relaxed for
+development). The API reads the folder once at the start and serves the index and the assets from
+memory by exact name: a request never becomes a path on disk, and an encoded traversal like
+`..%2f..%2fpackage.json` is only a name the memory does not hold, so it answers the normal 404.
+There is no fallback to index.html: the panel keeps its place in the URL hash
+(`#/t/<tenant>/documents|search`), and `/admin/api` keeps its own JSON 404 and 401. Every answer
+of the pages carries a strict CSP — `default-src 'none'`, with script, style, image and connections
+only from the panel itself, and `frame-ancestors 'none'` — plus `nosniff`,
+`referrer-policy: same-origin` and `x-frame-options: DENY`; the index is `no-cache` and the hashed
+assets are immutable. The folder is a parameter of `buildApp`, resolved from the code by default, so
+it works from `src/` and from `dist/` alike. When it is missing the service still starts and `/admin`
+answers 503 `panel_not_built`, with a warning at the start.
+
 **The tenant list comes from `API_KEYS`, not from Qdrant.** Reading the tenants from the collection
 would need a query without a tenant, which the collection refuses on purpose. The names in the
 configuration are the ones the operator set up; each count is still its own read of one tenant.
@@ -176,6 +193,8 @@ points come back unordered, so the page is sorted in the store.
   the session cookie travel unencrypted, so it is for a trusted network only. Failed logins share one
   limit for everyone, so someone on that network can delay the login of the operator with guesses of
   their own.
+- The built files of the panel are public: they hold no key, tenant or configuration. Their answers
+  carry the strict CSP of the decisions above, and the panel can never be framed.
 - The session cookie is host-only, so other subdomains do not receive it. Browsers do not separate
   cookies by port, though: another service on the same host name and another port receives it for
   the paths under `/admin`. Give the panel a host name of its own, or share it only with services

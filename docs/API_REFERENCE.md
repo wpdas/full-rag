@@ -122,10 +122,11 @@ reached `score_threshold`: say that the answer is not in the knowledge base, or 
 
 ## Admin panel API
 
-The panel lives at `/admin/api` and exists only when `ENABLE_ADMIN=true`. It is **not a public API**:
-it may change without notice, and none of its routes are in the OpenAPI document. It manages the
-documents of any tenant with a session, in place of the API keys of `/v1`: the `x-api-key` header
-opens nothing here, and a session opens nothing on `/v1`.
+The panel lives at `/admin/api` and exists only when `ENABLE_ADMIN=true`. Its pages live at `/admin`:
+built files, not an API, and none of their routes is in the OpenAPI document. The API itself is
+**not a public API**: it may change without notice, and none of its routes are in the OpenAPI
+document. It manages the documents of any tenant with a session, in place of the API keys of `/v1`:
+the `x-api-key` header opens nothing here, and a session opens nothing on `/v1`.
 
 Login exchanges the `ADMIN_KEY` for the session cookie:
 
@@ -209,6 +210,7 @@ from, always the newest one. `next_from` is the `from` of the next page, and `nu
 | 502 | `embedding_provider_error` | The embedding server failed or is unreachable |
 | 502 | `embedding_provider_mismatch` | It returned vectors of another size or number |
 | 503 | `vector_store_unavailable` | Qdrant failed or is unreachable |
+| 503 | `panel_not_built` | The admin panel is not built; run `pnpm build` |
 | 500 | `internal_error` | Unexpected; see the logs |
 
 502 and 503 may be tried again, except `embedding_provider_mismatch`, which is a wrong setting. A 429

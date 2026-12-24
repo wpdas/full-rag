@@ -10,9 +10,10 @@
 	},
 	"scripts": {
 		"dev": "tsx watch --env-file=.env src/server.ts",
-		"build": "tsc -p tsconfig.build.json",
+		"dev:admin": "vite --config admin/vite.config.ts",
+		"build": "tsc -p tsconfig.build.json && vite build --config admin/vite.config.ts",
 		"start": "node dist/server.js",
-		"typecheck": "tsc --noEmit",
+		"typecheck": "tsc --noEmit && tsc -p admin/tsconfig.json",
 		"lint": "biome check .",
 		"format": "biome check --write .",
 		"test": "vitest run --project unit",

@@ -17,6 +17,7 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 | `src/config.ts` | The only reader of environment variables |
 | `src/routes/` | HTTP: schemas, authorization, status codes. No business rules |
 | `src/routes/admin-data.ts` | The panel's data routes: tenants, documents, chunks and search |
+| `src/routes/admin-pages.ts` | Serves the built panel under `/admin`, by exact name |
 | `src/routes/multipart.ts` | The multipart reading and body parsing shared by `/v1` and the panel |
 | `src/services/ingestion.ts` | extract -> clean -> chunk -> embed -> store |
 | `src/services/chunker.ts` | Pure chunking functions |
@@ -24,6 +25,7 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 | `src/providers/embedding.ts` | `EmbeddingProvider` and its OpenAI-compatible implementation |
 | `src/extractors/` | One strategy per file format, found through the registry |
 | `src/utils/safe-fetch.ts` | Downloads URLs given by callers, with SSRF protection |
+| `admin/` | The panel pages: a React app that Vite builds into `dist/admin-panel` |
 
 ## Commands
 
@@ -32,6 +34,7 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 | `make check` | Typecheck, lint and unit tests, in parallel. Run it before finishing any change |
 | `make test-integration` | Tests against a real Qdrant (needs Docker) |
 | `make dev` | API on this machine with reload, Qdrant in Docker |
+| `make dev-admin` | The panel dev server (Vite); the API must run too |
 | `make up` / `make down` | Everything in Docker / stop, keeping the data |
 | `make release VERSION=x.y.z` | Publish a version. Only when the user asks; prefer the `release` skill |
 | `pnpm format` | Fix formatting and import order |

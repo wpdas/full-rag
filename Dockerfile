@@ -6,7 +6,9 @@ COPY package.json pnpm-lock.yaml ./
 FROM base AS build
 RUN pnpm install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json ./
+COPY admin ./admin
 COPY src ./src
+# Also builds the panel into dist/admin-panel, which the final image serves at /admin.
 RUN pnpm build
 
 FROM base AS production-deps
