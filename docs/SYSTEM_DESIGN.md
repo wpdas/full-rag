@@ -138,6 +138,14 @@ chunk with index 0, filtering by it gives one point per document at the cost of 
 **Own chunker.** It is about a hundred lines, has no dependencies and can be explained. It slides a
 window over the text and cuts at the best boundary in its second half: paragraph, sentence, line, word.
 
+**HTML is parsed in a worker thread.** Hostile HTML can burn CPU, memory or stack for a long time,
+and the extractor must not be the reason the service stops answering. One worker per document
+parses it, at most two at a time, under a 10-second limit — over it the worker is terminated and
+the document is refused with `document_too_complex` — a memory limit, and the default stack size,
+so deep nesting becomes a `RangeError` refused the same way. The main thread only waits for the
+answer, so `/health` keeps answering; the wait in line for a worker does not count against the
+limit. The limits and the dependency advisories they bound are in [EXTRACTORS.md](EXTRACTORS.md).
+
 **The boot fails on a model mismatch.** The alternative is a service that is up and returns wrong
 results. See [MODELS.md](MODELS.md).
 

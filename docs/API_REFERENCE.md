@@ -204,6 +204,7 @@ from, always the newest one. `next_from` is the `from` of the next page, and `nu
 | 415 | `unsupported_media_type` | No extractor for this format |
 | 422 | `no_text_found` | Nothing to index, for example a scanned PDF |
 | 422 | `extraction_failed` | The file is corrupted or protected |
+| 422 | `document_too_complex` | The HTML is too large or too deeply nested to be read |
 | 422 | `url_not_allowed` | Not http(s), with credentials, or not a public address |
 | 422 | `url_fetch_failed` | The URL failed or took too long |
 | 429 | `rate_limited` | Too many requests; see `retry-after` header |
