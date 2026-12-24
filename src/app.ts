@@ -105,12 +105,6 @@ export async function buildApp({
 		logger: { level: config.LOG_LEVEL, redact: ["headers", "*.headers"] },
 		bodyLimit: maxBytes,
 		clientErrorHandler,
-		// An idle connection stays open this long after its last answer, and app.close()
-		// waits for every connection: with the 72 s default, a SIGTERM waited up to 72 s
-		// more for connections no one was using any more, after the last request had
-		// answered. Two seconds let a shutdown end soon after the last request; a
-		// connection that is still answering a request is not affected by this timeout.
-		keepAliveTimeout: 2_000,
 	}).withTypeProvider<ZodTypeProvider>();
 
 	app.setValidatorCompiler(validatorCompiler);
@@ -124,8 +118,13 @@ export async function buildApp({
 	// SIGTERM the 20 documents waiting in line would still be read, for up to 110 s. preClose
 	// runs at the start of close(): it refuses the line and every document that arrives after
 	// it; onClose ends the workers that still run.
-	app.addHook("preClose", () => {
+	app.addHook("preClose", async () => {
 		htmlPool.refuseLine();
+		// close() waits for every connection, and one that answers its last request now would stay
+		// open and idle for the whole keep-alive time (72 s). Only from here on it is short: a
+		// proxy in front of a running service reuses idle connections, and closing them early
+		// under it makes some of its requests fail.
+		app.server.keepAliveTimeout = 1;
 	});
 	app.addHook("onClose", async () => {
 		await htmlPool.close();
