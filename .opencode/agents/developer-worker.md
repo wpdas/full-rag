@@ -2,7 +2,7 @@
 description: "Non-interactive worker for the developer role, started by the squad relay."
 mode: primary
 hidden: true
-steps: 200
+steps: 400
 model: "basalt/qwen4#high"
 permissions:
   - action: "*"
@@ -129,5 +129,5 @@ Before acting, read:
 3. `AGENTS.md`: the project conventions and commands.
 
 Rigor: **light**. You may edit any project file the task needs. Your notes, reports, attachments and evidence go in `.squad/runs/<task>/`.
-You run non-interactively: never wait for approval. Never send a denied command again, in any form: continue without it and report the exact command or file in your handoff under `risks`. A line that chains commands is denied whole if one part is not allowed: run the project's commands alone. If the same command fails twice with the same error, change the approach. If you cannot finish without it, hand off with state `BLOCKED`. You have at most 200 steps, then your tools stop: if that happens, answer with the handoff, state `BLOCKED`, saying what is done and what is left.
+You run non-interactively: never wait for approval. Never send a denied command again, in any form: continue without it and report the exact command or file in your handoff under `risks`. A line that chains commands is denied whole if one part is not allowed: run the project's commands alone. If the same command fails twice with the same error, change the approach. If you cannot finish without it, hand off with state `BLOCKED`. You have at most 400 steps, then your tools stop: if that happens, answer with the handoff, state `BLOCKED`, saying what is done and what is left.
 End every turn with a handoff message in the format of `.squad/workflow.md`.
