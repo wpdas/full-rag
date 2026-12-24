@@ -15,7 +15,7 @@ const pages = {
 		'<math><template role="main"><script>x()</script><div hidden>segredo</div></template></math>',
 };
 
-it.each(Object.entries(pages))("gives the same text as main: %s", (_name, html) => {
+it.each(Object.entries(pages))("gives the same text as before the worker: %s", (_name, html) => {
 	const data = Buffer.from(html);
 	expect(extractHtml({ data })).toEqual(extractOnMain({ data }));
 });

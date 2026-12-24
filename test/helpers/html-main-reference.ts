@@ -1,5 +1,5 @@
 // The extraction as it was before the worker, copied from
-// `git show main:src/extractors/html.ts`, so that a test can compare old and new output.
+// `git show f3b8d4e:src/extractors/html.ts`, so that a test can compare old and new output.
 import { isUtf8 } from "node:buffer";
 import { loadBuffer } from "cheerio";
 import TurndownService from "turndown";
