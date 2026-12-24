@@ -35,9 +35,12 @@ stop the service. Two things protect it: the worker thread, and the limits aroun
 (`node:worker_threads`), one per document, ended as soon as it answers. The main thread only waits
 for the answer, so `/health` and the other requests keep being served while a document is parsed.
 Each app owns a pool of workers (`createHtmlPool`), so closing one app ends only its own workers;
-the pool refuses the documents waiting in line and terminates the running ones on `app.close()`.
-The limits are constants in that file, with no environment variable (a pool can be made with lower
-limits, which the tests do to stay fast, never higher):
+the pool refuses the line at the start of `app.close()` — the documents waiting in it, and every
+document that arrives after it — because with a listening server the end hooks of closing run only
+after the requests in progress end, and the line would otherwise be read while the service stops.
+The running workers are terminated at the end. The limits are constants in that file, with no
+environment variable (a pool can be made with lower limits, which the tests do to stay fast, never
+higher):
 
 | Limit | Value | When it is reached |
 | --- | --- | --- |
@@ -71,16 +74,16 @@ can reach each one, by which function, and what bounds it:
 
 | Package | Advisory | Reachable here? | Why, and what limits it |
 | --- | --- | --- | --- |
-| `parse5` | denial of service through incorrect low-surrogate pairing (high) | yes | cheerio parses every document with parse5, so malformed HTML reaches it directly. The worker (time, memory, stack) bounds it. parse5 is 7.3.0 here and the advisory is open; the fix is in 8.1.1, and the override that moves it there waits for the operator — a frozen install fails with it. |
-| `domutils` | excessive CPU use in `removeSubsets()` on many nodes (high) | no | neither cheerio nor cheerio-select calls `removeSubsets()`; the extractor's tree work uses `removeElement`, `getChildren` and `find`. |
+| `parse5` | denial of service through incorrect low-surrogate pairing (high) | yes | cheerio parses every document with parse5. The worker (time, memory, stack) limits it. This version is 7.3.0 and the advisory is open; the fix is in 8.1.1, which cheerio 1.2.0 does not use yet. |
+| `domutils` | excessive CPU use in `removeSubsets()` on many nodes (high) | called, but not with many nodes | css-select calls it for every `$(selector)`, on the children of the node searched. Every search here starts at the document, whose only child element is `<html>`, so it gets one node. `root.find()` would pass every child of the root and is quadratic on wide pages: do not use it here. The worker time limit is the second barrier. |
 | `domutils` | nested feed items multiply media objects in `getFeed()` (high) | no | the service does not parse feeds; `getFeed()` is never called. |
-| `domutils` | `find()` and `findAll()` take quadratic time on deeply nested documents (moderate) | yes | cheerio-select runs every selector through `DomUtils.find` over the parsed tree. The worker time limit bounds a long run, and deep nesting overflows the stack into a refusal first. |
-| `domutils` | call stack overflow during text extraction (moderate) | yes | `.text()` runs `textContent` over the tree; deep nesting overflows the stack into a `RangeError`, which the worker turns into `document_too_complex`. |
+| `domutils` | `find()` and `findAll()` take quadratic time on deeply nested documents (moderate) | yes, `find()` | cheerio-select runs every selector through `find()`. It is iterative, so nesting makes it slow and does not overflow the stack; it runs before the recursive step that does. The 10 s limit bounds it. `findAll()` is not called. |
+| `domutils` | call stack overflow during text extraction (moderate) | yes | `.text()` calls `textContent()`, only on the first `<title>`. An HTML `<title>` holds only text, but one inside `<svg>` can hold nested elements. The overflow is a `RangeError`, refused as `document_too_complex`. |
 | `domutils` | call stack overflow in `findOne()`, `existsOne()` and `getElementById()` (moderate) | no | cheerio and cheerio-select never call these. |
-| `domutils` | comparing the positions of deeply nested nodes takes quadratic time (moderate) | no | `compareDocumentPosition` runs inside `uniqueSort`, which cheerio-select calls only to merge several selector groups; every selector here is a single group, and the extractor does not use the merging traversals (`.siblings()`, `.add()`). |
-| `css-what` | accepts and re-emits raw CSS structural delimiters in selectors (moderate) | no | css-what only compiles selectors, and every selector in this service is a constant (`NOISE`, `article`, `main`, `body`, `header`, `title`); none comes from the caller or the document. |
-| `css-what` | deeply nested selectors overflow the parser call stack (moderate) | no | the constant selectors are short and flat; none is deeply nested. |
-| `css-what` | serializing deeply nested selector ASTs exhausts the call stack (moderate) | no | the same: the selectors are constants, short and flat. |
+| `domutils` | comparing the positions of deeply nested nodes takes quadratic time (moderate) | no | Only `uniqueSort()` calls `compareDocumentPosition()`. cheerio-select uses it to merge separate queries, which needs a positional selector such as `:first` or `:eq()`. The lists here (`NOISE` and `main, [role=main]`) have none and run as one query. The cheerio methods that sort (`.add()`, `.parents()`, `.siblings()`) are not used. |
+| `css-what` | accepts and re-emits raw CSS structural delimiters in selectors (moderate) | no | Only `parse()` is used, on selectors that are constants of this service. `stringify()`, which re-emits them, is never called. |
+| `css-what` | deeply nested selectors overflow the parser call stack (moderate) | no | The selectors are constants without nested pseudo-classes such as `:not()` or `:is()`. |
+| `css-what` | serializing deeply nested selector ASTs exhausts the call stack (moderate) | no | `stringify()` is never called by cheerio, cheerio-select or css-select. |
 
 Overriding `domutils` or `css-what` breaks cheerio 1.2.0 (its latest), so they stay; the worker
 bounds what the reachable ones can do.
@@ -88,8 +91,10 @@ bounds what the reachable ones can do.
 ## Cleaning
 
 `src/utils/clean-text.ts` runs after every extractor. It unifies accents (NFC), line endings and special
-spaces, removes invisible characters, collapses repeated spaces and limits blank lines to one. It never
-changes words, and it keeps paragraphs and list indentation, which the chunker needs.
+spaces, removes invisible characters, collapses repeated spaces, cuts runs of more than 30 combining
+marks — no script stacks more on one letter, and a longer run makes the normalization quadratic — and
+limits blank lines to one. It never changes words, and it keeps paragraphs and list indentation, which
+the chunker needs.
 
 What belongs to one format, such as hyphenation in PDFs, stays in its extractor.
 

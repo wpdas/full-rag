@@ -1,4 +1,4 @@
-// Task 5, item 9: with a real worker, a deeply nested document is refused by the stack limit and
+// With a real worker, a deeply nested document is refused by the stack limit and
 // a huge document is handled without taking the process down. These are the slow ones; they use
 // generous limits so they do not fail on a slow machine.
 import { describe, expect, it } from "vitest";

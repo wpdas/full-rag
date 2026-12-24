@@ -1,4 +1,4 @@
-// Task 5, item 9: the pool's limits — the time limit refuses a document, the wait in line does
+// The pool's limits — the time limit refuses a document, the wait in line does
 // not count against it, and the line is bounded. A fake worker makes the timing exact and the
 // tests fast; the real worker is proven in html-extraction.test.ts and the integration suite.
 import { setImmediate as tick } from "node:timers/promises";

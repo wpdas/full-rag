@@ -1,4 +1,6 @@
-// QA (task 5): the two known defects of the worker queue. A fake Worker makes the order exact.
+// The worker queue: a third worker never runs when a document arrives as a slot is released,
+// and no worker starts for a waiting document after the shutdown. A fake Worker makes the order
+// exact.
 import { setImmediate as tick } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 
