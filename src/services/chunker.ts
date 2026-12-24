@@ -23,7 +23,12 @@ export interface ChunkOptions {
 const PARAGRAPH = /\n{2,}/g;
 // Needs a space after the punctuation, so "R$ 1.250,00" and "v2.0" are not cut. Abbreviations
 // such as "Sr. " are: telling them apart takes a language model, and the overlap softens it.
-const SENTENCE = /[.!?…]+["'”’)\]]*\s+/g;
+// The lookbehind keeps the pattern linear: a match always starts after a blank or at the start
+// of the window, never right after other punctuation, so a long run of punctuation that no
+// blank follows fails at every position but the first in constant time. Without it the engine
+// backtracks over the whole run from every position of it (1,000,000 "!" took 3.7 s here, and
+// it grows with the square of the run). The matches are the same.
+const SENTENCE = /(?<![.!?…])[.!?…]+["'”’)\]]*\s+/g;
 const LINE = /\n/g;
 const WORD = /\s+/g;
 
