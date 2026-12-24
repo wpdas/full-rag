@@ -18,8 +18,8 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
  * First of the three onRequest hooks of /v1: identifies the key without rejecting anything.
  *
  * Every unknown key shares one counter (`invalid`), so a random key cannot create counters and
- * cannot use up the budget of a valid key. The position in `API_KEYS` is the id of a valid key:
- * a key that comes and goes keeps only its own budget, and logs never see the key itself.
+ * cannot use up the budget of a valid key. The id of a valid key is its position in `API_KEYS`, so
+ * the key itself never reaches the counters or the logs.
  */
 export function createIdentifyHook(apiKeys: ApiKey[]): onRequestHookHandler {
 	const known = apiKeys.map(({ key, tenants }) => ({ hash: digest(key), tenants }));

@@ -78,7 +78,9 @@ describe("rate limit", () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		for (let i = 0; i < 2; i++) expect((await get(KEYS.a)).statusCode).toBe(200);
 		expect((await get(KEYS.a)).statusCode).toBe(429);
-		vi.advanceTimersByTime(60_000);
+		vi.advanceTimersByTime(59_000);
+		expect((await get(KEYS.a)).statusCode).toBe(429);
+		vi.advanceTimersByTime(1_000);
 		expect((await get(KEYS.a)).statusCode).toBe(200);
 	});
 
@@ -152,6 +154,8 @@ describe("rate limit", () => {
 		const unauthorized = await get("not-a-known-key");
 		expect(blocked.statusCode).toBe(429);
 		expect(unauthorized.statusCode).toBe(401);
+		expect(unauthorized.body).not.toContain("not-a-known-key");
+		expect(JSON.stringify(unauthorized.headers)).not.toContain("not-a-known-key");
 		for (const response of [blocked, unauthorized]) {
 			expect(response.body).not.toContain(KEYS.a);
 			expect(response.body).not.toContain(KEYS.a.slice(0, 8));
@@ -192,6 +196,23 @@ describe("rate limit", () => {
 				expect(response.headers).not.toHaveProperty("x-ratelimit-limit");
 			}
 			expect(unlimitedEmbeddings.calls).toBe(10);
+			expect(
+				(
+					await unlimited.inject({
+						method: "GET",
+						url: "/v1/documents?tenant_id=tenant-a",
+					})
+				).statusCode,
+			).toBe(401);
+			expect(
+				(
+					await unlimited.inject({
+						method: "GET",
+						url: "/v1/documents?tenant_id=tenant-a",
+						headers: { "x-api-key": "not-a-known-key" },
+					})
+				).statusCode,
+			).toBe(401);
 		} finally {
 			await unlimited.close();
 		}
