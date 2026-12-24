@@ -151,3 +151,21 @@ describe("the line limit", () => {
 		await drain();
 	});
 });
+
+describe("a service that is stopping", () => {
+	it("refuses the line and the documents that arrive later, and starts no worker for them", async () => {
+		const pool = createHtmlPool({ maxConcurrent: 1 });
+		const before = fake.workers.length;
+		const running = outcome(pool.extract(doc()));
+		const waiting = outcome(pool.extract(doc()));
+		await tick();
+		pool.refuseLine();
+		const late = outcome(pool.extract(doc()));
+		expect(await waiting).toSatisfy(isBusy);
+		expect(await late).toSatisfy(isBusy);
+		fake.workers[before]?.answer();
+		expect(await running).toBe("indexed");
+		expect(fake.workers.length).toBe(before + 1);
+		await pool.close();
+	});
+});

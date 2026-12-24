@@ -1,4 +1,4 @@
-// The regexes of the cleaning give the same result as the ones on main, on random text, and
+// The regexes of the cleaning give the same result as the ones before, on random text, and
 // every kind of long run stays fast.
 import { describe, expect, it } from "vitest";
 import { chunkText } from "../../src/services/chunker.js";
@@ -53,7 +53,7 @@ function randomText(seed: number): string {
 	return text;
 }
 
-describe("same result as on main, random text", () => {
+describe("same result as before, random text", () => {
 	it("cleanText and the sentence boundaries, 5,000 texts", () => {
 		for (let seed = 1; seed <= 5_000; seed++) {
 			const text = randomText(seed);

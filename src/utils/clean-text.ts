@@ -12,9 +12,10 @@ export function cleanText(raw: string): string {
 			// quadratic: "a" + 10,000 pairs of "\u0316\u0301" took 124 ms, 40,000 pairs took
 			// 1,977 ms, about 4 times per step. The runs are cut to 30 marks before
 			// normalizing: no script stacks more than a handful of marks on one letter (the
-			// tests check the scripts that use many), and the replacement is linear — one
-			// match consumes a whole run.
-			.replace(/(\p{M}{30})\p{M}+/gu, "$1")
+			// tests check the scripts that use many), and the replacement is linear: it
+			// looks back at no more than 30 marks and takes up to 1,000 at a time, because a single
+			// match over a run of millions can exhaust the memory of the regex engine.
+			.replace(/(?<=\p{M}{30})\p{M}{1,1000}/gu, "")
 			// One representation per accented letter ("ã" is not "a" + combining tilde).
 			.normalize("NFC")
 			.replace(/\r\n?/g, "\n")
