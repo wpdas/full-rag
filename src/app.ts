@@ -1,4 +1,5 @@
 import multipart from "@fastify/multipart";
+import rateLimit from "@fastify/rate-limit";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -10,8 +11,9 @@ import {
 } from "fastify-type-provider-zod";
 import type { Config } from "./config.js";
 import { createDefaultRegistry } from "./extractors/registry.js";
-import { createApiKeyHook } from "./middlewares/auth.js";
+import { createIdentifyHook, createRequireHook } from "./middlewares/auth.js";
 import { registerErrorHandler } from "./middlewares/error-handler.js";
+import { rateLimitOptions } from "./middlewares/rate-limit.js";
 import type { EmbeddingProvider } from "./providers/embedding.js";
 import { documentRoutes } from "./routes/documents.js";
 import { healthRoutes } from "./routes/health.js";
@@ -78,9 +80,17 @@ export async function buildApp({
 	await app.register(healthRoutes, { store });
 	await app.register(
 		async (v1) => {
-			// Added to the whole scope: a route registered here cannot be left without authentication.
+			// Three onRequest hooks in this order, added to the whole scope so that a route
+			// registered here cannot be left without them: identify -> rate limit -> require.
+			// All three run before the body is read, so a 429 or a 401 costs no parsing.
 			v1.decorateRequest("tenantGrant", null);
-			v1.addHook("onRequest", createApiKeyHook(config.API_KEYS));
+			v1.decorateRequest("rateLimitId", "invalid");
+			v1.addHook("onRequest", createIdentifyHook(config.API_KEYS));
+			if (config.RATE_LIMIT_PER_MINUTE !== 0) {
+				await v1.register(rateLimit, rateLimitOptions(config.RATE_LIMIT_PER_MINUTE));
+				v1.addHook("onRequest", v1.rateLimit());
+			}
+			v1.addHook("onRequest", createRequireHook());
 			await v1.register(documentRoutes, { ingestion, store });
 			await v1.register(retrieveRoutes, { retrieval });
 		},

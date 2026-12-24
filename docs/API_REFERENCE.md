@@ -8,6 +8,12 @@ Base URL: `http://localhost:3333`. The interactive version is at `/docs`, and th
 Every `/v1` route needs the `x-api-key` header. Keys are set in `API_KEYS`, each with the tenants it may
 use. An unknown key gets 401; a known key asking for another tenant gets 403.
 
+## Rate limit
+
+Each key has `RATE_LIMIT_PER_MINUTE` requests per minute (default 300; 0 turns it off). The limit is per
+key, not per IP. A response with 429 has a `retry-after` header (seconds until the next window) and
+`x-ratelimit-*` headers. The counter is in memory and resets on restart.
+
 ## Endpoints
 
 | Method and path | Purpose |
@@ -130,6 +136,7 @@ reached `score_threshold`: say that the answer is not in the knowledge base, or 
 | 422 | `extraction_failed` | The file is corrupted or protected |
 | 422 | `url_not_allowed` | Not http(s), with credentials, or not a public address |
 | 422 | `url_fetch_failed` | The URL failed or took too long |
+| 429 | `rate_limited` | Too many requests; see `retry-after` header |
 | 502 | `embedding_provider_error` | The embedding server failed or is unreachable |
 | 502 | `embedding_provider_mismatch` | It returned vectors of another size or number |
 | 503 | `vector_store_unavailable` | Qdrant failed or is unreachable |
