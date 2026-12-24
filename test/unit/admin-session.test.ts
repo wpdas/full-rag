@@ -177,6 +177,42 @@ describe("admin panel sessions", () => {
 		expect((await session(app, { cookie })).statusCode).toBe(401);
 	});
 
+	it("sets no Domain attribute at login or at logout, whatever the values", async () => {
+		const app = await build(adminOn);
+		const loggedIn = await signIn(app, ADMIN_KEY, `https://${HOST}`);
+		const token = loginToken(loggedIn.statusCode, loggedIn.headers["set-cookie"], true);
+		const loggedOut = await signOut(app, `${COOKIE}=${token}`, `https://${HOST}`);
+		expect(loggedOut.statusCode).toBe(204);
+		// Host-only on purpose: with a Domain attribute the browser would send the session to
+		// every subdomain. No spelling of it may appear, in any case.
+		for (const header of [loggedIn.headers["set-cookie"], loggedOut.headers["set-cookie"]]) {
+			expect(typeof header).toBe("string"); // not empty, or the check below proves nothing
+			expect(String(header).toLowerCase()).not.toContain("domain");
+		}
+	});
+
+	it("takes the session from any cookie of the name, and logout ends every one of them", async () => {
+		const app = await build(adminOn);
+		const cookie = await logIn(app);
+		// A sibling subdomain plants a cookie with our name for the parent domain: the browser
+		// sends both, in an order we do not control.
+		const planted = `${COOKIE}=planted-by-a-sibling-subdomain`;
+		expect((await session(app, { cookie: `${planted}; ${cookie}` })).statusCode).toBe(204);
+		expect((await session(app, { cookie: `${cookie}; ${planted}` })).statusCode).toBe(204);
+		// Only the planted one never becomes a session.
+		expect((await session(app, { cookie: planted })).statusCode).toBe(401);
+		// A logout with both ends the valid session too.
+		expect((await signOut(app, `${planted}; ${cookie}`)).statusCode).toBe(204);
+		expect((await session(app, { cookie })).statusCode).toBe(401);
+		// Two real sessions sent together: the logout ends both, not only the first.
+		const second = await logIn(app);
+		const third = await logIn(app);
+		expect(third).not.toBe(second);
+		expect((await signOut(app, `${second}; ${third}`)).statusCode).toBe(204);
+		expect((await session(app, { cookie: second })).statusCode).toBe(401);
+		expect((await session(app, { cookie: third })).statusCode).toBe(401);
+	});
+
 	it("expires the session 8 hours after the login, fixed and not extended by use", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const app = await build(adminOn);
@@ -254,6 +290,36 @@ describe("admin panel sessions", () => {
 			expect((await signOut(app, cookie, origin)).statusCode).toBe(403);
 		}
 		expect((await session(app, { cookie })).statusCode).toBe(204); // the session is still there
+	});
+
+	it("refuses the Origin of a sibling subdomain or of the parent domain, session kept", async () => {
+		const app = await build(adminOn);
+		// The panel runs on a subdomain of example.com, next to other apps on the same domain.
+		const host = "panel.example.com";
+		const loggedIn = await app.inject({
+			method: "POST",
+			url: "/admin/api/session",
+			headers: { host, origin: `http://${host}` },
+			payload: { key: ADMIN_KEY },
+		});
+		const cookie = `${COOKIE}=${loginToken(loggedIn.statusCode, loggedIn.headers["set-cookie"])}`;
+		// SameSite does not stop a sibling page: subdomains of one domain are the same site.
+		// The Origin check is what refuses them, even with a valid cookie.
+		for (const origin of ["http://other.example.com", "http://example.com"]) {
+			const refused = await app.inject({
+				method: "DELETE",
+				url: "/admin/api/session",
+				headers: { host, origin, cookie },
+			});
+			expect(refused.statusCode, origin).toBe(403);
+		}
+		// The session is still alive for the panel's own host.
+		const alive = await app.inject({
+			method: "GET",
+			url: "/admin/api/session",
+			headers: { host, cookie },
+		});
+		expect(alive.statusCode).toBe(204);
 	});
 
 	it("refuses a state-changing request whose sec-fetch-site is not same-origin", async () => {

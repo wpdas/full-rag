@@ -134,7 +134,7 @@ describe("admin panel sessions (QA, over a socket)", () => {
 		]);
 	});
 
-	it("picks the panel cookie by its exact name among others, and survives broken values", async () => {
+	it("picks the panel cookies by their exact name among others, and survives broken values", async () => {
 		const { login, get, tokenOf } = await start();
 		const token = tokenOf(await login());
 		const good = `${COOKIE}=${token}`;
@@ -148,6 +148,10 @@ describe("admin panel sessions (QA, over a socket)", () => {
 			`x${COOKIE}=bad; ${COOKIE}_old=bad; ${good}`,
 			`broken; =; ;;; ${good}`,
 			`${good}; ${COOKIE}=bad`,
+			// A sibling subdomain can plant a cookie of the same name for the parent domain:
+			// the session is valid when any of them is, in whichever order they arrive.
+			`${COOKIE}=bad; ${good}`,
+			`${COOKIE}=; ${good}`,
 		];
 		const refused = [
 			`x${good}`,
@@ -162,9 +166,9 @@ describe("admin panel sessions (QA, over a socket)", () => {
 			`${COOKIE}=${token.slice(1)}`,
 			`${COOKIE}=%zz%00`,
 			`${COOKIE}=${"a".repeat(8000)}`,
-			// The first cookie of the name is the one read.
-			`${COOKIE}=bad; ${good}`,
-			`${COOKIE}=; ${good}`,
+			// Only planted cookies: none of them is a session.
+			`${COOKIE}=bad`,
+			`${COOKIE}=;`,
 		];
 		for (const cookie of accepted) expect((await get(cookie)).status, cookie).toBe(204);
 		for (const cookie of refused) expect((await get(cookie)).status, cookie).toBe(401);
