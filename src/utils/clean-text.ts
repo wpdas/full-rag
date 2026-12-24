@@ -21,7 +21,12 @@ export function cleanText(raw: string): string {
 			.replace(/[\u00a0\u2007\u202f]/g, " ")
 			// Runs of spaces inside a line; leading indentation is kept.
 			.replace(/(?<=\S)[ \t]+/g, " ")
-			.replace(/[ \t]+$/gm, "")
+			// Trailing whitespace of each line. The lookbehind makes the match start only at
+			// the first space or tab of a run: without it, a long run followed by a non-blank
+			// character backtracks over every position of the run, quadratic (100,000 spaces
+			// blocked the process for 22 s). The result is the same: a run always ends where
+			// the line ends, and its first character is never preceded by another one.
+			.replace(/(?<![ \t])[ \t]+$/gm, "")
 			.replace(/\n{3,}/g, "\n\n")
 			.trim()
 	);
