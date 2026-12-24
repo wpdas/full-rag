@@ -89,7 +89,10 @@ export async function buildApp({
 }: AppDependencies): Promise<FastifyInstance> {
 	const maxBytes = Math.floor(config.MAX_UPLOAD_MB * 1024 * 1024);
 	const app = Fastify({
-		logger: { level: config.LOG_LEVEL },
+		// At trace level @fastify/multipart logs the options it hands to busboy, and those
+		// options carry the request headers: the x-api-key and the admin cookie, in clear text.
+		// Redacting any `headers` field keeps them out; the other lines stay as they are.
+		logger: { level: config.LOG_LEVEL, redact: ["*.headers"] },
 		bodyLimit: maxBytes,
 		clientErrorHandler,
 	}).withTypeProvider<ZodTypeProvider>();
