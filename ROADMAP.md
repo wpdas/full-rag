@@ -73,11 +73,11 @@ end users: no accounts and no chat.
 - [x] **Backend and tests**: the login with its own key and a session cookie, and the routes of the
   documents, the chunks and the search, one tenant per request; the tenants route counts each named
   tenant on its own read; off by default behind `ENABLE_ADMIN`
-- [ ] **Pages**: React and TypeScript, built with Vite into static files that the API serves; React,
+- [x] **Pages**: React and TypeScript, built with Vite into static files that the API serves; React,
   Vite and their plugins are development dependencies only, the image gains no runtime package
-- [ ] **Documents**: choose a tenant, list its documents, add a file, a text or several URLs, replace,
+- [x] **Documents**: choose a tenant, list its documents, add a file, a text or several URLs, replace,
   and delete with confirmation
-- [ ] **Search test**: ask a question and see the passages with their scores, to choose `score_threshold`
+- [x] **Search test**: ask a question and see the passages with their scores, to choose `score_threshold`
   and `top_k` with real questions
 - [ ] **Create and revoke API keys in the panel**: needs its own storage, with hashed keys
 

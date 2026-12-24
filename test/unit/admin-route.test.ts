@@ -1,22 +1,37 @@
 import { describe, expect, it } from "vitest";
 import { buildHash, isEmptyHash, type PanelRoute, parseHash } from "../../admin/src/lib/route.js";
 
+const DOC = "3f0c2a9e-51d7-4b7e-9a35-0c6b7f1f2d10";
+
 describe("admin panel hash route", () => {
-	it("reads the two sections of a tenant", () => {
-		expect(parseHash("#/t/app-help/documents")).toEqual({
-			tenant: "app-help",
-			section: "documents",
-		});
-		expect(parseHash("#/t/app-help/search")).toEqual({
-			tenant: "app-help",
-			section: "search",
-		});
+	it("reads the sections of a tenant", () => {
+		expect(parseHash("#/t/app-help/documents")).toEqual({ kind: "documents", tenant: "app-help" });
+		expect(parseHash("#/t/app-help/search")).toEqual({ kind: "search", tenant: "app-help" });
+		expect(parseHash("#/t/app-help/add")).toEqual({ kind: "add", tenant: "app-help" });
 		// The tenant alone means its documents.
-		expect(parseHash("#/t/app-help")).toEqual({ tenant: "app-help", section: "documents" });
+		expect(parseHash("#/t/app-help")).toEqual({ kind: "documents", tenant: "app-help" });
 		// A trailing slash changes nothing.
 		expect(parseHash("#/t/app-help/documents/")).toEqual({
+			kind: "documents",
 			tenant: "app-help",
-			section: "documents",
+		});
+	});
+
+	it("reads the page of one document and its replace", () => {
+		expect(parseHash(`#/t/app-help/d/${DOC}`)).toEqual({
+			kind: "document",
+			tenant: "app-help",
+			docId: DOC,
+		});
+		expect(parseHash(`#/t/app-help/d/${DOC}/replace`)).toEqual({
+			kind: "replace",
+			tenant: "app-help",
+			docId: DOC,
+		});
+		expect(parseHash(`#/t/app-help/d/${DOC}/replace/`)).toEqual({
+			kind: "replace",
+			tenant: "app-help",
+			docId: DOC,
 		});
 	});
 
@@ -25,12 +40,37 @@ describe("admin panel hash route", () => {
 		expect(parseHash("#/t/0/documents")?.tenant).toBe("0");
 		expect(parseHash("#/t/A-b_c9/documents")?.tenant).toBe("A-b_c9");
 		const longest = "a".repeat(64);
-		expect(parseHash(`#/t/${longest}/search`)).toEqual({ tenant: longest, section: "search" });
+		expect(parseHash(`#/t/${longest}/search`)).toEqual({ kind: "search", tenant: longest });
 		// The first one over the limit: the API would refuse it, so the route refuses it too.
 		expect(parseHash(`#/t/${"a".repeat(65)}/documents`)).toBeNull();
 		// An id that starts with something else is refused too.
 		expect(parseHash("#/t/-app/documents")).toBeNull();
 		expect(parseHash("#/t/_app/documents")).toBeNull();
+	});
+
+	it("refuses a doc_id the API would refuse", () => {
+		// The API answers with z.uuid(): only the 8-4-4-4-12 hex shape is a document route.
+		for (const docId of [
+			"",
+			"not-a-uuid",
+			DOC.slice(0, 8), // too short
+			`${DOC.slice(0, 8)}-${DOC.slice(9, 23)}`, // a dash too few
+			`${DOC}x`, // a character too many
+			`z${DOC.slice(1)}`, // not hex
+		]) {
+			expect(parseHash(`#/t/app-help/d/${docId}`), docId).toBeNull();
+		}
+		// Uppercase hex is the same uuid, so it is read too.
+		expect(parseHash(`#/t/app-help/d/${DOC.toUpperCase()}`)).toEqual({
+			kind: "document",
+			tenant: "app-help",
+			docId: DOC.toUpperCase(),
+		});
+		// "replace" is lowercase only.
+		expect(parseHash(`#/t/app-help/d/${DOC}/REPLACE`)).toBeNull();
+		// A document route with more after it is not a route.
+		expect(parseHash(`#/t/app-help/d/${DOC}/extra`)).toBeNull();
+		expect(parseHash(`#/t/app-help/d/${DOC}/replace/extra`)).toBeNull();
 	});
 
 	it("refuses what is not a route of the panel", () => {
@@ -45,25 +85,39 @@ describe("admin panel hash route", () => {
 			"#/t/app-help/other", // an unknown section
 			"#/t/app-help/DOCUMENTS", // the sections are lowercase
 			"#/t/app-help/documents/extra", // more than the route
+			"#/t/app-help/search/extra",
+			"#/t/app-help/d", // a document route without its id
+			`#/t/app-help/documents/${DOC}`, // a doc id is only under /d/
 			"#/t/Bad Id/documents", // a space the API would refuse
 			"#/t/ap%20p/documents", // decodes to a space: refused
 			"#/t/%zz/documents", // an encoding that does not decode
+			"#/t/app-help/d/%zz", // a doc id that does not decode
 		]) {
 			expect(parseHash(hash), hash).toBeNull();
 		}
 	});
 
-	it("reads a percent-encoded tenant id", () => {
-		// "-" and "_" need no encoding, but an id that does is read back as it is.
-		expect(parseHash("#/t/a-b/documents")).toEqual({ tenant: "a-b", section: "documents" });
-	});
-
 	it("writes the hash of a route, with every value encoded", () => {
-		expect(buildHash({ tenant: "app-help", section: "documents" })).toBe("#/t/app-help/documents");
-		expect(buildHash({ tenant: "app-help", section: "search" })).toBe("#/t/app-help/search");
-		// The round trip: what buildHash writes, parseHash reads back.
-		const route: PanelRoute = { tenant: "tenant_x-9", section: "search" };
-		expect(parseHash(buildHash(route))).toEqual(route);
+		expect(buildHash({ kind: "documents", tenant: "app-help" })).toBe("#/t/app-help/documents");
+		expect(buildHash({ kind: "search", tenant: "app-help" })).toBe("#/t/app-help/search");
+		expect(buildHash({ kind: "add", tenant: "app-help" })).toBe("#/t/app-help/add");
+		expect(buildHash({ kind: "document", tenant: "app-help", docId: DOC })).toBe(
+			`#/t/app-help/d/${DOC}`,
+		);
+		expect(buildHash({ kind: "replace", tenant: "app-help", docId: DOC })).toBe(
+			`#/t/app-help/d/${DOC}/replace`,
+		);
+		// The round trip: what buildHash writes, parseHash reads back, for every kind.
+		const routes: PanelRoute[] = [
+			{ kind: "documents", tenant: "tenant_x-9" },
+			{ kind: "search", tenant: "tenant_x-9" },
+			{ kind: "add", tenant: "tenant_x-9" },
+			{ kind: "document", tenant: "tenant_x-9", docId: DOC },
+			{ kind: "replace", tenant: "tenant_x-9", docId: DOC },
+		];
+		for (const route of routes) {
+			expect(parseHash(buildHash(route)), route.kind).toEqual(route);
+		}
 	});
 
 	it("tells the hash that carries no route from the one that is not valid", () => {

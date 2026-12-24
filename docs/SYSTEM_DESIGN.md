@@ -167,8 +167,9 @@ dev server, whose proxy keeps the Host of the page, so the same-origin check is 
 development). The API reads the folder once at the start and serves the index and the assets from
 memory by exact name: a request never becomes a path on disk, and an encoded traversal like
 `..%2f..%2fpackage.json` is only a name the memory does not hold, so it answers the normal 404.
-There is no fallback to index.html: the panel keeps its place in the URL hash
-(`#/t/<tenant>/documents|search`), and `/admin/api` keeps its own JSON 404 and 401. Every answer
+There is no fallback to index.html: the panel keeps its place in the URL hash — the documents,
+search and add pages of a tenant (`#/t/<tenant>/documents|search|add`) and the pages of one document
+(`#/t/<tenant>/d/<doc_id>` and its `/replace`) — and `/admin/api` keeps its own JSON 404 and 401. Every answer
 of the pages carries a strict CSP — `default-src 'none'`, with script, style, image and connections
 only from the panel itself, and `frame-ancestors 'none'` — plus `nosniff`,
 `referrer-policy: same-origin` and `x-frame-options: DENY`; the index is `no-cache` and the hashed
