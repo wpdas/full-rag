@@ -1,7 +1,7 @@
 ---
 description: "Implements a refined spec (goal, files, acceptance criteria) and nothing beyond it, runs the existing tests, and hands off to QA. Use once a task has a spec."
 mode: subagent
-model: "basalt/qwen4"
+model: "basalt/qwen4#high"
 permissions:
   - action: "*"
     resource: "*"
