@@ -12,6 +12,7 @@ import {
 	type ZodTypeProvider,
 } from "fastify-type-provider-zod";
 import type { Config } from "./config.js";
+import { terminateHtmlWorkers } from "./extractors/html.js";
 import { createDefaultRegistry } from "./extractors/registry.js";
 import { AdminSessions } from "./middlewares/admin-session.js";
 import { createIdentifyHook, createRequireHook } from "./middlewares/auth.js";
@@ -109,6 +110,12 @@ export async function buildApp({
 	app.setValidatorCompiler(validatorCompiler);
 	app.setSerializerCompiler(serializerCompiler);
 	registerErrorHandler(app);
+
+	// HTML parsing runs in worker threads. Ending the ones still running here keeps the process
+	// from outliving the app with a worker, after a request, an error or app.close().
+	app.addHook("onClose", async () => {
+		terminateHtmlWorkers();
+	});
 
 	await app.register(multipart, {
 		limits: { fileSize: maxBytes, files: 1, fields: 10, fieldSize: maxBytes },

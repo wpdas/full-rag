@@ -11,7 +11,7 @@ bytes -> registry -> extractor -> cleanText -> chunkText -> embeddings
 | Extractor | Extensions | How it works |
 | --- | --- | --- |
 | `pdf` | `.pdf` | `pdf-parse`; rejoins words hyphenated at the end of a line |
-| `html` | `.html`, `.htm` | `cheerio` isolates the content, `turndown` writes Markdown |
+| `html` | `.html`, `.htm` | parsed in a worker thread; `cheerio` isolates the content, `turndown` writes Markdown |
 | `text` | `.txt`, `.md`, `.markdown` | Reads UTF-8, or Windows-1252 if the bytes are not UTF-8 |
 
 The registry looks at the MIME type and then at the extension, since many clients send Markdown as
@@ -25,6 +25,38 @@ Details that affect the result:
   out empty: there is no browser.
 - **PDF**: scanned files have no text and are refused with `no_text_found`. The title in the file's
   metadata is ignored, as it is often wrong.
+
+## Hostile HTML
+
+HTML arrives from files and URLs the caller does not control, so parsing it must never be able to
+stop the service. Two things protect it: the worker thread, and the limits around it.
+
+**The worker.** `src/extractors/html.ts` runs the extraction in a worker thread
+(`node:worker_threads`), one per document, ended as soon as it answers. The main thread only waits
+for the answer, so `/health` and the other requests keep being served while a document is parsed.
+The limits are constants in that file, with no environment variable:
+
+| Limit | Value | When it is reached |
+| --- | --- | --- |
+| Time per document | 10 s | the worker is terminated and the document is refused |
+| Memory per worker | 512 MB old generation | the worker dies and the document is refused |
+| Stack | the default size | deeply nested HTML overflows it into a `RangeError`, which is refused |
+| Concurrent workers | 2 | the rest wait in line; the wait does not count against the 10 s |
+| Input size | `MAX_UPLOAD_MB` (20 MB by default) | `payload_too_large` (413), before parsing starts |
+
+A refused document answers `422 document_too_complex`, with no text of the document in the error
+or the log. The stack keeps its default size on purpose: a larger one can crash the whole process,
+while the default turns deep nesting into a `RangeError` the worker turns into the same clean
+refusal. Any other failure keeps the behaviour from before the worker: an opaque 500.
+
+**The advisories.** `pnpm audit --prod` reports advisories that reach this service only through
+`cheerio`'s dependencies. Whether this code can reach each one, and what bounds it:
+
+| Package | Advisory range | Reachable here? | Why, and what limits it |
+| --- | --- | --- | --- |
+| `parse5` | `< 8.1.1` | yes | cheerio parses every document with parse5 and serialises it back, so hostile HTML reaches it directly. The `pnpm-workspace.yaml` override moves it to 8.1.1; the worker (time, memory, stack) bounds it in any case. |
+| `domutils` | `<= 4.0.2` | yes | cheerio uses it for the tree operations the extractor makes (`remove`, text, traversal), which run over the parsed document. Overriding it breaks cheerio 1.2.0, so it stays; the worker bounds any deep recursion or long run. |
+| `css-what` | `< 8.1.0` | no | it only compiles CSS selectors. Every selector in this service is a constant (`NOISE`, `article`, `main`, `body`, `header`, `title`); a selector never comes from the caller or the document. |
 
 ## Cleaning
 
