@@ -45,8 +45,8 @@ z.strictObject({
 Send **exactly one** of `content`, `url` or a file. A file goes as `multipart/form-data` in the field
 `file`, with the other fields as form fields. Limit: `MAX_UPLOAD_MB`, 20 MB by default.
 
-Without `title`, the page title, file name or URL is used. Without `source`, the file name or URL, or
-`inline` for `content`.
+Without `title`, the page title, file name or URL is used, cut to the same 500 characters when it
+is longer. Without `source`, the file name or URL, or `inline` for `content`.
 
 Answer, `201`:
 
