@@ -100,9 +100,9 @@ const WORKER_MEMORY_MB = 512;
 /** Markdown of at most this many characters goes back to the parent: nested lists multiply the
  * text of a small page, so the worker refuses the document over the limit instead. */
 export const MAX_MARKDOWN_CHARS = 20_000_000;
-// The stack keeps its default size on purpose: it is the value proven safe here, and deeply
-// nested HTML overflows it into a RangeError, which the worker turns into a refusal. A larger
-// stack can crash the whole process.
+// The stack keeps its default size on purpose: it is the value proven safe here. HTML nested
+// in a way that overflows it ends in a RangeError, which the worker turns into a refusal. A
+// larger stack can crash the whole process.
 
 type WorkerMessage =
 	| { ok: true; text: string; title?: string | undefined }

@@ -46,7 +46,7 @@ higher):
 | --- | --- | --- |
 | Time per document | 10 s | the worker is terminated and the document is refused |
 | Memory per worker | 512 MB old generation | the worker dies and the document is refused |
-| Stack | the default size | deeply nested HTML overflows it into a `RangeError`, which is refused |
+| Stack | the default size | some deeply nested HTML, such as a `<title>` inside `<svg>`, overflows it into a `RangeError`, which is refused |
 | Markdown sent back | 20,000,000 characters | nested lists multiply the text; the worker refuses the document instead of sending it back |
 | Concurrent workers | 2 | the rest wait in line; the wait does not count against the 10 s |
 | Waiting in line | 20 documents | `503 extractor_busy` with `retry-after: 10`; it may be tried again |
@@ -54,8 +54,10 @@ higher):
 
 A refused document answers `422 document_too_complex`, with no text of the document in the error
 or the log. The stack keeps its default size on purpose: a larger one can crash the whole process,
-while the default turns deep nesting into a `RangeError` the worker turns into the same clean
-refusal. Any other failure keeps the behaviour from before the worker: an opaque 500.
+while an overflow of the default one is a `RangeError`, which the worker turns into the same clean
+refusal. Most deep nesting does not get there: 20,000 nested `<div>` are indexed in a few seconds.
+Far deeper pages may reach the time limit: 50,000 took 6 s on one machine and were refused at 10 s
+in a container. Any other failure keeps the behaviour from before the worker: an opaque 500.
 
 **The line.** The workers are shared by every tenant, and the line in front of them is bounded so a
 flood of HTML cannot grow it without end. Over 20 waiting documents the request is refused with
@@ -69,15 +71,14 @@ documents at the limit the process was measured at about 1.2 GB. Large ordinary 
 rather than indexed — an 11 MB page of 500,000 paragraphs and a 19 MB table both hit the limit.
 
 **The advisories.** `pnpm audit --prod` reports advisories that reach this service only through
-`cheerio`'s dependencies: `parse5` 7.3.0, `domutils` 3.2.2 and `css-what` 6.2.2. Whether this code
+`cheerio`'s dependencies: `domutils` 3.2.2 and `css-what` 6.2.2. Whether this code
 can reach each one, by which function, and what bounds it:
 
 | Package | Advisory | Reachable here? | Why, and what limits it |
 | --- | --- | --- | --- |
-| `parse5` | denial of service through incorrect low-surrogate pairing (high) | yes | cheerio parses every document with parse5. The worker (time, memory, stack) limits it. This version is 7.3.0 and the advisory is open; the fix is in 8.1.1, which cheerio 1.2.0 does not use yet. |
 | `domutils` | excessive CPU use in `removeSubsets()` on many nodes (high) | called, but not with many nodes | css-select calls it for every `$(selector)`, on the children of the node searched. Every search here starts at the document, whose only child element is `<html>`, so it gets one node. `root.find()` would pass every child of the root and is quadratic on wide pages: do not use it here. The worker time limit is the second barrier. |
 | `domutils` | nested feed items multiply media objects in `getFeed()` (high) | no | the service does not parse feeds; `getFeed()` is never called. |
-| `domutils` | `find()` and `findAll()` take quadratic time on deeply nested documents (moderate) | yes, `find()` | cheerio-select runs every selector through `find()`. It is iterative, so nesting makes it slow and does not overflow the stack; it runs before the recursive step that does. The 10 s limit bounds it. `findAll()` is not called. |
+| `domutils` | `find()` and `findAll()` take quadratic time on deeply nested documents (moderate) | yes, `find()` | cheerio-select runs every selector through `find()`. It is iterative, so nesting makes it slow and does not overflow the stack. The 10 s limit bounds it. `findAll()` is not called. |
 | `domutils` | call stack overflow during text extraction (moderate) | yes | `.text()` calls `textContent()`, only on the first `<title>`. An HTML `<title>` holds only text, but one inside `<svg>` can hold nested elements. The overflow is a `RangeError`, refused as `document_too_complex`. |
 | `domutils` | call stack overflow in `findOne()`, `existsOne()` and `getElementById()` (moderate) | no | cheerio and cheerio-select never call these. |
 | `domutils` | comparing the positions of deeply nested nodes takes quadratic time (moderate) | no | Only `uniqueSort()` calls `compareDocumentPosition()`. cheerio-select uses it to merge separate queries, which needs a positional selector such as `:first` or `:eq()`. The lists here (`NOISE` and `main, [role=main]`) have none and run as one query. The cheerio methods that sort (`.add()`, `.parents()`, `.siblings()`) are not used. |
@@ -85,8 +86,9 @@ can reach each one, by which function, and what bounds it:
 | `css-what` | deeply nested selectors overflow the parser call stack (moderate) | no | The selectors are constants without nested pseudo-classes such as `:not()` or `:is()`. |
 | `css-what` | serializing deeply nested selector ASTs exhausts the call stack (moderate) | no | `stringify()` is never called by cheerio, cheerio-select or css-select. |
 
-Overriding `domutils` or `css-what` breaks cheerio 1.2.0 (its latest), so they stay; the worker
-bounds what the reachable ones can do.
+`parse5` had a high advisory too. cheerio 1.2.0 (its latest) still asks for version 7, so
+`pnpm-workspace.yaml` overrides it with 8.1.1, which has the fix. Overriding `domutils` or `css-what`
+breaks cheerio, so they stay; the worker bounds what the reachable ones can do.
 
 ## Cleaning
 

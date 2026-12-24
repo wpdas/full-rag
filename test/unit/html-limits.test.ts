@@ -1,4 +1,4 @@
-// With a real worker, a deeply nested document is refused by the stack limit and
+// With a real worker, a document that overflows the stack is refused and
 // a huge document is handled without taking the process down. These are the slow ones; they use
 // generous limits so they do not fail on a slow machine.
 import { describe, expect, it } from "vitest";
@@ -11,15 +11,23 @@ const isTooComplex = (error: unknown) =>
 describe("refusals with a real worker", () => {
 	it("refuses a deeply nested document by the stack, not by time", async () => {
 		// A generous time limit: only the stack overflow (RangeError) can refuse this, so the
-		// refusal proves the nesting limit, not the time limit. 20,000 nested <b> overflows the
-		// default stack in about a second.
+		// refusal proves the stack limit, not the time limit. The text of the title is read by a
+		// recursive function, and inside <svg> a <title> can hold nested elements.
 		const pool = createHtmlPool({ timeoutMs: 60_000 });
-		const html = `<b>${"<b>".repeat(20_000)}x${"</b>".repeat(20_000)}</b>`;
+		const html = `<svg><title>${"<g>".repeat(20_000)}x</title></svg><p>ok</p>`;
 		const error = await pool.extract({ data: Buffer.from(html) }).then(
 			() => null,
 			(e: unknown) => e,
 		);
 		expect(isTooComplex(error)).toBe(true);
+		expect(pool.liveCount()).toBe(0);
+		await pool.close();
+	}, 65_000);
+
+	it("reads 20,000 nested <b>", async () => {
+		const pool = createHtmlPool({ timeoutMs: 60_000 });
+		const html = `${"<b>".repeat(20_000)}x`;
+		expect((await pool.extract({ data: Buffer.from(html) })).text).toContain("x");
 		expect(pool.liveCount()).toBe(0);
 		await pool.close();
 	}, 65_000);
