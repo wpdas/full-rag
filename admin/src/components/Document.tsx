@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { type ApiClient, errorMessage, isAborted } from "../lib/api.js";
 import { isShortPage, revisionChanged } from "../lib/chunks.js";
-import { navigatesAfterDelete } from "../lib/delete-flow.js";
 import { requestHeadingFocus } from "../lib/focus.js";
 import { formatCount, formatUtcTimestamp } from "../lib/format.js";
 import { buildHash } from "../lib/route.js";
@@ -51,9 +50,16 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 	const [reload, setReload] = useState(0);
 	const moreController = useRef<AbortController | null>(null);
 	const deleteButtonRef = useRef<HTMLButtonElement>(null);
-	// The hash this page was opened with: a delete answered after the page was left does not
-	// navigate, it only tells the count of the tenant again.
-	const homeHash = useRef(window.location.hash);
+	// Whether this page is still the one on screen: a delete answered after the page was left does
+	// not navigate, it only tells the count of the tenant again. The hash alone cannot tell it —
+	// Back and Forward can land on the same hash — so the mount itself is the mark.
+	const mounted = useRef(true);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
 
 	// The first page, read once per document and per reload; a late answer is ignored.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reload is only a trigger: raising it reads the first page again
@@ -147,7 +153,7 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 		onTenantsChanged();
 		// A page that was left keeps the operator where they are; this one goes to the list,
 		// which takes the focus on its heading.
-		if (navigatesAfterDelete(window.location.hash, homeHash.current)) {
+		if (mounted.current) {
 			requestHeadingFocus();
 			window.location.hash = buildHash({ kind: "documents", tenant });
 		}

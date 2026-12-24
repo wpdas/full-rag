@@ -11,7 +11,7 @@ interface DeleteDialogProps {
 	api: ApiClient;
 	/** Called after the document is deleted: the list and the count of the tenant refresh. */
 	onDeleted(): void;
-	/** Called when the operator keeps the document: "Keep it", or Esc. */
+	/** Called when the operator keeps the document: "Keep it", Esc, or the dialog gone. */
 	onClose(): void;
 	/** The control that opened the dialog: the focus returns to it when the operator keeps. */
 	returnFocusRef: RefObject<HTMLElement | null>;
@@ -24,6 +24,11 @@ interface DeleteDialogProps {
  * one. When the operator keeps, the focus returns to the control that opened the dialog, once the
  * dialog is gone, so it does not fall on the body. The two buttons are off while the request is in
  * flight, so nothing is sent twice.
+ *
+ * Chrome lets a page block only one Esc per user activation, so a second one can close the dialog
+ * for real, with no `cancel` to stop it. The native `close` event answers it: while the delete is
+ * in flight the dialog is shown again — the answer and its error land in an open dialog — and gone
+ * with nothing in flight, it is closed through React, as "Keep it" does.
  */
 export function DeleteDialog({
 	tenant,
@@ -90,6 +95,17 @@ export function DeleteDialog({
 				// While the delete is in flight it does nothing: the document is being removed.
 				event.preventDefault();
 				if (!closesOnCancel(pending)) return;
+				close();
+			}}
+			onClose={() => {
+				// Chrome blocks only one Esc per user activation: a second one closes the dialog
+				// for real. While the delete is in flight it is shown again, so the answer and its
+				// error land in an open dialog. Gone with nothing in flight, it is closed through
+				// React, as "Keep it" does, and the focus returns to the control that opened it.
+				if (pending) {
+					dialogRef.current?.showModal();
+					return;
+				}
 				close();
 			}}
 		>

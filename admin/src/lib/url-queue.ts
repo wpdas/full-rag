@@ -20,15 +20,20 @@ export interface UrlResult {
 const NO_ANSWER_MESSAGE = "No answer: it may have been added. Check the list before trying again.";
 
 /**
+ * Whether a write got no answer: a network error or a 504 left it without one, and the document
+ * may have been added all the same.
+ */
+export function gotNoAnswer(error: unknown): boolean {
+	return isApiError(error) && (error.status === 504 || error.code === "network_error");
+}
+
+/**
  * The text shown for a URL that failed: a network error or a 504 left the write without an answer,
  * and the document may exist for all the operator knows, so the message says to check the list
  * before trying again. Anything else keeps the error's own message.
  */
 export function queueErrorText(error: unknown): string {
-	if (isApiError(error) && (error.status === 504 || error.code === "network_error")) {
-		return NO_ANSWER_MESSAGE;
-	}
-	return errorMessage(error);
+	return gotNoAnswer(error) ? NO_ANSWER_MESSAGE : errorMessage(error);
 }
 
 /** Whether a 401 ended the session: no further URL of the queue may be sent. */
