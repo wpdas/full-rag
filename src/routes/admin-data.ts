@@ -105,9 +105,19 @@ export const adminDataRoutes: FastifyPluginAsyncZod<{
 			const tenant = authorizeAdminTenant(request, tenant_id);
 			// The newest revision: an update may leave more than one for a moment, and the
 			// chunks of the older ones must not show.
-			const [newest] = await store.findRevisions(tenant, doc_id);
-			if (newest === undefined) throw documentNotFound(doc_id);
-			const chunks = await store.listChunks(tenant, doc_id, newest.revision, { from, limit });
+			const read = async () => {
+				const [newest] = await store.findRevisions(tenant, doc_id);
+				if (newest === undefined) throw documentNotFound(doc_id);
+				const chunks = await store.listChunks(tenant, doc_id, newest.revision, { from, limit });
+				return { newest, chunks };
+			};
+			// The revision and its chunks are two reads, so an update in between can leave
+			// the page short: the revision read first was replaced before its chunks came.
+			// When fewer chunks arrived than the page should hold, read once more; the
+			// second answer is the last, and a page still short goes back as it is.
+			let { newest, chunks } = await read();
+			const expected = Math.min(limit, Math.max(0, newest.chunk_count - from));
+			if (chunks.length < expected) ({ newest, chunks } = await read());
 			return {
 				document: newest,
 				chunks: chunks.map(({ chunk_index, text }) => ({ chunk_index, text })),

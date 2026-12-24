@@ -90,9 +90,11 @@ export async function buildApp({
 	const maxBytes = Math.floor(config.MAX_UPLOAD_MB * 1024 * 1024);
 	const app = Fastify({
 		// At trace level @fastify/multipart logs the options it hands to busboy, and those
-		// options carry the request headers: the x-api-key and the admin cookie, in clear text.
-		// Redacting any `headers` field keeps them out; the other lines stay as they are.
-		logger: { level: config.LOG_LEVEL, redact: ["*.headers"] },
+		// options carry the request headers: the x-api-key and the admin cookie, in clear
+		// text. Redacting a field named `headers` at the top or one level below the logged
+		// object keeps them out, and redacts nothing else: headers must never be logged
+		// under another name.
+		logger: { level: config.LOG_LEVEL, redact: ["headers", "*.headers"] },
 		bodyLimit: maxBytes,
 		clientErrorHandler,
 	}).withTypeProvider<ZodTypeProvider>();

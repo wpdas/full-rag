@@ -231,6 +231,8 @@ export class VectorStore {
 	/**
 	 * How many documents a tenant has. As in `listDocuments`, every document has exactly one
 	 * chunk 0, so counting those counts documents. Exact because the panel shows the number.
+	 * While two revisions of a document exist (during an update), it has two chunk 0 points
+	 * and counts twice, until the update removes the previous revision.
 	 */
 	async countDocuments(tenantId: AuthorizedTenant): Promise<number> {
 		const { count } = await this.guard(() =>

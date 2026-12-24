@@ -1,4 +1,3 @@
-import type { FastifySchema } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import {
@@ -35,12 +34,10 @@ export const adminRoutes: FastifyPluginAsyncZod<{
 }> = async (app, { sessions, ingestion, retrieval, store, tenantNames }) => {
 	app.decorateRequest("adminSession", false);
 	// Hide every panel route from the OpenAPI document at once, before any is registered:
-	// the panel is not a public API and may change without notice. `hide` is the flag
-	// fastify-type-provider-zod reads; fastify's own schema type does not have it.
+	// the panel is not a public API and may change without notice. @fastify/swagger reads
+	// the `hide` flag and adds it to the schema type, so no cast is needed here.
 	app.addHook("onRoute", (routeOptions) => {
-		const schema = (routeOptions.schema ?? {}) as FastifySchema & { hide?: boolean };
-		schema.hide = true;
-		routeOptions.schema = schema;
+		routeOptions.schema = { ...routeOptions.schema, hide: true };
 	});
 	app.addHook("onRequest", createSameOriginHook());
 	app.addHook("onSend", async (_request, reply) => {
