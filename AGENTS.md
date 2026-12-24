@@ -77,7 +77,12 @@ In the same change:
 - endpoints, schemas or error codes -> `docs/API_REFERENCE.md`;
 - extractors or cleaning -> `docs/EXTRACTORS.md`;
 - models or embedding settings -> `docs/MODELS.md`;
-- environment variables -> `.env.example`.
+- environment variables -> `.env.example`;
+- anything a person who runs or evaluates the service would notice (a feature, a default, a limit, a
+  setup step or a command) -> `README.md`.
+
+Before finishing any change, read `README.md` against what the repository delivers now and correct what is
+missing or no longer true, even when the change did not cause it. Keep it short: details go to `docs/`.
 
 ## Commits and releases
 

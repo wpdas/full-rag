@@ -14,6 +14,9 @@ an LLM or an agent.
 - **Bring your own model**: any OpenAI-compatible embedding server; `bge-m3` by default, chosen for Portuguese
 - **PDF, HTML, Markdown and text**, with a registry to add more formats
 - **Safe updates**: the previous version of a document stays until the new one is indexed
+- **Admin panel**, off by default: manage the documents of every tenant and test searches in the browser
+- **Built for shared use**: a rate limit per API key, and one hostile or huge HTML page does not stop the
+  service for the others
 
 Stack: Node.js 22+, TypeScript, Fastify, Zod, Qdrant, Docker.
 
@@ -73,9 +76,10 @@ version and writes better notes. It needs the [GitHub CLI](https://cli.github.co
 **Backups.** `make backup` saves a consistent snapshot in `backups/` without stopping the service, and
 `make restore FILE=backups/<name>.snapshot` puts it back. They only cover the collection in use.
 
-**Production.** The API is stateless, but see [the limits of running several
-instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS in front of it, set `QDRANT_API_KEY`, and turn
-off `ENABLE_API_DOCS` if the reference should not be public.
+**Production.** Each API key may make 300 requests per minute; change it with `RATE_LIMIT_PER_MINUTE`, and
+make bulk scripts wait when they get a 429. The documents live in Qdrant, but see [the limits of running
+several instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS in front of it, set `QDRANT_API_KEY`, and
+turn off `ENABLE_API_DOCS` if the reference should not be public.
 
 ## Documentation
 

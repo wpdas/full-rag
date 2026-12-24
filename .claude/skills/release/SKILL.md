@@ -22,6 +22,9 @@ last release, say that and stop.
 
 Read the diff of anything whose effect the commit subject does not make clear.
 
+Check that `README.md` describes what this version delivers: features, defaults, setup steps and commands.
+If it does not, propose the correction and get it into `main` before releasing.
+
 ## 2. Choose the version
 
 While the major version is 0:
