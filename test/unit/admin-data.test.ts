@@ -1,21 +1,12 @@
-import multipart from "@fastify/multipart";
 import type { FastifyInstance } from "fastify";
-import Fastify from "fastify";
-import {
-	serializerCompiler,
-	validatorCompiler,
-	type ZodTypeProvider,
-} from "fastify-type-provider-zod";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
-import { createDefaultRegistry } from "../../src/extractors/registry.js";
-import { AdminSessions } from "../../src/middlewares/admin-session.js";
-import { registerErrorHandler } from "../../src/middlewares/error-handler.js";
-import { adminRoutes } from "../../src/routes/admin.js";
-import { IngestionService } from "../../src/services/ingestion.js";
-import { RetrievalService } from "../../src/services/retrieval.js";
-import type { VectorStore } from "../../src/services/vector-store.js";
+import type {
+	ChunkPayload,
+	DocumentSummary,
+	VectorStore,
+} from "../../src/services/vector-store.js";
 import { FakeEmbeddingProvider } from "../helpers/fixtures.js";
 
 const KEYS = {
@@ -25,7 +16,7 @@ const KEYS = {
 };
 const ADMIN_KEY = "fake-admin-key-zzzzzzzz-0001";
 const HOST = "admin.test";
-const DOC_ID = "11111111-2222-3333-4444-555555555555";
+const DOC_ID = "11111111-1111-4111-8111-111111111111";
 
 const env = {
 	API_KEYS: `${KEYS.a}:tenant-a,${KEYS.b}:tenant-b,${KEYS.star}:*`,
@@ -82,71 +73,75 @@ function headers(options: { origin?: string | null; cookie?: string; apiKey?: st
 	return result;
 }
 
+/** Signs in and returns the session cookie, as a browser page would. */
+async function login(app: FastifyInstance): Promise<string> {
+	const answer = await app.inject({
+		method: "POST",
+		url: "/admin/api/session",
+		headers: headers(),
+		payload: { key: ADMIN_KEY },
+	});
+	expect(answer.statusCode).toBe(204);
+	const setCookie = answer.headers["set-cookie"];
+	const raw = Array.isArray(setCookie) ? (setCookie[0] ?? "") : (setCookie ?? "");
+	const token = /full_rag_admin=([A-Za-z0-9_-]{43})/.exec(raw)?.[1];
+	expect(token).toBeDefined();
+	return `full_rag_admin=${token}`;
+}
+
 /**
- * The panel wired the way src/app.ts wires it: the same prefix, the same options. The collection
- * hook must be added before the registration, because every route is added while it loads.
+ * The routes of the real app, read from `printRoutes` instead of an `onRoute` hook: buildApp
+ * registers every route before it returns, so a hook cannot be added in time. The tree prints
+ * path fragments (find-my-way compresses them, so a word can be split across nodes); the full
+ * path of a route is the concatenation of the fragments from the root down to it.
  */
-async function buildPanel() {
-	const config = loadConfig(env);
-	const { store, calls } = countingStore();
-	const embeddings = new FakeEmbeddingProvider();
-	const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-	app.setValidatorCompiler(validatorCompiler);
-	app.setSerializerCompiler(serializerCompiler);
-	registerErrorHandler(app);
-	await app.register(multipart, { limits: { fileSize: 1024 * 1024, files: 1 } });
-
-	const registered: { method: string; url: string }[] = [];
-	app.addHook("onRoute", (routeOptions) => {
-		if (routeOptions.url.startsWith("/admin/api")) {
-			registered.push({ method: String(routeOptions.method), url: routeOptions.url });
+function collectRoutes(app: FastifyInstance): { method: string; url: string }[] {
+	const routes: { method: string; url: string }[] = [];
+	const fragments: string[] = [];
+	for (const line of app.printRoutes().split("\n")) {
+		const connector = line.search(/[├└]── /);
+		if (connector === -1) continue;
+		const depth = connector / 4;
+		const content = line.slice(connector + 4);
+		// A fragment that holds routes prints them as " (GET, HEAD)"; the rest is the path.
+		const annotation = / \(([A-Z][A-Z, ]*)\)/.exec(content);
+		fragments.length = depth;
+		fragments[depth] = annotation === null ? content : content.slice(0, annotation.index);
+		const methods = annotation?.[1];
+		if (methods !== undefined) {
+			const url = fragments.join("");
+			for (const method of methods.split(", ")) routes.push({ method, url });
 		}
-	});
-
-	const ingestion = new IngestionService({
-		store,
-		embeddings,
-		extractors: createDefaultRegistry(),
-		fetchUrl: async () => {
-			throw new Error("the test never fetches a URL");
-		},
-		chunking: { maxChars: config.CHUNK_MAX_CHARS, overlapChars: config.CHUNK_OVERLAP_CHARS },
-	});
-	const tenantNames = [
-		...new Set(config.API_KEYS.flatMap(({ tenants }) => (tenants === "*" ? [] : [...tenants]))),
-	];
-	await app.register(adminRoutes, {
-		prefix: "/admin/api",
-		sessions: new AdminSessions(config.ADMIN_KEY ?? ""),
-		ingestion,
-		retrieval: new RetrievalService({ store, embeddings }),
-		store,
-		tenantNames,
-	});
-	apps.push(app);
-	return { app, registered, calls, embeddings };
+	}
+	return routes;
 }
 
 describe("admin data routes", () => {
 	it("collects every panel route and asks for a session on all but the login", async () => {
-		const { app, registered, calls, embeddings } = await buildPanel();
+		const { store, calls } = countingStore();
+		const embeddings = new FakeEmbeddingProvider();
+		const app = await buildApp({ config: loadConfig(env), store, embeddings });
+		apps.push(app);
 
+		const panel = collectRoutes(app).filter(({ url }) => url.startsWith("/admin/api"));
 		// The list must not be empty, or every check below would pass on nothing.
-		expect(registered.length).toBeGreaterThan(0);
-		const urls = new Set(registered.map(({ url }) => url));
+		expect(panel.length).toBeGreaterThan(0);
+		const urls = new Set(panel.map(({ url }) => url));
 		for (const path of [
+			"/admin/api/session",
 			"/admin/api/tenants",
 			"/admin/api/documents",
+			"/admin/api/documents/:doc_id",
 			"/admin/api/documents/:doc_id/chunks",
 			"/admin/api/search",
 		]) {
 			expect(urls.has(path), path).toBe(true);
 		}
 
-		for (const { method, url } of registered) {
+		for (const { method, url } of panel) {
 			// Logging in is how one gets a session: the only route that answers without one.
 			if (method === "POST" && url === "/admin/api/session") continue;
-			const path = url.replace(":doc_id", DOC_ID);
+			const path = url.replaceAll(":doc_id", DOC_ID);
 			const where = `${method} ${url}`;
 			// Without a session: 401, with any API key the `*` one included.
 			for (const options of [{}, { apiKey: KEYS.a }, { apiKey: KEYS.b }, { apiKey: KEYS.star }]) {
@@ -182,19 +177,146 @@ describe("admin data routes", () => {
 		expect(calls).toEqual([]);
 		expect(embeddings.calls).toBe(0);
 	});
+});
 
-	it("registers the panel under /admin/api through buildApp", async () => {
+const summary = (revision: string, chunk_count: number): DocumentSummary => ({
+	tenant_id: "tenant-a",
+	doc_id: DOC_ID,
+	revision,
+	title: "T",
+	source: "inline",
+	chunk_count,
+	created_at: "2026-01-01T00:00:00.000Z",
+	updated_at: "2026-01-01T00:00:00.000Z",
+});
+
+const chunkPage = (revision: string, count: number): ChunkPayload[] =>
+	Array.from({ length: count }, (_, i) => ({
+		tenant_id: "tenant-a",
+		doc_id: DOC_ID,
+		revision,
+		title: "T",
+		source: "inline",
+		chunk_index: i,
+		chunk_count: count,
+		text: `${revision} ${i}`,
+		created_at: "2026-01-01T00:00:00.000Z",
+		updated_at: "2026-01-01T00:00:00.000Z",
+	}));
+
+/**
+ * A store whose `findRevisions` and `listChunks` answer from a script, one entry per call; the
+ * last entry repeats. The counts say how many reads the route made.
+ */
+function scriptedStore(revisions: DocumentSummary[][], pages: ChunkPayload[][]) {
+	let reads = 0;
+	let pagesRead = 0;
+	const store = {
+		findRevisions: async () => revisions[Math.min(reads++, revisions.length - 1)] ?? [],
+		listChunks: async () => pages[Math.min(pagesRead++, pages.length - 1)] ?? [],
+		insertChunks: async () => {},
+		isReady: async () => true,
+	} as unknown as VectorStore;
+	return { store, counts: () => ({ revisions: reads, pages: pagesRead }) };
+}
+
+describe("the chunks page across an update", () => {
+	const ask = async (store: VectorStore) => {
 		const app = await buildApp({
 			config: loadConfig(env),
-			store: countingStore().store,
+			store,
 			embeddings: new FakeEmbeddingProvider(),
 		});
 		apps.push(app);
-		const response = await app.inject({
+		const session = await login(app);
+		return app.inject({
 			method: "GET",
-			url: "/admin/api/tenants",
-			headers: headers(),
+			url: `/admin/api/documents/${DOC_ID}/chunks?tenant_id=tenant-a&from=0&limit=5`,
+			headers: headers({ cookie: session }),
 		});
-		expect(response.statusCode).toBe(401);
+	};
+
+	it("answers with the new revision, complete, when it replaces the one read first", async () => {
+		// The first read sees the old revision with a short page; the update left a new,
+		// complete one, so the second read answers with it.
+		const { store, counts } = scriptedStore(
+			[[summary("rev-old", 5)], [summary("rev-new", 5)]],
+			[chunkPage("rev-old", 2), chunkPage("rev-new", 5)],
+		);
+		const response = await ask(store);
+		expect(response.statusCode).toBe(200);
+		expect(response.json().document.revision).toBe("rev-new");
+		expect(response.json().chunks).toHaveLength(5);
+		expect(counts().revisions).toBe(2);
+		expect(counts().pages).toBe(2);
+	});
+
+	it("returns a short page after exactly two tries when it is still short", async () => {
+		const { store, counts } = scriptedStore([[summary("rev", 10)]], [chunkPage("rev", 3)]);
+		const response = await ask(store);
+		expect(response.statusCode).toBe(200);
+		expect(response.json().chunks).toHaveLength(3);
+		expect(counts().revisions).toBe(2);
+		expect(counts().pages).toBe(2);
+	});
+});
+
+describe("the lock shared with /v1", () => {
+	it("orders a panel write after a /v1 write of the same document", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let signalStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			signalStarted = resolve;
+		});
+		const events: string[] = [];
+		let inserts = 0;
+		const store = {
+			findRevisions: async () => [summary("rev", 1)],
+			deleteRevisions: async () => {},
+			insertChunks: async () => {
+				inserts++;
+				events.push(`start-${inserts}`);
+				// The first write stops here, holding the lock, until the test releases it.
+				if (inserts === 1) {
+					signalStarted();
+					await gate;
+				}
+				events.push(`end-${inserts}`);
+			},
+			isReady: async () => true,
+		} as unknown as VectorStore;
+		const app = await buildApp({
+			config: loadConfig(env),
+			store,
+			embeddings: new FakeEmbeddingProvider(),
+		});
+		apps.push(app);
+		const session = await login(app);
+
+		const v1 = app.inject({
+			method: "PUT",
+			url: `/v1/documents/${DOC_ID}`,
+			headers: { "x-api-key": KEYS.a },
+			payload: { tenant_id: "tenant-a", content: "escrita pela API" },
+		});
+		await started; // the /v1 write is inside insertChunks, holding the lock
+		const panel = app.inject({
+			method: "PUT",
+			url: `/admin/api/documents/${DOC_ID}`,
+			headers: headers({ cookie: session }),
+			payload: { tenant_id: "tenant-a", content: "escrita pelo painel" },
+		});
+		// The panel gets its chance: with the lock shared with /v1 it waits, so a second
+		// insert cannot start. Were the panel wired with its own IngestionService, its own
+		// lock would let it write at once and `inserts` would be 2 here.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(inserts).toBe(1);
+		release();
+		expect((await v1).statusCode).toBe(200);
+		expect((await panel).statusCode).toBe(200);
+		expect(events).toEqual(["start-1", "end-1", "start-2", "end-2"]);
 	});
 });

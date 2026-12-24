@@ -7,8 +7,10 @@ Keep this document in step with the code: any change to the architecture updates
 ```mermaid
 flowchart LR
     client["Client app or<br/>agent harness"]
+    operator["Panel operator<br/>(browser)"]
     subgraph api["Fastify API (rag-api)"]
         auth["API key and<br/>tenant check"]
+        admin["Admin session<br/>and tenant check"]
         ingestion["Ingestion service"]
         retrieval["Retrieval service"]
         extractors["Extractors<br/>PDF, HTML, text"]
@@ -20,9 +22,13 @@ flowchart LR
     qdrant[("Qdrant")]
 
     client -->|"HTTP + x-api-key"| auth
+    operator -->|"HTTP + session cookie"| admin
     auth --> ingestion
     auth --> retrieval
     auth -->|list| store
+    admin --> ingestion
+    admin --> retrieval
+    admin -->|list and count| store
     ingestion --> extractors
     ingestion -->|"safeFetch"| web
     ingestion --> chunker
@@ -112,8 +118,9 @@ search, so `top_k` counts only results of the tenant.
 
 **Isolation in three layers.** Forgetting a filter is the typical flaw of a shared collection:
 
-1. Services accept only the `AuthorizedTenant` type, and only the access check produces it. A route
-   that skips the check does not compile.
+1. Services accept only the `AuthorizedTenant` type, and only two functions produce it, one per kind
+   of caller: `authorizeTenant` for the API keys of `/v1` and `authorizeAdminTenant` for the sessions
+   of the panel. A route that skips the check does not compile.
 2. One function builds all the filters, and the tenant is not optional in it.
 3. The collection uses Qdrant's strict mode with `require_tenant_filter`, so the database refuses
    searches and listings without a tenant. It does not cover writes or reads by point id; the service
@@ -150,7 +157,7 @@ token kept in memory as a hash, so a restart ends it and the store leaks nothing
 **The panel lives outside `/v1`.** It reuses the services and schemas of `/v1`, but not its routes:
 `documentRoutes` and `retrieveRoutes` authorize with `authorizeTenant`, the panel authorizes with
 `authorizeAdminTenant`. Keeping them apart means a proxy that publishes only `/v1` and `/health`
-never exposes the panel, and a hole in one surface cannot be reached from the other.
+never exposes the panel, and the credentials and the authorization of the two surfaces are separate.
 
 **The tenant list comes from `API_KEYS`, not from Qdrant.** Reading the tenants from the collection
 would need a query without a tenant, which the collection refuses on purpose. The names in the
@@ -164,10 +171,11 @@ points come back unordered, so the page is sorted in the store.
 
 - API keys come from the environment, are compared in constant time and are limited to tenants. A key
   with `*` reaches all of them and is meant for administration.
-- The panel is off by default and keeps `/admin` out of the public proxies and tunnels: over plain
-  http the admin key and the session cookie travel unencrypted, so it is for a trusted network only.
-  Failed logins share one limit for everyone, so someone on that network can delay the login of the
-  operator with guesses of their own.
+- The panel is off by default, and it does not keep `/admin` out of the public proxies and tunnels:
+  whoever runs the service must publish only `/v1` and `/health`. Over plain http the admin key and
+  the session cookie travel unencrypted, so it is for a trusted network only. Failed logins share one
+  limit for everyone, so someone on that network can delay the login of the operator with guesses of
+  their own.
 - The session cookie is host-only, so other subdomains do not receive it. Browsers do not separate
   cookies by port, though: another service on the same host name and another port receives it for
   the paths under `/admin`. Give the panel a host name of its own, or share it only with services
@@ -187,7 +195,9 @@ points come back unordered, so the page is sorted in the store.
 - **Brief overlap in a `PUT`.** Between writing the new revision and deleting the previous one, a search
   may return both, and the listing may show the document twice.
 - **A crash while writing** a document may leave part of its chunks. For a new document, delete the
-  `doc_id` shown by the listing and send it again; for an update, send it again.
+  `doc_id` shown by the listing and send it again. A crash in the middle of writing an update leaves
+  an incomplete newest revision; the chunks page returns what there is, and the document must be
+  sent again to replace it.
 - **Tables and columns in PDFs** come out as lines of text, and scanned PDFs need OCR first.
 - **Rate limit is in memory.** The counter is per instance and resets on restart. With several
   instances, each has its own counter; the limit is not shared.

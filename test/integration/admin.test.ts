@@ -272,6 +272,48 @@ describe("chunks", () => {
 		expect(body.document.revision).toBe("rev-nova");
 		expect(body.chunks).toEqual([{ chunk_index: 0, text: "A versão nova do documento." }]);
 	});
+
+	it("shows the newest of two revisions across many documents, whichever was written first", async () => {
+		const tenant = "newest-t" as AuthorizedTenant;
+		for (let i = 0; i < 10; i++) {
+			const doc_id = randomUUID();
+			const base = {
+				doc_id,
+				title: "t",
+				source: "inline",
+				created_at: "2026-01-01T00:00:00.000Z",
+			};
+			// Three chunks each, so the answer proves which revision the chunks came from.
+			const older = ["a", "b", "c"].map((s) => `velho ${s} do documento ${i}`);
+			const newer = ["x", "y", "z"].map((s) => `novo ${s} do documento ${i}`);
+			const oldVectors = await embeddings.embedDocuments(older);
+			const newVectors = await embeddings.embedDocuments(newer);
+			const write = (revision: string, updated_at: string, texts: string[], vectors: number[][]) =>
+				store.insertChunks(
+					tenant,
+					{ ...base, revision, updated_at },
+					texts.map((text, index) => ({ text, vector: vectors[index] ?? [] })),
+				);
+			// Half the documents get the newest revision first: the write order must not
+			// decide which one the panel shows, the updated_at must.
+			if (i % 2 === 0) {
+				await write(`new-${i}`, "2026-06-01T00:00:00.000Z", newer, newVectors);
+				await write(`old-${i}`, "2026-01-01T00:00:00.000Z", older, oldVectors);
+			} else {
+				await write(`old-${i}`, "2026-01-01T00:00:00.000Z", older, oldVectors);
+				await write(`new-${i}`, "2026-06-01T00:00:00.000Z", newer, newVectors);
+			}
+
+			const { body } = await admin(
+				"GET",
+				`/admin/api/documents/${doc_id}/chunks?tenant_id=newest-t`,
+			);
+			expect(body.document.revision, `document ${i}`).toBe(`new-${i}`);
+			expect(body.chunks, `document ${i}`).toEqual(
+				newer.map((text, chunk_index) => ({ chunk_index, text })),
+			);
+		}
+	});
 });
 
 describe("documents", () => {

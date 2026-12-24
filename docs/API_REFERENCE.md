@@ -137,8 +137,10 @@ Login exchanges the `ADMIN_KEY` for the session cookie:
 
 The cookie is host-only, `Path=/admin`, `HttpOnly`, `SameSite=Strict`, for 8 hours, and `Secure` when
 the panel is opened over https. More than 10 failed logins in a minute give `429` with `retry-after`.
-Every route below needs the cookie, or `401`. State-changing calls also need an `Origin` that matches
-the host the service was reached on; any other is refused with `403` `origin_not_allowed`.
+Every route needs the cookie, or `401`, the login `POST /session` alone excepted: `GET` and
+`DELETE /session` need it too. State-changing calls also need an `Origin` that matches the host the
+service was reached on, and a `sec-fetch-site` that, when a browser sends it, says `same-origin`; any
+other is refused with `403` `origin_not_allowed`.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -150,9 +152,9 @@ the host the service was reached on; any other is refused with `403` `origin_not
 | `DELETE /admin/api/documents/:doc_id?tenant_id=` | Delete a document, as in `/v1` |
 | `POST /admin/api/search` | Search as `POST /v1/retrieve`, with its limits and defaults |
 
-Every call carries one tenant, in the `tenant_id` query or body field, and a `doc_id` of another
-tenant gives `404`, as in `/v1`. Add, replace and delete accept the same bodies, files and error
-codes as their `/v1` counterparts.
+Every call carries one tenant, in the `tenant_id` query or body field, the tenants list alone
+excepted; a `doc_id` of another tenant gives `404`, as in `/v1`. Add, replace and delete accept the
+same bodies, files and error codes as their `/v1` counterparts.
 
 ### `GET /admin/api/documents/:doc_id/chunks`
 
@@ -192,7 +194,7 @@ from, always the newest one. `next_from` is the `from` of the next page, and `nu
 | --- | --- | --- |
 | 400 | `validation_error` | A field is missing or invalid; `details` says which when known |
 | 400 | `bad_request` | The body could not be read, for example malformed JSON |
-| 401 | `unauthorized` | Missing or unknown key |
+| 401 | `unauthorized` | Missing or unknown key, or a missing or expired panel session |
 | 403 | `tenant_forbidden` | The key has no access to the tenant |
 | 403 | `origin_not_allowed` | Panel only: the Origin of a state-changing call is not the host |
 | 404 | `document_not_found` | No such document **in this tenant** |
