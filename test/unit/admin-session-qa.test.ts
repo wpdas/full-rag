@@ -206,6 +206,19 @@ describe("admin panel sessions (QA, over a socket)", () => {
 		if (status === 403) expect(JSON.parse(answer.body).error.code).toBe("origin_not_allowed");
 	});
 
+	it.each([
+		["none"],
+		[""],
+		["Same-Origin"],
+		["same-origin, same-origin"],
+		["same-origin, cross-site"],
+	])("refuses sec-fetch-site %j", async (value) => {
+		const { login } = await start();
+		const answer = await login({ headers: { "sec-fetch-site": value } });
+		expect(answer.status).toBe(403);
+		expect(answer.headers["set-cookie"]).toBeUndefined();
+	});
+
 	it("asks for a session on HEAD and has no OPTIONS, PUT or PATCH", async () => {
 		const { login, send, get, tokenOf } = await start();
 		const cookie = `${COOKIE}=${tokenOf(await login())}`;
