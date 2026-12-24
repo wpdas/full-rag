@@ -50,8 +50,9 @@ curl -s localhost:3333/v1/retrieve -H "x-api-key: $API_KEY" -H 'content-type: ap
 
 ## Development
 
-`pnpm install`, then `make dev`. Run `make check` and `make test-integration` before finishing a change;
-`make` lists every command.
+`pnpm install`, then `make dev`. The admin panel has its own dev server: `make dev-admin`, next to
+the API. Run `make check` and `make test-integration` before finishing a change; `make` lists every
+command.
 
 **Releases.** `make release VERSION=0.2.0` runs all checks, updates the version, tags it and publishes the
 release on GitHub, with notes made from the commits. With Claude Code, `/release` also suggests the

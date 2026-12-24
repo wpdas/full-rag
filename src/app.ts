@@ -19,6 +19,7 @@ import { registerErrorHandler } from "./middlewares/error-handler.js";
 import { rateLimitOptions } from "./middlewares/rate-limit.js";
 import type { EmbeddingProvider } from "./providers/embedding.js";
 import { adminRoutes } from "./routes/admin.js";
+import { adminPagesRoutes } from "./routes/admin-pages.js";
 import { documentRoutes } from "./routes/documents.js";
 import { healthRoutes } from "./routes/health.js";
 import { retrieveRoutes } from "./routes/retrieve.js";
@@ -32,6 +33,11 @@ export interface AppDependencies {
 	config: Config;
 	store: VectorStore;
 	embeddings: EmbeddingProvider;
+	/**
+	 * Where the built panel lives. Defaults to `dist/admin-panel` resolved from the code, so the
+	 * default works from src/ and from dist/ alike; tests pass a folder of their own.
+	 */
+	panelDir?: string;
 }
 
 /**
@@ -86,6 +92,7 @@ export async function buildApp({
 	config,
 	store,
 	embeddings,
+	panelDir,
 }: AppDependencies): Promise<FastifyInstance> {
 	const maxBytes = Math.floor(config.MAX_UPLOAD_MB * 1024 * 1024);
 	const app = Fastify({
@@ -171,6 +178,9 @@ export async function buildApp({
 			store,
 			tenantNames,
 		});
+		// The pages of the panel, from the built files. The folder is read once at the start;
+		// when it is missing the service still starts, and /admin answers 503.
+		await app.register(adminPagesRoutes, { prefix: "/admin", panelDir });
 	}
 	return app;
 }

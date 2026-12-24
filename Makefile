@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help up down restart build logs ps db-only dev check typecheck lint test test-integration backup restore release release-notes
+.PHONY: help up down restart build logs ps db-only dev dev-admin check typecheck lint test test-integration backup restore release release-notes
 
 help: ## Show this list
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -35,6 +35,9 @@ db-only: ## Start only Qdrant
 
 dev: .env db-only ## Run the API on this machine, with reload
 	pnpm dev
+
+dev-admin: ## Run the panel dev server (vite); the API must run too (`make dev`)
+	pnpm dev:admin
 
 check: ## Typecheck, lint and unit tests, in parallel
 	@$(MAKE) -j3 typecheck lint test

@@ -1,0 +1,333 @@
+/*
+ * The styles of the panel: the colors, sizes and fonts of the approved design, in this file only.
+ * The policy of the answers allows no inline style and no origin but the panel itself, so nothing
+ * is inline and no attribute carries a style.
+ */
+
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+}
+
+a {
+	color: #0b7574;
+}
+
+a:hover {
+	color: #17203a;
+}
+
+:focus-visible {
+	outline: 3px solid #0e9594;
+	outline-offset: 2px;
+}
+
+/* Buttons: the design has one shape, in the colors of the primary and of the secondary. */
+.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 44px;
+	padding: 0 16px;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	font:
+		600 14px system-ui,
+		-apple-system,
+		"Segoe UI",
+		sans-serif;
+	text-decoration: none;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.button:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+.button-primary {
+	background: #0b7574;
+	color: #ffffff;
+	border-color: #0b7574;
+}
+
+.button-secondary {
+	background: #ffffff;
+	color: #17203a;
+	border-color: #b9c1d2;
+}
+
+/* Fields: label, input and hint, in a column. */
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+label {
+	font-size: 13px;
+	font-weight: 600;
+	color: #17203a;
+}
+
+input {
+	width: 100%;
+	min-height: 44px;
+	padding: 10px 12px;
+	border: 1px solid #b9c1d2;
+	border-radius: 6px;
+	background: #ffffff;
+	color: #17203a;
+	font:
+		400 15px system-ui,
+		-apple-system,
+		"Segoe UI",
+		sans-serif;
+}
+
+.hint {
+	font-size: 13px;
+	color: #55607a;
+}
+
+.error {
+	font-size: 13px;
+	color: #b3261e;
+}
+
+.status {
+	color: #55607a;
+}
+
+/* The brand: the logo and the name, on the sign-in and in the menu. */
+.brand {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.brand-title {
+	margin: 0;
+	font-size: 24px;
+}
+
+.brand-title span {
+	font-weight: 400;
+	color: #55607a;
+}
+
+.brand-name {
+	font-size: 17px;
+	font-weight: 700;
+}
+
+.brand-name span {
+	font-weight: 400;
+	color: #55607a;
+}
+
+/* The sign-in page: the card in the middle of the page. */
+.login-page {
+	min-height: 100vh;
+	padding: 32px 16px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: #f5f7fa;
+	color: #17203a;
+	font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+	font-size: 15px;
+	line-height: 1.5;
+}
+
+.login-card {
+	width: 100%;
+	max-width: 380px;
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+.login-form {
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+/* The frame: the menu on the left, the content on the right; they stack when narrow. */
+.frame {
+	min-height: 100vh;
+	display: flex;
+	flex-wrap: wrap;
+	background: #ffffff;
+	color: #17203a;
+	font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+	font-size: 15px;
+	line-height: 1.5;
+}
+
+.sidebar {
+	flex: 1 1 240px;
+	max-width: 100%;
+	padding: 20px 16px;
+	background: #f5f7fa;
+	border-right: 1px solid #dde2ec;
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+.sidebar-brand {
+	gap: 10px;
+	padding: 0 8px;
+}
+
+.tenants {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.tenants-label {
+	padding: 0 12px 6px;
+	font-size: 13px;
+	font-weight: 600;
+	color: #55607a;
+}
+
+.tenants a {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+	min-height: 44px;
+	padding: 0 12px;
+	border-radius: 6px;
+	text-decoration: none;
+	color: #17203a;
+	background: transparent;
+	font:
+		400 14px ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+}
+
+.tenants a[aria-current="true"] {
+	background: #ddefef;
+	font-weight: 600;
+}
+
+.tenants .count {
+	font:
+		400 13px system-ui,
+		-apple-system,
+		"Segoe UI",
+		sans-serif;
+	color: #55607a;
+}
+
+.nav-note {
+	margin: 0;
+	padding: 0 12px;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	font-size: 13px;
+	color: #55607a;
+}
+
+.open-tenant {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 0 8px;
+}
+
+.sidebar-signout {
+	margin: auto 8px 0;
+}
+
+.content {
+	flex: 999 1 560px;
+	min-width: 0;
+	padding: 24px 32px 40px;
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+.content-header {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: center;
+	gap: 12px;
+}
+
+.tenant-title {
+	margin: 0;
+	font:
+		700 26px ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+}
+
+.tabs {
+	display: flex;
+	gap: 24px;
+	border-bottom: 1px solid #dde2ec;
+}
+
+.tabs a {
+	display: inline-flex;
+	align-items: center;
+	min-height: 44px;
+	padding: 0 4px;
+	font-size: 15px;
+	font-weight: 400;
+	text-decoration: none;
+	color: #55607a;
+	box-shadow: none;
+}
+
+.tabs a[aria-current="page"] {
+	font-weight: 600;
+	color: #17203a;
+	box-shadow: inset 0 -3px 0 #0b7574;
+}
+
+/* The contents of the tabs, in this part: what comes next. */
+.coming-next {
+	border: 1px solid #dde2ec;
+	border-radius: 8px;
+	background: #f5f7fa;
+	padding: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.coming-next-title {
+	margin: 0;
+	font-weight: 600;
+}
+
+/* Loading, empty and error states of the content. */
+.state {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 12px;
+}
+
+.state-title {
+	margin: 0;
+	font-size: 18px;
+}
