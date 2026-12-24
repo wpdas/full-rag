@@ -145,11 +145,9 @@ const originNotAllowed = () =>
  * another origin must not drive the panel through the visitor's cookie. A `sec-fetch-site` that a
  * browser sends must also say same-origin; see the comment in the hook for why.
  *
- * When the panel runs on a subdomain, `SameSite` protects nothing: subdomains of one domain are
- * the SAME site, so the cookie travels to every sibling subdomain, and a browser marks a request
- * of one as `same-site`, not cross-site. What keeps the session apart is the Origin comparison
- * below: only the exact host of the service is allowed, a sibling subdomain or the parent
- * domain included.
+ * When the panel runs on a subdomain, `SameSite` protects nothing: a page on a sibling subdomain
+ * can send requests TO the panel, and the cookie travels with them because both are the SAME site.
+ * The Origin comparison below keeps the session apart: a sibling and the parent are refused.
  */
 export function createSameOriginHook(): onRequestHookHandler {
 	return async (request) => {

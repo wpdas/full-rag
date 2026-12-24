@@ -179,6 +179,34 @@ export class VectorStore {
 	}
 
 	/**
+	 * One page of the chunks of one revision of a document, starting at `from`.
+	 *
+	 * A range on `chunk_index` and not a cursor: an ordered scroll of Qdrant returns no page
+	 * cursor, and the indexes of a document are consecutive, so `[from, from + limit)` is exactly
+	 * one page. The points come back unordered, so the page is sorted here.
+	 */
+	async listChunks(
+		tenantId: AuthorizedTenant,
+		docId: string,
+		revision: string,
+		page: { from: number; limit: number },
+	): Promise<ChunkPayload[]> {
+		const { points } = await this.guard(() =>
+			this.client.scroll(this.collection, {
+				filter: tenantFilter(
+					tenantId,
+					match("doc_id", docId),
+					match("revision", revision),
+					range("chunk_index", page.from, page.from + page.limit),
+				),
+				limit: page.limit,
+				with_payload: true,
+			}),
+		);
+		return points.map(toPayload).sort((a, b) => a.chunk_index - b.chunk_index);
+	}
+
+	/**
 	 * Lists documents. Every document has exactly one chunk 0, so reading only those gives one point
 	 * per document, without loading and grouping all chunks.
 	 */
@@ -198,6 +226,20 @@ export class VectorStore {
 			documents: points.map(toSummary),
 			nextCursor: typeof next_page_offset === "string" ? next_page_offset : null,
 		};
+	}
+
+	/**
+	 * How many documents a tenant has. As in `listDocuments`, every document has exactly one
+	 * chunk 0, so counting those counts documents. Exact because the panel shows the number.
+	 */
+	async countDocuments(tenantId: AuthorizedTenant): Promise<number> {
+		const { count } = await this.guard(() =>
+			this.client.count(this.collection, {
+				filter: tenantFilter(tenantId, match("chunk_index", 0)),
+				exact: true,
+			}),
+		);
+		return count;
 	}
 
 	async search(
@@ -263,6 +305,12 @@ type Condition = Schemas["FieldCondition"];
 const match = (key: keyof ChunkPayload, value: string | number): Condition => ({
 	key,
 	match: { value },
+});
+
+/** A range over an indexed numeric field, built next to `match`. */
+const range = (key: keyof ChunkPayload, gte: number, lt: number): Condition => ({
+	key,
+	range: { gte, lt },
 });
 
 /** The only place where a filter is built. */

@@ -142,10 +142,36 @@ All three run before the body is read. Unknown keys share one counter (`invalid`
 counters or use up the budget of a valid key. The hook is added to the whole `/v1` scope, not to each
 route, so a new route cannot be left without a limit.
 
+**Separate admin key and session.** The panel signs in with `ADMIN_KEY`, a setting apart from
+`API_KEYS`, and exchanges it for a session token in a cookie. The two credentials never mix: an API
+key opens nothing on `/admin/api`, and a session opens nothing on `/v1`. The session is a random
+token kept in memory as a hash, so a restart ends it and the store leaks nothing.
+
+**The panel lives outside `/v1`.** It reuses the services and schemas of `/v1`, but not its routes:
+`documentRoutes` and `retrieveRoutes` authorize with `authorizeTenant`, the panel authorizes with
+`authorizeAdminTenant`. Keeping them apart means a proxy that publishes only `/v1` and `/health`
+never exposes the panel, and a hole in one surface cannot be reached from the other.
+
+**The tenant list comes from `API_KEYS`, not from Qdrant.** Reading the tenants from the collection
+would need a query without a tenant, which the collection refuses on purpose. The names in the
+configuration are the ones the operator set up; each count is still its own read of one tenant.
+
+**Chunk pages are a range, not a cursor.** An ordered scroll of Qdrant returns no page cursor, and
+the `chunk_index` of a document are consecutive, so `[from, from + limit)` is exactly one page. The
+points come back unordered, so the page is sorted in the store.
+
 ## Security
 
 - API keys come from the environment, are compared in constant time and are limited to tenants. A key
   with `*` reaches all of them and is meant for administration.
+- The panel is off by default and keeps `/admin` out of the public proxies and tunnels: over plain
+  http the admin key and the session cookie travel unencrypted, so it is for a trusted network only.
+  Failed logins share one limit for everyone, so someone on that network can delay the login of the
+  operator with guesses of their own.
+- The session cookie is host-only, so other subdomains do not receive it. Browsers do not separate
+  cookies by port, though: another service on the same host name and another port receives it for
+  the paths under `/admin`. Give the panel a host name of its own, or share it only with services
+  you trust.
 - URLs are only fetched from public addresses. The check happens in the DNS lookup of the connection
   itself and again on each redirect. Size and time are limited, also after decompression.
 - Qdrant is published only on `127.0.0.1`. The API is too, unless `API_BIND` says otherwise.
@@ -165,3 +191,5 @@ route, so a new route cannot be left without a limit.
 - **Tables and columns in PDFs** come out as lines of text, and scanned PDFs need OCR first.
 - **Rate limit is in memory.** The counter is per instance and resets on restart. With several
   instances, each has its own counter; the limit is not shared.
+- **Admin sessions are in memory.** A restart ends every session, and with several instances each
+  one has its own: a session created on one instance is not valid on another.
