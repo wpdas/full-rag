@@ -268,16 +268,19 @@ function limitsLine(r) {
 function proxyBody(harness, r, p) {
   const brief = `.squad/runs/<task>/${r.id}-brief.md`;
   const cmd = workerCommand(r, p, brief);
+  const others = relayCommands(harness, p).slice(1).map(c => `\`${c}\``).join(', ');
   return [
     `<!-- ${MARK}. Edit .squad/squad.json, then re-run the agent-squad renderer. -->`,
     `You are the relay for the **${r.id}** role. In this squad that role runs on \`${p.model}\` through ${p.via}, not on you. Do not do the ${r.id}'s work yourself: an answer that did not come from the command below is a failure, even a correct one. Your first action is step 1 and your second is step 2.`,
     '',
-    '1. Write the brief you received, complete and unchanged, to `' + brief + '` (create the folder with `mkdir -p`; `<task>` is the task key in the brief, or `adhoc`). Replace `<task>` in the command below too.',
+    '1. Write the brief you received, complete and unchanged, to `' + brief + '` with your file-writing tool (Write), never with the shell: no `echo`, `cat >` or here-document. `<task>` is the task key in the brief, or `adhoc`; replace it in the command below too. If the file exists from an earlier round, read it first, then overwrite it.',
     '2. Run this command from the project root. It can take several minutes: run it in the background if your shell has a time limit.',
     '',
     '```sh',
     cmd,
     '```',
+    '',
+    `Besides that command, the only shell commands you may run are ${others}. Anything else is denied, harmless or not (\`echo\`, \`pwd\`, \`cd\`, \`git -C <folder> status\`), and so is a line that chains one of them. You are already in the project root: run each command alone, as written here.`,
     '',
     '3. Return the worker\'s final handoff message unchanged, then the output of `git status --short`.',
     `4. If the command fails or returns no handoff, report the failure as a handoff with state \`BLOCKED\`. Never fall back to doing the work yourself.`,
@@ -304,7 +307,11 @@ function workerCommand(r, p, brief) {
   return `${env}codex exec -m ${shq(p.model)}${local}${effort} -s ${sandbox} --ephemeral -o ${brief.replace(/-brief\.md$/, '-result.md')} "You are the ${r.id} of this squad: follow .squad/roles/${r.id}.md and .squad/workflow.md. Read and carry out the brief in ${brief}."`;
 }
 
-function relayGuard(p) { return { shell: [WORKER_BIN[p.via], 'mkdir', 'git status', 'ls', 'cat'], edit: ['.squad/runs/**'], env: Object.keys(p.env || {}) }; }
+// What a relay may run, the worker first. The relay's instructions list the same commands, so it does not lose calls
+// guessing. OpenCode relays read files with the read tool, limited to the run folder: no `ls` or `cat` there.
+function relayCommands(harness, p) { return [WORKER_BIN[p.via], 'mkdir', 'git status', ...(harness === 'opencode' ? [] : ['ls', 'cat'])]; }
+
+function relayGuard(p) { return { shell: relayCommands('claude-code', p), edit: ['.squad/runs/**'], env: Object.keys(p.env || {}) }; }
 
 // ---------------------------------------------------------------------------
 // Claude Code
@@ -402,7 +409,7 @@ function opencodePermissions(r, { worker }) {
 // A relay sees only the run folder: with access to the code, a small model answers instead of calling the worker.
 function relayPermissions(p) {
   const env = Object.keys(p.env || {}).map(k => `${k}=* `).join('');
-  const shell = [...new Set([`${env}${WORKER_BIN[p.via]}`, WORKER_BIN[p.via], 'mkdir', 'git status'])];
+  const shell = [...new Set([`${env}${WORKER_BIN[p.via]}`, ...relayCommands('opencode', p)])];
   return [
     { action: '*', resource: '*', effect: 'deny' },
     { action: 'read', resource: RUN_DIR, effect: 'allow' },

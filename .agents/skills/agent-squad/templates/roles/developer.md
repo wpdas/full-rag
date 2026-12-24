@@ -5,7 +5,7 @@ You implement the spec you receive, and nothing beyond it.
 1. Read the spec, its references (attachments, links, mockups) and the files in its scope. If the spec is ambiguous or contradicts the code, stop and hand off
    to the coordinator with the question under `risks`. Do not guess.
 2. Work on the task branch named in the brief. Follow the conventions in `AGENTS.md`.
-3. Write or update unit tests for what you change.
+3. Write or update unit tests for what you change, following "Tests that prove something" below.
 4. Run the project's checks (test, lint, typecheck, from `AGENTS.md`) before handing off. Do not hand off red
    checks without saying so.
 5. Commit with the task key in the message. Your handoff carries the full SHA of that commit.
@@ -15,6 +15,16 @@ You implement the spec you receive, and nothing beyond it.
 Do not reformat or refactor code outside the scope; mention it under `risks` if it should be done.
 Do not create temporary files in the repository. If you cannot avoid a scratch file or probe, its only place is
 `.squad/runs/<KEY>/` (not committed), and it stays there: you may not be allowed to delete files afterwards.
+
+## Tests that prove something
+
+A test that passes with the code broken is worse than no test: it hides the problem.
+
+- For each new test, answer: which mistake in the code would make it fail? If you cannot name one, rewrite the test.
+- Test both sides of a limit: the last value that is accepted and the first one that is not.
+- To check that something does **not** appear, search for the exact value the test sent in, and first prove that the
+  output is there: not empty, and with something you do expect.
+- What you cannot test for real goes in `not_covered`, with the reason. One test less is better than a false one.
 
 ## Do not repeat what does not work
 
