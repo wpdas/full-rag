@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { type ApiClient, errorMessage, isAborted } from "../lib/api.js";
 import { isShortPage, revisionChanged } from "../lib/chunks.js";
-import { formatUtcTimestamp } from "../lib/format.js";
+import { navigatesAfterDelete } from "../lib/delete-flow.js";
+import { requestHeadingFocus } from "../lib/focus.js";
+import { formatCount, formatUtcTimestamp } from "../lib/format.js";
 import { buildHash } from "../lib/route.js";
 import type { ChunkRow, DocumentWithRevision } from "../lib/types.js";
 import { DeleteDialog } from "./DeleteDialog.js";
@@ -21,7 +23,7 @@ interface ChunksData {
 	document: DocumentWithRevision;
 	chunks: ChunkRow[];
 	nextFrom: number | null;
-	/** The last page came back short while there is more: the document is being updated. */
+	/** The page came back short of what it should hold: the document is being updated. */
 	short: boolean;
 }
 
@@ -36,8 +38,10 @@ interface DeleteTarget {
 /**
  * The chunks of one document, in pages. The revision is compared on every page: if the document was
  * updated under way, the chunks shown are of a revision that is gone, so the reading starts again
- * from 0. A page that is short while there is more is not the end — it says the document is being
- * updated, and offers a Reload.
+ * from 0. A page that is short of what it should hold is not the end — it says the document is
+ * being updated, and offers a Reload. After a delete the list of the tenant is next, and the focus
+ * lands on its heading; a delete answered after the page was left navigates nowhere, and only tells
+ * the count again.
  */
 export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps) {
 	const [state, setState] = useState<State>({ kind: "loading" });
@@ -46,6 +50,10 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 	const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 	const [reload, setReload] = useState(0);
 	const moreController = useRef<AbortController | null>(null);
+	const deleteButtonRef = useRef<HTMLButtonElement>(null);
+	// The hash this page was opened with: a delete answered after the page was left does not
+	// navigate, it only tells the count of the tenant again.
+	const homeHash = useRef(window.location.hash);
 
 	// The first page, read once per document and per reload; a late answer is ignored.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reload is only a trigger: raising it reads the first page again
@@ -69,7 +77,7 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 						document: page.document,
 						chunks: page.chunks,
 						nextFrom: page.nextFrom,
-						short: isShortPage(page.chunks.length, page.nextFrom, CHUNKS_LIMIT),
+						short: isShortPage(page.chunks.length, CHUNKS_LIMIT, page.document.chunkCount, 0),
 					},
 				});
 			} catch (error) {
@@ -115,7 +123,12 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 								document: current.data.document,
 								chunks: [...current.data.chunks, ...page.chunks],
 								nextFrom: page.nextFrom,
-								short: isShortPage(page.chunks.length, page.nextFrom, CHUNKS_LIMIT),
+								short: isShortPage(
+									page.chunks.length,
+									CHUNKS_LIMIT,
+									page.document.chunkCount,
+									from,
+								),
 							},
 						}
 					: current,
@@ -130,9 +143,14 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 
 	const handleDeleted = () => {
 		setDeleteTarget(null);
+		// A write is never cancelled: the count of the tenant is told again whatever the page.
 		onTenantsChanged();
-		// The document is gone: the list of the tenant is next, and it is read afresh.
-		window.location.hash = buildHash({ kind: "documents", tenant });
+		// A page that was left keeps the operator where they are; this one goes to the list,
+		// which takes the focus on its heading.
+		if (navigatesAfterDelete(window.location.hash, homeHash.current)) {
+			requestHeadingFocus();
+			window.location.hash = buildHash({ kind: "documents", tenant });
+		}
 	};
 
 	const metadata: [string, string][] =
@@ -175,6 +193,7 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 							<button
 								type="button"
 								className="button button-danger-outline"
+								ref={deleteButtonRef}
 								onClick={() =>
 									setDeleteTarget({
 										title: state.data.document.title,
@@ -194,7 +213,7 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 							</div>
 						))}
 					</dl>
-					<h2 className="chunks-title">{state.data.document.chunkCount} chunks</h2>
+					<h2 className="chunks-title">{formatCount(state.data.document.chunkCount, "chunk")}</h2>
 					{state.data.chunks.map((chunk) => (
 						<article className="chunk" key={chunk.chunkIndex}>
 							<header className="chunk-header">
@@ -245,6 +264,7 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 					api={api}
 					onDeleted={handleDeleted}
 					onClose={() => setDeleteTarget(null)}
+					returnFocusRef={deleteButtonRef}
 				/>
 			)}
 		</>

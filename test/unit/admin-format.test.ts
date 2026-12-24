@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatScore, formatUtcTimestamp } from "../../admin/src/lib/format.js";
+import { formatCount, formatScore, formatUtcTimestamp } from "../../admin/src/lib/format.js";
 
 describe("formatUtcTimestamp", () => {
 	it("reads an instant of the API as YYYY-MM-DD HH:mm in UTC", () => {
@@ -27,5 +27,18 @@ describe("formatScore", () => {
 		expect(formatScore(0.5)).toBe("0.500");
 		expect(formatScore(1)).toBe("1.000");
 		expect(formatScore(0)).toBe("0.000");
+	});
+});
+
+describe("formatCount", () => {
+	it("is singular at exactly one, the count the panel showed as wrong", () => {
+		expect(formatCount(1, "chunk")).toBe("1 chunk");
+		expect(formatCount(1, "document")).toBe("1 document");
+	});
+
+	it("is plural on both sides of one: zero and two", () => {
+		expect(formatCount(0, "document")).toBe("0 documents");
+		expect(formatCount(2, "chunk")).toBe("2 chunks");
+		expect(formatCount(50, "document")).toBe("50 documents");
 	});
 });

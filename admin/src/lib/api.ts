@@ -4,7 +4,9 @@
  * credentials are the ones of the origin. Every failure becomes an ApiError, readable and with the
  * seconds to wait of a 429. Every answer that reads JSON goes through one helper, so a body that is
  * not JSON becomes the same `bad_response` anywhere, and a request the page already left is
- * cancelled with its AbortSignal instead of updating the screen.
+ * cancelled with its AbortSignal instead of updating the screen. The pages pass the signal to their
+ * reads only: a write (POST, PUT, DELETE) is never cancelled — leaving the page lets it settle, and
+ * its late answer changes nothing on the screen.
  */
 
 import type { ChunksPage, DocumentRow, DocumentsPage, SearchResult } from "./types.js";

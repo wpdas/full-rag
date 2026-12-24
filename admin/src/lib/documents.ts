@@ -7,9 +7,10 @@
 import type { DocumentRow } from "./types.js";
 
 /**
- * Merges `incoming` into `existing`, one row per `doc_id`. A `doc_id` already present is kept once:
- * the row with the later `updated_at` wins, and on a tie the one already shown stays. The order of
- * first appearance is kept, so the list does not jump when a page arrives.
+ * Merges `incoming` into `existing`, one row per `doc_id`. A `doc_id` seen twice is kept once: the
+ * row with the later `updated_at` wins, and on a tie the one already shown stays — also when the
+ * repeat sits inside one of the two lists, so the first page is deduplicated the same way. The
+ * order of first appearance is kept, so the list does not jump when a page arrives.
  *
  * `updated_at` is always the server's `toISOString()` — a fixed-width UTC instant — so the later
  * one is the one that sorts later as a string; comparing the strings avoids re-parsing dates.
@@ -17,11 +18,7 @@ import type { DocumentRow } from "./types.js";
 export function mergeDocuments(existing: DocumentRow[], incoming: DocumentRow[]): DocumentRow[] {
 	const byId = new Map<string, DocumentRow>();
 	const order: string[] = [];
-	for (const row of existing) {
-		if (!byId.has(row.docId)) order.push(row.docId);
-		byId.set(row.docId, row);
-	}
-	for (const row of incoming) {
+	for (const row of [...existing, ...incoming]) {
 		const current = byId.get(row.docId);
 		if (current === undefined) {
 			order.push(row.docId);

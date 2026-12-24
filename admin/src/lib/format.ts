@@ -21,3 +21,12 @@ export function formatUtcTimestamp(iso: string): string {
 export function formatScore(score: number): string {
 	return score.toFixed(3);
 }
+
+/**
+ * A count with its noun, the way the panel shows it: singular at exactly 1, plural otherwise —
+ * "1 chunk", "2 chunks", "0 documents". The list, the document page and the dialog all count
+ * through it, so a single document never reads "1 chunks".
+ */
+export function formatCount(count: number, noun: string): string {
+	return `${count} ${count === 1 ? noun : `${noun}s`}`;
+}

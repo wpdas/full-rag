@@ -15,11 +15,17 @@ export function revisionChanged(loadedRevision: string | null, pageRevision: str
 }
 
 /**
- * Whether a page is short: it holds fewer chunks than a full page while the answer says there are
- * more (`nextFrom !== null`). A full page holds `limit` chunks, and `nextFrom !== null` means the
- * server expected a full one, so fewer than `limit` is a page cut short by an update under way —
- * "being updated", not the end. The last page (`nextFrom === null`) may be any size.
+ * Whether a page is short: it holds fewer chunks than the answer says it should. A page with more
+ * to come should hold `limit` chunks; the last page holds the remainder, `chunkCount - from`, when
+ * there is a remainder. So the last page is short too when chunks went missing under way — a short
+ * page is "being updated", not the end, whichever page it is.
  */
-export function isShortPage(chunksOnPage: number, nextFrom: number | null, limit: number): boolean {
-	return nextFrom !== null && chunksOnPage < limit;
+export function isShortPage(
+	chunksOnPage: number,
+	limit: number,
+	chunkCount: number,
+	from: number,
+): boolean {
+	const expected = Math.min(limit, chunkCount - from);
+	return chunksOnPage < expected;
 }
