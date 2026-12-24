@@ -80,7 +80,7 @@ export class OpenAiCompatibleEmbeddingProvider implements EmbeddingProvider {
 					? `The embedding provider answered with status ${status}.`
 					: "The embedding provider could not be reached.",
 				undefined,
-				{ cause: error },
+				{ cause: safeCause(error) },
 			);
 		}
 		return this.validate(data, input.length);
@@ -107,4 +107,39 @@ export class OpenAiCompatibleEmbeddingProvider implements EmbeddingProvider {
 		}
 		return vectors;
 	}
+}
+
+/**
+ * What is safe to keep of an error from the SDK: the status, the code and the class name.
+ *
+ * The SDK error itself can carry the response body: a server that echoes the rejected input
+ * fills it with the document or query text, and pino appends the message of every error in the
+ * cause chain to the message it logs, so the error cannot be the cause as it is. When the server
+ * could not be reached there is no status and no body: the network code (e.g. ECONNREFUSED) is
+ * what tells the operator what is wrong.
+ */
+function safeCause(error: unknown): { status?: number; code?: string | null; name?: string } {
+	if (error instanceof APIError) {
+		return {
+			status: error.status,
+			code: error.code ?? networkCode(error.cause),
+			name: error.constructor.name,
+		};
+	}
+	return { name: error instanceof Error ? error.constructor.name : undefined };
+}
+
+/** The network code of a failed connection (e.g. ECONNREFUSED), walking the cause chain. */
+function networkCode(error: unknown): string | null | undefined {
+	let current = error;
+	for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
+		const { code } = current as NodeJS.ErrnoException;
+		if (typeof code === "string") return code;
+		const errors = (current as AggregateError).errors;
+		current =
+			Array.isArray(errors) && errors.length > 0
+				? errors[0]
+				: (current as { cause?: unknown }).cause;
+	}
+	return undefined;
 }
