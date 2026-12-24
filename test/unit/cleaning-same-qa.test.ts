@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { chunkText } from "../../src/services/chunker.js";
 import { cleanText } from "../../src/utils/clean-text.js";
 
-/** `cleanText` as on `git show main:src/utils/clean-text.ts`. */
+/** `cleanText` as on `git show f3b8d4e:src/utils/clean-text.ts`. */
 const cleanOnMain = (raw: string) =>
 	raw
 		.normalize("NFC")
@@ -19,7 +19,7 @@ const cleanOnMain = (raw: string) =>
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();
 
-// The only change of the chunker against main is this pattern; a cut uses only the match ends.
+// The only change of the chunker since f3b8d4e is this pattern; a cut uses only the match ends.
 const SENTENCE_MAIN = /[.!?…]+["'”’)\]]*\s+/g;
 const SENTENCE_NOW = /(?<![.!?…])[.!?…]+["'”’)\]]*\s+/g;
 const ends = (text: string, pattern: RegExp) =>
@@ -45,7 +45,7 @@ function randomText(seed: number): string {
 	for (let i = next(120); i > 0; i--) {
 		const piece = ALPHABET[next(ALPHABET.length)] as string;
 		// A mark is never repeated: the cleaning cuts runs of more than 30 marks on purpose,
-		// so a text over the cap does not agree with main by design; the runs themselves are
+		// so a text over the cap does not agree with it by design; the runs themselves are
 		// proven in linear-cleaning.test.ts. Repeating the other pieces keeps the runs of
 		// spaces and punctuation the regexes must treat alike.
 		text += next(6) === 0 && !IS_MARK.test(piece) ? piece.repeat(1 + next(30)) : piece;
