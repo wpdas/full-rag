@@ -98,6 +98,10 @@ export class AdminSessions {
  * The cookie of the panel, as it is set after a login. `Secure` is decided by the caller from
  * the scheme of the Origin header: TLS usually ends at a proxy, so the service itself sees http
  * even when the panel is opened over https.
+ *
+ * No `Domain` attribute, on purpose: without it the cookie is host-only and only this host
+ * receives it. With `Domain=example.com` the browser would send the session to every subdomain
+ * of example.com, so any app on a sibling subdomain would receive it too.
  */
 export function adminCookie(token: string, secure: boolean): string {
 	return `${COOKIE_NAME}=${token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=${SESSION_TTL_MS / 1000}${secure ? "; Secure" : ""}`;
@@ -108,17 +112,25 @@ export function clearedAdminCookie(secure: boolean): string {
 	return `${COOKIE_NAME}=; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=0${secure ? "; Secure" : ""}`;
 }
 
-/** Reads the panel cookie from a Cookie header, by hand: the panel adds no dependency. */
-export function readAdminCookie(header: string | undefined): string | undefined {
-	if (header === undefined) return undefined;
+/**
+ * Reads every panel cookie from a Cookie header, by hand: the panel adds no dependency.
+ *
+ * There can be more than one: an app on a sibling subdomain can plant a cookie with our name
+ * for the whole parent domain, and the browser then sends both, in an order we do not control.
+ * The caller decides what to do with them: the session is valid when any of them is, and a
+ * logout ends every one of them.
+ */
+export function readAdminCookies(header: string | undefined): string[] {
+	if (header === undefined) return [];
+	const values: string[] = [];
 	for (const pair of header.split(";")) {
 		const separator = pair.indexOf("=");
 		if (separator === -1) continue;
 		if (pair.slice(0, separator).trim() !== COOKIE_NAME) continue;
 		const value = pair.slice(separator + 1).trim();
-		return value === "" ? undefined : value;
+		if (value !== "") values.push(value);
 	}
-	return undefined;
+	return values;
 }
 
 const originNotAllowed = () =>
@@ -132,6 +144,12 @@ const originNotAllowed = () =>
  * Refuses a state-changing request whose Origin is not the host the browser reached: a page of
  * another origin must not drive the panel through the visitor's cookie. A `sec-fetch-site` that a
  * browser sends must also say same-origin; see the comment in the hook for why.
+ *
+ * When the panel runs on a subdomain, `SameSite` protects nothing: subdomains of one domain are
+ * the SAME site, so the cookie travels to every sibling subdomain, and a browser marks a request
+ * of one as `same-site`, not cross-site. What keeps the session apart is the Origin comparison
+ * below: only the exact host of the service is allowed, a sibling subdomain or the parent
+ * domain included.
  */
 export function createSameOriginHook(): onRequestHookHandler {
 	return async (request) => {
@@ -157,7 +175,9 @@ export function createSameOriginHook(): onRequestHookHandler {
 /** Hook of the inner scope of the panel: every route below it requires a valid session. */
 export function createAdminSessionHook(sessions: AdminSessions): onRequestHookHandler {
 	return async (request) => {
-		if (sessions.isValid(readAdminCookie(request.headers.cookie))) {
+		// A sibling subdomain may plant a cookie of the same name ahead of ours: the session is
+		// valid when any of them is, and an unknown token never becomes one.
+		if (readAdminCookies(request.headers.cookie).some((token) => sessions.isValid(token))) {
 			request.adminSession = true;
 			return;
 		}

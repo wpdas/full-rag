@@ -8,7 +8,7 @@ import {
 	createSameOriginHook,
 	LoginRateLimitedError,
 	originIsSecure,
-	readAdminCookie,
+	readAdminCookies,
 } from "../middlewares/admin-session.js";
 import { AppError } from "../utils/errors.js";
 
@@ -66,7 +66,9 @@ export const adminRoutes: FastifyPluginAsyncZod<{ sessions: AdminSessions }> = a
 		);
 
 		admin.delete("/session", { schema: { hide: true } }, async (request, reply) => {
-			sessions.logout(readAdminCookie(request.headers.cookie));
+			// A sibling subdomain may have planted a cookie of the same name: end every session
+			// the request named, not only the first one.
+			for (const token of readAdminCookies(request.headers.cookie)) sessions.logout(token);
 			reply.header("set-cookie", clearedAdminCookie(originIsSecure(request.headers.origin)));
 			return reply.code(204).send();
 		});
