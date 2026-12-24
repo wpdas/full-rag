@@ -3,7 +3,7 @@ description: "Non-interactive worker for the developer role, started by the squa
 mode: primary
 hidden: true
 steps: 400
-model: "basalt/qwen4#high"
+model: "basalt/qwen4-512k#high"
 permissions:
   - action: "*"
     resource: "*"

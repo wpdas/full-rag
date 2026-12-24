@@ -1,7 +1,7 @@
 ---
 description: "Coordinates the squad: turns operator requests and tracker issues into specs with acceptance criteria, dispatches work to the other roles, checks gates, and reports to the operator. The only role that talks to the operator."
 mode: primary
-model: "basalt/qwen4#high"
+model: "basalt/qwen4-512k#high"
 permissions:
   - action: "*"
     resource: "*"
