@@ -30,13 +30,13 @@
   },
   "roles": {
     "coordinator": {
-      "models": { "claude-code": "opus", "opencode": "basalt/qwen4#high" }
+      "models": { "claude-code": "opus", "opencode": "basalt/qwen4-512k#high" }
     },
     "analyst": {
       "models": { "claude-code": "sonnet", "opencode": { "via": "claude-code", "model": "sonnet" } }
     },
     "developer": {
-      "models": { "claude-code": { "via": "opencode", "model": "basalt/qwen4#high" }, "opencode": "basalt/qwen4#high" }
+      "models": { "claude-code": { "via": "opencode", "model": "basalt/qwen4-512k#high" }, "opencode": "basalt/qwen4-512k#high" }
     },
     "qa": {
       "models": { "claude-code": "sonnet", "opencode": { "via": "claude-code", "model": "sonnet" } }
