@@ -16,6 +16,8 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 | `src/app.ts` | Wires everything; dependencies are parameters so tests can replace them |
 | `src/config.ts` | The only reader of environment variables |
 | `src/routes/` | HTTP: schemas, authorization, status codes. No business rules |
+| `src/routes/admin-data.ts` | The panel's data routes: tenants, documents, chunks and search |
+| `src/routes/multipart.ts` | The multipart reading and body parsing shared by `/v1` and the panel |
 | `src/services/ingestion.ts` | extract -> clean -> chunk -> embed -> store |
 | `src/services/chunker.ts` | Pure chunking functions |
 | `src/services/vector-store.ts` | The only module that talks to Qdrant |
@@ -39,10 +41,13 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 ## Critical rules
 
 1. **Tenant isolation.** Every read and write is limited to one `tenant_id`.
-   - Call `authorizeTenant` in every `/v1` handler. Never cast a string to `AuthorizedTenant`.
+   - Two functions produce an `AuthorizedTenant`, one per kind of caller: `authorizeTenant` in every
+     `/v1` handler and `authorizeAdminTenant` in every `/admin/api` handler. Never cast a string to
+     `AuthorizedTenant`.
    - Build Qdrant filters only with `tenantFilter`, and never call Qdrant outside `vector-store.ts`.
    - Answer 404, not 403, for a `doc_id` of another tenant: its existence is not revealed.
-   - A new route needs an isolation test in `test/integration/api.test.ts`.
+   - A new route needs an isolation test: in `test/integration/api.test.ts` for `/v1`, in
+     `test/integration/admin.test.ts` for the panel.
 2. **One model per collection.** `EMBEDDING_MODEL` and `EMBEDDING_DIMENSIONS` must match what the
    collection was built with. The boot check in `ensureCollection` must not be weakened: vectors of
    two models with the same size mix without any error and ruin the search.

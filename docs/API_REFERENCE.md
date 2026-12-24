@@ -120,6 +120,68 @@ Answer, `200`, best score first:
 `score` is the cosine similarity; its usual range depends on the model. An empty list means that nothing
 reached `score_threshold`: say that the answer is not in the knowledge base, or try a lower threshold.
 
+## Admin panel API
+
+The panel lives at `/admin/api` and exists only when `ENABLE_ADMIN=true`. It is **not a public API**:
+it may change without notice, and none of its routes are in the OpenAPI document. It manages the
+documents of any tenant with a session, in place of the API keys of `/v1`: the `x-api-key` header
+opens nothing here, and a session opens nothing on `/v1`.
+
+Login exchanges the `ADMIN_KEY` for the session cookie:
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /admin/api/session` | Body `{ "key": "..." }`; `204` with the cookie, `401` for a wrong key |
+| `GET /admin/api/session` | Is the session valid? `204` yes, `401` no |
+| `DELETE /admin/api/session` | Logout, `204` |
+
+The cookie is host-only, `Path=/admin`, `HttpOnly`, `SameSite=Strict`, for 8 hours, and `Secure` when
+the panel is opened over https. More than 10 failed logins in a minute give `429` with `retry-after`.
+Every route below needs the cookie, or `401`. State-changing calls also need an `Origin` that matches
+the host the service was reached on; any other is refused with `403` `origin_not_allowed`.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /admin/api/tenants` | The tenants named in `API_KEYS`, sorted, with their document count |
+| `GET /admin/api/documents?tenant_id=` | List the documents of a tenant, as `GET /v1/documents` |
+| `GET /admin/api/documents/:doc_id/chunks?tenant_id=` | The chunks of the newest revision, in pages |
+| `POST /admin/api/documents` | Index a document, as `POST /v1/documents` |
+| `PUT /admin/api/documents/:doc_id` | Replace a document, as `PUT /v1/documents/:doc_id` |
+| `DELETE /admin/api/documents/:doc_id?tenant_id=` | Delete a document, as in `/v1` |
+| `POST /admin/api/search` | Search as `POST /v1/retrieve`, with its limits and defaults |
+
+Every call carries one tenant, in the `tenant_id` query or body field, and a `doc_id` of another
+tenant gives `404`, as in `/v1`. Add, replace and delete accept the same bodies, files and error
+codes as their `/v1` counterparts.
+
+### `GET /admin/api/documents/:doc_id/chunks`
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `tenant_id` | required | |
+| `from` | 0 | the first `chunk_index` of the page |
+| `limit` | 20 | 1 to 100 |
+
+```json
+{
+	"document": {
+		"doc_id": "0b9f4c1e-5a57-4a3e-9a0e-3f0f5d1c2b7a",
+		"tenant_id": "app-financeiro",
+		"title": "Tarifas",
+		"source": "manual-2026",
+		"chunk_count": 3,
+		"created_at": "2026-12-22T12:00:00.000Z",
+		"updated_at": "2026-12-22T12:00:00.000Z",
+		"revision": "7c1a..."
+	},
+	"chunks": [{ "chunk_index": 0, "text": "..." }],
+	"next_from": null
+}
+```
+
+`document` has the fields of the answer of `POST /v1/documents` plus the `revision` the chunks come
+from, always the newest one. `next_from` is the `from` of the next page, and `null` at the end.
+
 ## Errors
 
 ```json
@@ -132,6 +194,7 @@ reached `score_threshold`: say that the answer is not in the knowledge base, or 
 | 400 | `bad_request` | The body could not be read, for example malformed JSON |
 | 401 | `unauthorized` | Missing or unknown key |
 | 403 | `tenant_forbidden` | The key has no access to the tenant |
+| 403 | `origin_not_allowed` | Panel only: the Origin of a state-changing call is not the host |
 | 404 | `document_not_found` | No such document **in this tenant** |
 | 404 | `route_not_found` | No such route |
 | 413 | `payload_too_large` | The body, file or page is over the limit |

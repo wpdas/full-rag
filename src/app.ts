@@ -153,11 +153,21 @@ export async function buildApp({
 	);
 
 	// The panel exists only when enabled. loadConfig already refuses a missing or weak
-	// ADMIN_KEY when it is on, so the check below only narrows the type.
+	// ADMIN_KEY when it is on, so the check below only narrows the type. The services are the
+	// same instances /v1 uses, so its lock covers the panel's writes too.
 	if (config.ENABLE_ADMIN && config.ADMIN_KEY !== undefined) {
+		// The tenants the panel lists are the ones named in API_KEYS. "*" opens every tenant
+		// and is not a name; a tenant reached only through "*" is not listed, but opens by name.
+		const tenantNames = [
+			...new Set(config.API_KEYS.flatMap(({ tenants }) => (tenants === "*" ? [] : [...tenants]))),
+		];
 		await app.register(adminRoutes, {
 			prefix: "/admin/api",
 			sessions: new AdminSessions(config.ADMIN_KEY),
+			ingestion,
+			retrieval,
+			store,
+			tenantNames,
 		});
 	}
 	return app;

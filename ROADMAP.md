@@ -65,24 +65,21 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 
 ## Next: admin panel
 
-A simple page for whoever runs the service to feed and check the knowledge base without `curl`. It
-manages documents. It is not a product for end users: no accounts, no login of its own and no chat.
+A panel for whoever runs the service to feed and check the knowledge base without `curl`. It signs in
+with its own key, `ADMIN_KEY`, exchanged for a session cookie, and its routes live outside `/v1`, so
+a proxy or tunnel that publishes only `/v1` and `/health` never exposes it. It is not a product for
+end users: no accounts and no chat.
 
-- [ ] **Design** before any code:
-  - a static page at `/admin`, served by the API and **off by default**, behind a setting;
-  - it calls the existing `/v1` endpoints with the key the operator types, so there is no second path to
-    the data. Decide where the page keeps the key, if anywhere;
-  - it shows text of documents written by others: escape it, and set a strict Content Security Policy;
-  - it stays out of the public address: a proxy or tunnel in front of the API publishes only `/v1` and
-    `/health`;
-  - keys are still created in `.env`, not in the panel.
-- [ ] **Documents**: choose a tenant, list its documents, add a file, a text or a URL, replace, and delete
-  with confirmation
+- [x] **Backend and tests**: the login with its own key and a session cookie, and the routes of the
+  tenants, the documents, the chunks and the search, one tenant per request, off by default behind
+  `ENABLE_ADMIN`
+- [ ] **Pages**: React and TypeScript, built with Vite into static files that the API serves; React,
+  Vite and their plugins are development dependencies only, the image gains no runtime package
+- [ ] **Documents**: choose a tenant, list its documents, add a file, a text or several URLs, replace,
+  and delete with confirmation
 - [ ] **Search test**: ask a question and see the passages with their scores, to choose `score_threshold`
   and `top_k` with real questions
-- [ ] **List of tenants**: needs a new endpoint, only for the admin key. It is an exception to the rule that
-  every read belongs to one tenant, and the collection refuses reads without a tenant filter, so it needs
-  its own design. Until then the operator types the tenant
+- [ ] **Create and revoke API keys in the panel**: needs its own storage, with hashed keys
 
 ## Future
 

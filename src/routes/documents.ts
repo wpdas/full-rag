@@ -1,10 +1,8 @@
-import type { FastifyRequest, preValidationHookHandler } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
-import type { z } from "zod";
 import { authorizeTenant } from "../middlewares/auth.js";
-import type { DocumentInput, IngestionService } from "../services/ingestion.js";
+import type { IngestionService } from "../services/ingestion.js";
 import type { VectorStore } from "../services/vector-store.js";
-import { AppError } from "../utils/errors.js";
+import { BODY_HELP, CONSUMES, readMultipart, toInput } from "./multipart.js";
 import {
 	deleteResponse,
 	documentBody,
@@ -15,17 +13,6 @@ import {
 	listResponse,
 	tenantQuery,
 } from "./schemas.js";
-
-declare module "fastify" {
-	interface FastifyRequest {
-		upload: Extract<DocumentInput, { kind: "file" }> | null;
-	}
-}
-
-const CONSUMES = ["application/json", "multipart/form-data"];
-const BODY_HELP =
-	"Send exactly one of: `content` or `url` as JSON, or a `file` (PDF, TXT, MD, HTML) as " +
-	"multipart/form-data together with the other fields.";
 
 export const documentRoutes: FastifyPluginAsyncZod<{
 	ingestion: IngestionService;
@@ -114,42 +101,3 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 		},
 	);
 };
-
-/** Turns a multipart request into the same body a JSON one has, plus `request.upload`. */
-const readMultipart: preValidationHookHandler = async (request) => {
-	if (!request.isMultipart()) return;
-
-	const fields: Record<string, unknown> = {};
-	for await (const part of request.parts()) {
-		if (part.type === "field") {
-			fields[part.fieldname] = part.value;
-			continue;
-		}
-		if (part.fieldname !== "file") {
-			throw new AppError(400, "validation_error", 'The file must be in the "file" field.');
-		}
-		request.upload = {
-			kind: "file",
-			data: await part.toBuffer(),
-			filename: part.filename || "upload",
-			mimeType: part.mimetype,
-		};
-	}
-	request.body = fields;
-};
-
-function toInput(
-	request: Pick<FastifyRequest, "upload"> & { body: z.output<typeof documentBody> },
-): DocumentInput {
-	const { content, url } = request.body;
-	const inputs: DocumentInput[] = [];
-	if (request.upload) inputs.push(request.upload);
-	if (content !== undefined) inputs.push({ kind: "content", content });
-	if (url !== undefined) inputs.push({ kind: "url", url });
-
-	const [input, extra] = inputs;
-	if (!input || extra) {
-		throw new AppError(400, "validation_error", "Send exactly one of `content`, `url` or `file`.");
-	}
-	return input;
-}
