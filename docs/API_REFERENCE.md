@@ -1,7 +1,7 @@
 # API reference
 
-Base URL: `http://localhost:3333`. The interactive version is at `/docs`, and the OpenAPI document at
-`/docs/json`.
+Base URL: `http://localhost:3333`. The interactive version is at `/docs`, the OpenAPI document at
+`/docs/json`, and a short integration guide at `/llms.txt`.
 
 ## Authentication
 
@@ -29,6 +29,13 @@ Every `/v1` answer that passes through the limit, not only a 429, has the header
 | `POST /v1/retrieve` | Find passages for a question |
 | `GET /health` | Is the process up? No key needed |
 | `GET /ready` | Is Qdrant reachable? No key needed; 503 if not |
+| `GET /llms.txt` | A short integration guide, as plain text. No key needed |
+
+`GET /llms.txt` serves a short, exact Markdown guide — enough to integrate an application with `/v1`
+— as `text/plain; charset=utf-8`. It needs no key, is hidden from the OpenAPI document, and is built
+from only the rate limit, the upload size, the chunk sizes and the version. It is always served,
+whatever `ENABLE_API_DOCS` says: the guide holds no secrets, so it has no switch. It is safe to
+publish through a proxy or tunnel; `/admin` never is.
 
 ### `POST /v1/documents`
 

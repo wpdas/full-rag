@@ -23,6 +23,7 @@ import { adminRoutes } from "./routes/admin.js";
 import { adminPagesRoutes } from "./routes/admin-pages.js";
 import { documentRoutes } from "./routes/documents.js";
 import { healthRoutes } from "./routes/health.js";
+import { llmsRoutes } from "./routes/llms.js";
 import { retrieveRoutes } from "./routes/retrieve.js";
 import { IngestionService } from "./services/ingestion.js";
 import { RetrievalService } from "./services/retrieval.js";
@@ -162,6 +163,17 @@ export async function buildApp({
 	const retrieval = new RetrievalService({ store, embeddings });
 
 	await app.register(healthRoutes, { store });
+	// The integration guide for agents and people. It holds no secrets — only the four settings and
+	// the version reach the text, never keys, tenant names or addresses — so it has no switch and
+	// is always served, whatever ENABLE_API_DOCS says: whoever does not want it public blocks the
+	// path in the proxy.
+	await app.register(llmsRoutes, {
+		rateLimitPerMinute: config.RATE_LIMIT_PER_MINUTE,
+		maxUploadMb: config.MAX_UPLOAD_MB,
+		chunkMaxChars: config.CHUNK_MAX_CHARS,
+		chunkOverlapChars: config.CHUNK_OVERLAP_CHARS,
+		version: VERSION,
+	});
 	await app.register(
 		async (v1) => {
 			// Three onRequest hooks in this order, added to the whole scope so that a route

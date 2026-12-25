@@ -50,9 +50,11 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 
 ## Next: connecting applications
 
-- [ ] **Integration guide**, linked from the README: an HTTPS address with TLS in front of the API, Qdrant
-  kept private with `QDRANT_API_KEY` set, one key limited to the tenant of each application, and calls
-  made from the application's server so that the key never reaches a browser or a mobile app
+- [x] **Integration guide**, always served at `/llms.txt` and linked from the README: authentication, the
+  `/v1` routes and their limits, keeping documents in sync, and calls made from the application's
+  server so that the key never reaches a browser or a mobile app. Deploying it safely — an HTTPS
+  address with TLS in front of the API and Qdrant kept private with `QDRANT_API_KEY` set — is covered
+  in the README and the system design
 - [ ] **Method to evaluate the answers**: real questions with the passages expected for each one, including
   questions that the documents do not answer, used to choose `score_threshold` and `top_k`
 
@@ -67,8 +69,8 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 
 A panel for whoever runs the service to feed and check the knowledge base without `curl`. It signs in
 with its own key, `ADMIN_KEY`, exchanged for a session cookie, and its routes live outside `/v1`, so
-a proxy or tunnel that publishes only `/v1` and `/health` never exposes it. It is not a product for
-end users: no accounts and no chat.
+a proxy or tunnel that publishes only `/v1`, `/health` and, optionally, `/llms.txt` never exposes it.
+It is not a product for end users: no accounts and no chat.
 
 - [x] **Backend and tests**: the login with its own key and a session cookie, and the routes of the
   documents, the chunks and the search, one tenant per request; the tenants route counts each named

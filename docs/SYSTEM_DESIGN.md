@@ -168,10 +168,19 @@ route, so a new route cannot be left without a limit.
 key opens nothing on `/admin/api`, and a session opens nothing on `/v1`. The session is a random
 token kept in memory as a hash, so a restart ends it and the store leaks nothing.
 
+**The integration guide is a fixed string.** `GET /llms.txt` is built once when the app starts, from
+only the rate limit, the upload size, the chunk sizes and the version, and served as the same
+`text/plain` string. Nothing from the request goes into it and no other setting reaches it, so no
+key, tenant name or internal address can. It is hidden from the OpenAPI document. It is always
+served, whatever `ENABLE_API_DOCS` says: the guide holds no secrets, so it has no switch. It shows
+the version and the limits in use, and a proxy that forwards the whole host publishes it too, so
+block the path there if that is not wanted.
+
 **The panel lives outside `/v1`.** It reuses the services and schemas of `/v1`, but not its routes:
 `documentRoutes` and `retrieveRoutes` authorize with `authorizeTenant`, the panel authorizes with
-`authorizeAdminTenant`. Keeping them apart means a proxy that publishes only `/v1` and `/health`
-never exposes the panel, and the credentials and the authorization of the two surfaces are separate.
+`authorizeAdminTenant`. Keeping them apart means a proxy that publishes only the public routes —
+`/v1`, `/health` and, if the operator wishes, `/llms.txt` — never exposes the panel, and the
+credentials and the authorization of the two surfaces are separate.
 
 **The panel pages are built files, served by exact name.** The panel is a React app that Vite builds
 into `dist/admin-panel` (`pnpm build` builds the API and the panel; `make dev-admin` runs the panel
@@ -203,10 +212,11 @@ points come back unordered, so the page is sorted in the store.
 - API keys come from the environment, are compared in constant time and are limited to tenants. A key
   with `*` reaches all of them and is meant for administration.
 - The panel is off by default, and it does not keep `/admin` out of the public proxies and tunnels:
-  whoever runs the service must publish only `/v1` and `/health`. Over plain http the admin key and
-  the session cookie travel unencrypted, so it is for a trusted network only. Failed logins share one
-  limit for everyone, so someone on that network can delay the login of the operator with guesses of
-  their own.
+  whoever runs the service must publish only `/v1`, `/health` and, if they wish, `/llms.txt` —
+  optional and safe to publish; to offer it publicly, add it to the paths the proxy or tunnel
+  lets through — and never `/admin`. Over plain http the admin key and the session cookie travel
+  unencrypted, so it is for a trusted network only. Failed logins share one limit for everyone, so
+  someone on that network can delay the login of the operator with guesses of their own.
 - The built files of the panel are public: they hold no key, tenant or configuration. Their answers
   carry the strict CSP of the decisions above, and the panel can never be framed.
 - The session cookie is host-only, so other subdomains do not receive it. Browsers do not separate
