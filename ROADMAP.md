@@ -89,6 +89,11 @@ end users: no accounts and no chat.
 - [ ] Background ingestion with a queue, for large documents
 - [ ] Quotas per key and per day
 - [ ] More extractors: DOCX, CSV, Notion, and OCR for scanned PDFs
+- [ ] **Optional rendering of JavaScript pages**, once real pages that come out empty today justify it.
+  Crawl4AI is the candidate: off by default and asked for per document, in its own container with no
+  public port and no access to Qdrant or the local network. It would only return the finished HTML, which
+  goes through the same cleaning. The cost is a browser (they ask for 4 GB of memory) and frequent
+  security updates
 - [ ] Optional generation endpoint, using the reserved `LLM_*` settings
 - [ ] **MCP server** for agents such as Claude Code, possibly in Code Mode. The design is ready in
   [docs/plans/MCP_DESIGN.md](docs/plans/MCP_DESIGN.md)
