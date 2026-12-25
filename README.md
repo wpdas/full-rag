@@ -62,8 +62,8 @@ file, a text or several URLs, replace and delete documents, and test a search wi
 Keep it on a trusted, private network: over plain http the admin key and the session cookie travel
 unencrypted, and the panel does not keep `/admin` out of public proxies and tunnels. Publish `/v1`
 and `/health`, never `/admin`. The service always serves `/llms.txt`, which holds no secrets and is
-safe to publish; a proxy that forwards the whole host publishes it too, so block that path there if
-it is not wanted.
+safe to publish: a proxy or tunnel that filters by path has to let it through, and one that forwards the
+whole host already publishes it, so block that path there if it is not wanted.
 See the [system design](docs/SYSTEM_DESIGN.md) and the [API reference](docs/API_REFERENCE.md).
 
 ## Development
