@@ -50,7 +50,9 @@ z.strictObject({
 ```
 
 Send **exactly one** of `content`, `url` or a file. A file goes as `multipart/form-data` in the field
-`file`, with the other fields as form fields. Limit: `MAX_UPLOAD_MB`, 20 MB by default.
+`file`, with the other fields as form fields. Limit: `MAX_UPLOAD_MB`, 20 MB by default, counted in
+bytes and applied to the file, the JSON body and every form field alike: a form field over it is
+refused, never cut and indexed.
 
 Without `title`, the page title, file name or URL is used, cut to the same 500 characters when it
 is longer. Without `source`, the file name or URL, or `inline` for `content`.
@@ -207,7 +209,7 @@ from, always the newest one. `next_from` is the `from` of the next page, and `nu
 | 403 | `origin_not_allowed` | Panel only: the Origin of a state-changing call is not the host |
 | 404 | `document_not_found` | No such document **in this tenant** |
 | 404 | `route_not_found` | No such route |
-| 413 | `payload_too_large` | The body, file or page is over the limit |
+| 413 | `payload_too_large` | The body, file, page or form field is over the limit |
 | 415 | `unsupported_media_type` | No extractor for this format |
 | 422 | `no_text_found` | Nothing to index, for example a scanned PDF |
 | 422 | `extraction_failed` | The file is corrupted or protected |

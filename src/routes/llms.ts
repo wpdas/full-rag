@@ -70,8 +70,8 @@ with the other fields as form fields; \`content\` and \`url\` travel as JSON.
 
 Without \`title\`, the page title, file name or URL is used; a \`content\` document without \`title\`
 becomes \`Untitled\`. Without \`source\`, the file name or URL, or \`inline\` for \`content\`.
-The upload limit applies to a file, a fetched page and a JSON body alike: over ${maxUploadMb} MB
-gives \`413\`. Request:
+The upload limit applies to a file, a fetched page, a JSON body and a form field alike:
+over ${maxUploadMb} MB gives \`413\`; a form field over it is refused, never cut and indexed. Request:
 
 \`\`\`json
 { "tenant_id": "my-app", "title": "Fees", "source": "manual-2026",
