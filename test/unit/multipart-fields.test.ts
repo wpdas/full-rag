@@ -140,10 +140,10 @@ describe("form fields over the limit", () => {
 		expect(bytes.status).toBe(201);
 	});
 
-	it("refuses a part whose name was cut, which the installed busboy never produces", async () => {
-		// @fastify/busboy 3.x reports fieldnameTruncated false always: it does not
-		// support limits.fieldNameSize, so the branch cannot be reached over HTTP. A
-		// fake part is the only way to prove the hook refuses it: a cut name must not
+	it("refuses a part flagged with a cut field name, which the installed busboy never sets", async () => {
+		// The installed busboy can cut a name with its 80 KB header limit, but it
+		// hardcodes fieldnameTruncated false, so the flag cannot arrive over HTTP: a
+		// fake part is the only way to prove the hook refuses it. A cut name must not
 		// go on under its shortened name.
 		const part = {
 			type: "field",
@@ -168,10 +168,11 @@ describe("form fields over the limit", () => {
 		});
 	});
 
-	it("answers 413 without hanging, with the cut field before or after the other parts", async () => {
-		// A body much larger than the limit: busboy cuts the field and discards the
-		// rest, so the request ends and the answer goes out. The file part is small:
-		// the order of the parts must not decide the outcome.
+	it("answers 413 with the cut field before or after the other parts, and goes on answering", async () => {
+		// The order of the parts must not decide the outcome. `inject` has no socket,
+		// so it cannot show a stuck request: the socket tests in
+		// test/integration/multipart-socket-qa.test.ts prove the body is read to its
+		// end after a refusal.
 		const huge = "x".repeat(LIMIT * 5);
 		const file = () => new Blob(["x".repeat(10)], { type: "text/plain" });
 
