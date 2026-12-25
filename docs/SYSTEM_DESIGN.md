@@ -211,9 +211,10 @@ points come back unordered, so the page is sorted in the store.
   with `*` reaches all of them and is meant for administration.
 - The panel is off by default, and it does not keep `/admin` out of the public proxies and tunnels:
   whoever runs the service must publish only `/v1`, `/health` and, if they wish, `/llms.txt` —
-  optional and safe to publish — and never `/admin`. Over plain http the admin key and the session
-  cookie travel unencrypted, so it is for a trusted network only. Failed logins share one limit for
-  everyone, so someone on that network can delay the login of the operator with guesses of their own.
+  optional and safe to publish; a proxy or tunnel serves it only when added to the paths it lets
+  through — and never `/admin`. Over plain http the admin key and the session cookie travel
+  unencrypted, so it is for a trusted network only. Failed logins share one limit for everyone, so
+  someone on that network can delay the login of the operator with guesses of their own.
 - The built files of the panel are public: they hold no key, tenant or configuration. Their answers
   carry the strict CSP of the decisions above, and the panel can never be framed.
 - The session cookie is host-only, so other subdomains do not receive it. Browsers do not separate

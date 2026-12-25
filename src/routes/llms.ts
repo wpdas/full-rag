@@ -40,6 +40,17 @@ not own gives \`403\`, and a missing or unknown key gives \`401\`. Inside a tena
 filter, no collection, project or tag. ${rateLimit} The key is a secret: send it only from your
 application's server, never from a browser or a mobile app, where anyone can read it.
 
+## Field formats
+
+- \`tenant_id\`: 1 to 64 characters — letters, digits, \`_\` and \`-\`, starting with a letter or digit.
+- \`doc_id\` and \`cursor\`: UUIDs. The service generates the \`doc_id\`; you cannot choose it. An id
+  that is not a UUID gives \`400\`; a \`doc_id\` that is a UUID but unknown gives \`404\`.
+- \`url\`: http or https, without credentials, and a public address by default; otherwise \`400\` or
+  \`422\`.
+- \`file\`: PDF, TXT, Markdown or HTML; anything else gives \`415\`.
+- \`top_k\` is a JSON integer and \`score_threshold\` a JSON number, not strings.
+- The minimum and maximum of the text fields are counted in characters.
+
 ## Indexing a document
 
 ### POST /v1/documents
@@ -57,11 +68,14 @@ with the other fields as form fields; \`content\` and \`url\` travel as JSON.
 | url | body | no | — | — | — |
 | file | file | no | — | — | — |
 
-Without \`title\`, the page title, file name or URL is used. Without \`source\`, the file name or URL,
-or \`inline\` for \`content\`. A file or a page over ${maxUploadMb} MB gives \`413\`. Request:
+Without \`title\`, the page title, file name or URL is used; a \`content\` document without \`title\`
+becomes \`Untitled\`. Without \`source\`, the file name or URL, or \`inline\` for \`content\`.
+The upload limit covers the whole request, so a file, a page or a large JSON \`content\`
+over ${maxUploadMb} MB gives \`413\`. Request:
 
 \`\`\`json
-{ "tenant_id": "my-app", "title": "Fees", "content": "The withdrawal abroad costs BRL 25.00." }
+{ "tenant_id": "my-app", "title": "Fees", "source": "manual-2026",
+  "content": "The withdrawal abroad costs BRL 25.00." }
 \`\`\`
 
 Answer, \`201\`:
@@ -78,7 +92,10 @@ The document can be searched as soon as this answer arrives.
 
 Replaces a document and keeps its \`doc_id\`. The body is the same as \`POST\`, plus the \`doc_id\` in the
 path; the content is always replaced as a whole. A \`doc_id\` that does not exist in this tenant gives
-\`404\`. Answer, \`200\`, with the shape shown above.
+\`404\`. Answer, \`200\`, with the shape shown above. An omitted \`title\` or \`source\` keeps the
+current value with \`content\`; with \`url\` or \`file\` they are taken from the new page or file
+instead, so an omitted \`source\` becomes the URL or the file name. Send your own \`source\` every
+time if it must stay the one you chose.
 
 | field | in | required | min | max | default |
 | --- | --- | --- | --- | --- | --- |
@@ -154,7 +171,7 @@ stable \`source\` value helps you find a lost \`doc_id\` in the list.
 ## Chunking
 
 Chunking is automatic; no field takes ready-made chunks. This service splits each document into
-chunks of up to ${chunkMaxChars} characters, with ${chunkOverlapChars} characters of overlap.
+chunks of up to ${chunkMaxChars} characters, with up to ${chunkOverlapChars} characters of overlap.
 
 ## Errors and retries
 
@@ -168,7 +185,10 @@ Errors have the shape \`{ "error": { "code": "...", "message": "..." } }\`.
 ## Your client
 
 Set a timeout on your HTTP client and keep working when a search fails: a failed search must not
-bring your application down.
+bring your application down. Use a longer timeout for indexing than for searching: indexing
+extracts and embeds the whole document. After a timeout on a POST the document may have been
+indexed all the same: look for its \`source\` in \`GET /v1/documents\` before repeating it, or the
+retry makes a duplicate.
 
 ## Full reference
 

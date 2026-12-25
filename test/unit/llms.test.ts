@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
 import type { VectorStore } from "../../src/services/vector-store.js";
@@ -28,6 +28,10 @@ async function build(overrides: Record<string, string> = {}): Promise<FastifyIns
 	return buildApp({ config, store: stubStore(), embeddings: new FakeEmbeddingProvider() });
 }
 
+/** The guide as plain text, from a plain request. */
+const guide = async (instance: FastifyInstance) =>
+	(await instance.inject({ method: "GET", url: "/llms.txt" })).body;
+
 // --- Reading the OpenAPI document -------------------------------------------------------------
 
 type LooseSchema = {
@@ -44,7 +48,13 @@ type LooseOperation = {
 	parameters?: LooseParameter[];
 	requestBody?: { content?: Record<string, { schema?: LooseSchema }> };
 };
-type FieldInfo = { required: boolean; min: number | null; max: number | null; def: unknown };
+type FieldInfo = {
+	in: string;
+	required: boolean;
+	min: number | null;
+	max: number | null;
+	def: unknown;
+};
 
 const METHODS = new Set(["get", "post", "put", "delete", "patch", "options", "head"]);
 
@@ -60,7 +70,7 @@ function bodySchemaOf(op: LooseOperation): LooseSchema | undefined {
 	return media?.schema;
 }
 
-function fieldInfo(schema: LooseSchema, required: boolean): FieldInfo {
+function fieldLimits(schema: LooseSchema, required: boolean): Omit<FieldInfo, "in"> {
 	return {
 		required,
 		min: schema.minLength ?? schema.minimum ?? null,
@@ -69,7 +79,7 @@ function fieldInfo(schema: LooseSchema, required: boolean): FieldInfo {
 	};
 }
 
-/** Every /v1 operation of the document, as route -> field name -> its limits. */
+/** Every /v1 operation of the document, as route -> field name -> its location and limits. */
 function openapiRoutes(doc: {
 	paths?: Record<string, Record<string, unknown>>;
 }): Map<string, Map<string, FieldInfo>> {
@@ -85,11 +95,13 @@ function openapiRoutes(doc: {
 			const bodySchema = bodySchemaOf(op);
 			const requiredNames = new Set(bodySchema?.required ?? []);
 			for (const [name, schema] of Object.entries(bodySchema?.properties ?? {})) {
-				fields.set(name, fieldInfo(schema, requiredNames.has(name)));
+				const limits = fieldLimits(schema, requiredNames.has(name));
+				fields.set(name, { ...limits, in: "body" });
 			}
 			for (const param of op.parameters ?? []) {
 				if ((param.in !== "query" && param.in !== "path") || param.name === undefined) continue;
-				fields.set(param.name, fieldInfo(param.schema ?? {}, param.required === true));
+				const limits = fieldLimits(param.schema ?? {}, param.required === true);
+				fields.set(param.name, { ...limits, in: param.in });
 			}
 			routes.set(`${method.toUpperCase()} ${path}`, fields);
 		}
@@ -116,21 +128,29 @@ function splitRow(line: string): string[] | null {
 	return parts;
 }
 
-/** "—" (and "-" and empty) mean "no limit here"; a number is the limit. */
-function parseNum(cell: string | undefined): number | null {
+/**
+ * "—" (and "-" and empty) mean "no limit here"; a number is the limit. Anything else is drift:
+ * a cell that is neither a number nor a dash must fail, not silently become "no limit".
+ */
+function parseNum(cell: string | undefined, what: string): number | null {
 	if (cell === undefined) return null;
 	const text = cell.trim();
 	if (text === "" || text === "—" || text === "-") return null;
 	const value = Number(text);
-	return Number.isNaN(value) ? null : value;
+	if (!Number.isFinite(value)) {
+		throw new Error(`the ${what} cell "${text}" is neither a number nor a dash`);
+	}
+	return value;
 }
 
-const parseDefault = parseNum;
-
-/** The guide's own route headings and their field tables, route -> field name -> its limits. */
+/**
+ * The guide's own route headings and their field tables, route -> field name -> its limits.
+ * Any method is parsed, so an invented route (`### PATCH /v1/nothing`) fails the comparison
+ * instead of being ignored as prose.
+ */
 function parseGuide(guide: string): Map<string, Map<string, GuideField>> {
 	const routes = new Map<string, Map<string, GuideField>>();
-	const routeHeading = /^###\s+(GET|POST|PUT|DELETE)\s+(\/v1\/\S+)\s*$/;
+	const routeHeading = /^###\s+([A-Z]+)\s+(\/v1\/\S+)\s*$/;
 	let routeKey: string | null = null;
 	let fields: Map<string, GuideField> | null = null;
 	let header: string[] | null = null;
@@ -178,13 +198,71 @@ function parseGuide(guide: string): Map<string, Map<string, GuideField>> {
 		fields.set(name, {
 			in: row.in ?? "",
 			required: row.required === "yes",
-			min: parseNum(row.min),
-			max: parseNum(row.max),
-			def: parseDefault(row.default),
+			min: parseNum(row.min, "min"),
+			max: parseNum(row.max, "max"),
+			def: parseNum(row.default, "default"),
 		});
 	}
 	save();
 	return routes;
+}
+
+// --- The comparison ----------------------------------------------------------------------------
+
+/** The routes that read a multipart body, and so the only ones the `file` field is allowed on. */
+const FILE_ROUTES = new Set(["POST /v1/documents", "PUT /v1/documents/:doc_id"]);
+
+/** The OpenAPI document as a plain object: the drift cases below edit it freely. */
+type OpenApiDoc = { paths: Record<string, Record<string, unknown>> };
+
+/**
+ * Compares the guide with the OpenAPI document and fails at the first drift. The comparison is a
+ * function rather than a block of one test, so the drift cases can call it directly with mutated
+ * inputs.
+ */
+function checkParity(doc: OpenApiDoc, guideText: string): void {
+	const openapi = openapiRoutes(doc);
+	const fromGuide = parseGuide(guideText);
+
+	// There is a section for every /v1 route, and no extra one.
+	expect(openapi.size).toBeGreaterThan(0);
+	expect([...fromGuide.keys()].sort()).toEqual([...openapi.keys()].sort());
+
+	for (const [route, openapiFields] of openapi) {
+		const guideFields = fromGuide.get(route);
+		expect(guideFields, `the guide has no section for ${route}`).toBeDefined();
+		if (guideFields === undefined) continue;
+		for (const [name, info] of openapiFields) {
+			const found = guideFields.get(name);
+			expect(found, `${route} does not document the field ${name}`).toBeDefined();
+			if (found === undefined) continue;
+			expect(found.in, `${route}.${name} location`).toBe(info.in);
+			expect(found.required, `${route}.${name} required`).toBe(info.required);
+			expect(found.min, `${route}.${name} min`).toBe(info.min);
+			expect(found.max, `${route}.${name} max`).toBe(info.max);
+			expect(found.def, `${route}.${name} default`).toEqual(info.def);
+		}
+		for (const name of guideFields.keys()) {
+			// The multipart `file` field is the one field the OpenAPI body does not list:
+			// it is checked below, by route.
+			if (name === "file") continue;
+			expect(
+				openapiFields.has(name),
+				`${route} documents ${name} but the OpenAPI document does not`,
+			).toBe(true);
+		}
+	}
+
+	// `file` is allowed on exactly the routes that read a multipart body, and documented on them.
+	for (const [route, guideFields] of fromGuide) {
+		if (!guideFields.has("file")) continue;
+		const allowed = FILE_ROUTES.has(route);
+		expect(allowed, `${route} documents file but takes no file`).toBe(true);
+	}
+	for (const route of FILE_ROUTES) {
+		expect(openapi.has(route), `${route} is not in the OpenAPI document`).toBe(true);
+		expect(fromGuide.get(route)?.has("file"), `${route} does not document file`).toBe(true);
+	}
 }
 
 // --- The tests ----------------------------------------------------------------------------------
@@ -197,9 +275,6 @@ describe("llms.txt", () => {
 	afterEach(async () => {
 		await app.close();
 	});
-
-	const guide = async (instance: FastifyInstance) =>
-		(await instance.inject({ method: "GET", url: "/llms.txt" })).body;
 
 	it("answers 200 without a key, as UTF-8 plain-text Markdown", async () => {
 		const response = await app.inject({ method: "GET", url: "/llms.txt" });
@@ -295,40 +370,136 @@ describe("llms.txt", () => {
 		expect(body).toContain("timeout");
 	});
 
+	it("serves the same body whatever the request carries", async () => {
+		const plain = await guide(app);
+		const odd = await app.inject({
+			method: "GET",
+			url: "/llms.txt?tenant_id=leak-query",
+			headers: {
+				host: "evil.example",
+				"x-forwarded-host": "forwarded.example",
+				"x-forwarded-proto": "leak-proto",
+				"x-api-key": "leak-header-key",
+			},
+		});
+		expect(odd.statusCode).toBe(200);
+		expect(odd.body).toBe(plain);
+	});
+
 	it("keeps the guide and the OpenAPI document in step", async () => {
 		await app.ready();
-		const doc = app.swagger() as unknown as { paths?: Record<string, Record<string, unknown>> };
+		const doc = app.swagger() as unknown as OpenApiDoc;
 		// The guide route is hidden from the OpenAPI document.
-		expect(Object.keys(doc.paths ?? {}).some((path) => path.includes("llms"))).toBe(false);
+		expect(Object.keys(doc.paths).some((path) => path.includes("llms"))).toBe(false);
+		checkParity(doc, await guide(app));
+	});
+});
 
-		const openapi = openapiRoutes(doc);
-		const fromGuide = parseGuide(await guide(app));
+// --- The parity check against drifted inputs ----------------------------------------------------
 
-		// There is a section for every /v1 route, and no extra one.
-		expect(openapi.size).toBeGreaterThan(0);
-		expect([...fromGuide.keys()].sort()).toEqual([...openapi.keys()].sort());
+const TOP_K = "| top_k | body | no | 1 | 50 | 5 |";
+const LIMIT = "| limit | query | no | 1 | 100 | 50 |";
 
-		for (const [route, openapiFields] of openapi) {
-			const guideFields = fromGuide.get(route);
-			expect(guideFields, `the guide has no section for ${route}`).toBeDefined();
-			if (guideFields === undefined) continue;
-			for (const [name, info] of openapiFields) {
-				const found = guideFields.get(name);
-				expect(found, `${route} does not document the field ${name}`).toBeDefined();
-				if (found === undefined) continue;
-				expect(found.required, `${route}.${name} required`).toBe(info.required);
-				expect(found.min, `${route}.${name} min`).toBe(info.min);
-				expect(found.max, `${route}.${name} max`).toBe(info.max);
-				expect(found.def, `${route}.${name} default`).toEqual(info.def);
-			}
-			for (const name of guideFields.keys()) {
-				// The multipart `file` field is the one field the OpenAPI body does not list.
-				if (name === "file") continue;
-				expect(
-					openapiFields.has(name),
-					`${route} documents ${name} but the OpenAPI document does not`,
-				).toBe(true);
-			}
-		}
+/** The two "leave alone" functions: the doc side ends in void, the text side in string. */
+const keepDoc = () => {};
+const keepText = (text: string) => text;
+
+/** A text edit that fails loudly when the piece it edits is not in the guide. */
+const edit =
+	(from: string, to: string) =>
+	(text: string): string => {
+		if (!text.includes(from)) throw new Error(`not in the guide: ${from}`);
+		return text.replace(from, to);
+	};
+const remove = (from: string) => edit(from, "");
+const insertAfter = (anchor: string, added: string) => edit(anchor, `${anchor}\n${added}`);
+const append = (added: string) => (text: string) => `${text}${added}`;
+
+const operation = (doc: OpenApiDoc, path: string, method: string): LooseOperation =>
+	(doc.paths[path]?.[method] ?? {}) as LooseOperation;
+
+const newRoute = (d: OpenApiDoc) => {
+	d.paths["/v1/new"] = { get: {} };
+};
+const newBodyField = (d: OpenApiDoc) => {
+	const schema = bodySchemaOf(operation(d, "/v1/retrieve", "post"));
+	if (schema === undefined) throw new Error("the retrieve body is not in the document");
+	schema.properties ??= {};
+	schema.properties.x = {};
+};
+const newQueryField = (d: OpenApiDoc) => {
+	const op = operation(d, "/v1/documents", "get");
+	op.parameters ??= [];
+	op.parameters.push({ in: "query", name: "x" });
+};
+const apiQueryMax = (d: OpenApiDoc) => {
+	const op = operation(d, "/v1/documents", "get");
+	const limit = op.parameters?.find((p) => p.name === "limit");
+	if (limit === undefined) throw new Error("the limit parameter is not in the document");
+	limit.schema ??= {};
+	limit.schema.maximum = 200;
+};
+const apiPathMax = (d: OpenApiDoc) => {
+	const op = operation(d, "/v1/documents/{doc_id}", "delete");
+	const param = op.parameters?.find((p) => p.in === "path");
+	if (param === undefined) throw new Error("the path parameter is not in the document");
+	param.schema ??= {};
+	param.schema.maxLength = 36;
+};
+
+describe("the parity check detects drift", () => {
+	let doc: OpenApiDoc;
+	let text: string;
+
+	beforeAll(async () => {
+		const instance = await build();
+		await instance.ready();
+		doc = instance.swagger() as unknown as OpenApiDoc;
+		text = await guide(instance);
+		await instance.close();
+	});
+
+	it("passes on the delivered pair", () => {
+		expect(() => checkParity(structuredClone(doc), text)).not.toThrow();
+	});
+
+	it.each<[string, (doc: OpenApiDoc) => void, (text: string) => string]>([
+		["route missing in the guide", keepDoc, edit("### POST /v1/retrieve", "### Searching")],
+		["extra route in the guide", keepDoc, append("\n### GET /v1/nothing\n")],
+		["invented PATCH route in the guide", keepDoc, append("\n### PATCH /v1/nothing\n")],
+		["body field missing in the guide", keepDoc, remove(`${TOP_K}\n`)],
+		["query field missing in the guide", keepDoc, remove(`${LIMIT}\n`)],
+		["path field missing in the guide", keepDoc, remove("| doc_id | path | yes | — | — | — |\n")],
+		["extra body field in the guide", keepDoc, insertAfter(TOP_K, "| x | body | no | — | — | — |")],
+		[
+			"extra query field in the guide",
+			keepDoc,
+			insertAfter(LIMIT, "| x | query | no | — | — | — |"),
+		],
+		["wrong body default", keepDoc, edit(TOP_K, "| top_k | body | no | 1 | 50 | 6 |")],
+		["wrong body min", keepDoc, edit(TOP_K, "| top_k | body | no | 2 | 50 | 5 |")],
+		["wrong body max", keepDoc, edit(TOP_K, "| top_k | body | no | 1 | 49 | 5 |")],
+		["wrong query default", keepDoc, edit(LIMIT, "| limit | query | no | 1 | 100 | 20 |")],
+		["wrong query min", keepDoc, edit(LIMIT, "| limit | query | no | 0 | 100 | 50 |")],
+		["wrong query max", keepDoc, edit(LIMIT, "| limit | query | no | 1 | 200 | 50 |")],
+		["wrong required", keepDoc, edit("| query | body | yes |", "| query | body | no |")],
+		["wrong location", keepDoc, edit(LIMIT, "| limit | body | no | 1 | 100 | 50 |")],
+		["not a number in min", keepDoc, edit(TOP_K, "| top_k | body | no | one | 50 | 5 |")],
+		["not a number in default", keepDoc, edit(TOP_K, "| top_k | body | no | 1 | 50 | five |")],
+		[
+			"file row on a route that takes no file",
+			keepDoc,
+			insertAfter(TOP_K, "| file | file | no | — | — | — |"),
+		],
+		["file row missing on POST", keepDoc, remove("| file | file | no | — | — | — |\n")],
+		["new route only in the API", newRoute, keepText],
+		["new body field in the API", newBodyField, keepText],
+		["new query field in the API", newQueryField, keepText],
+		["API query max changed", apiQueryMax, keepText],
+		["API path gains a max", apiPathMax, keepText],
+	])("%s", (_name, mutateDoc, mutateGuide) => {
+		const drifted = structuredClone(doc);
+		mutateDoc(drifted);
+		expect(() => checkParity(drifted, mutateGuide(text))).toThrow();
 	});
 });
