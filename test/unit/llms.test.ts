@@ -484,8 +484,16 @@ describe("the parity check detects drift", () => {
 		["wrong query max", keepDoc, edit(LIMIT, "| limit | query | no | 1 | 200 | 50 |")],
 		["wrong required", keepDoc, edit("| query | body | yes |", "| query | body | no |")],
 		["wrong location", keepDoc, edit(LIMIT, "| limit | body | no | 1 | 100 | 50 |")],
-		["not a number in min", keepDoc, edit(TOP_K, "| top_k | body | no | one | 50 | 5 |")],
-		["not a number in default", keepDoc, edit(TOP_K, "| top_k | body | no | 1 | 50 | five |")],
+		[
+			"not a number in min",
+			keepDoc,
+			edit("| tenant_id | body | yes | — | — | — |", "| tenant_id | body | yes | one | — | — |"),
+		],
+		[
+			"not a number in default",
+			keepDoc,
+			edit("| source | body | no | 1 | 2000 | — |", "| source | body | no | 1 | 2000 | inline |"),
+		],
 		[
 			"file row on a route that takes no file",
 			keepDoc,
@@ -500,6 +508,9 @@ describe("the parity check detects drift", () => {
 	])("%s", (_name, mutateDoc, mutateGuide) => {
 		const drifted = structuredClone(doc);
 		mutateDoc(drifted);
-		expect(() => checkParity(drifted, mutateGuide(text))).toThrow();
+		// The edits run before the expect, so a stale anchor fails the case instead of
+		// hiding inside toThrow and passing for the wrong reason.
+		const driftedGuide = mutateGuide(text);
+		expect(() => checkParity(drifted, driftedGuide)).toThrow();
 	});
 });
