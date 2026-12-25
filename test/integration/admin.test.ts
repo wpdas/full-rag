@@ -416,6 +416,54 @@ describe("documents", () => {
 	});
 });
 
+describe("form fields over the limit", () => {
+	// MAX_UPLOAD_MB is 0.1 in this file: every part is limited to this many bytes.
+	const LIMIT = Math.floor(0.1 * 1024 * 1024);
+
+	it("refuses every field over the limit on POST, and stores nothing", async () => {
+		// As on /v1: the cut text must never go on, so every field gives 413, not the
+		// 400 the validation would give to a cut value.
+		const huge = "x".repeat(LIMIT + 1);
+		for (const name of ["content", "tenant_id", "title", "source", "url"]) {
+			const form = new FormData();
+			if (name !== "tenant_id") form.append("tenant_id", "panel-post");
+			form.append(name, huge);
+			const response = await admin("POST", "/admin/api/documents", { form });
+			expect(response, name).toMatchObject({
+				status: 413,
+				body: { error: { code: "payload_too_large" } },
+			});
+		}
+		expect(
+			(await admin("GET", "/admin/api/documents?tenant_id=panel-post")).body.documents,
+		).toEqual([]);
+	});
+
+	it("keeps the previous version, with its text and revision, when a PUT field is cut", async () => {
+		const { doc_id } = await create("panel-put", "Texto antigo do painel.");
+		const before = await admin("GET", `/admin/api/documents/${doc_id}/chunks?tenant_id=panel-put`);
+		expect(before.status).toBe(200);
+
+		const form = new FormData();
+		form.append("tenant_id", "panel-put");
+		form.append("content", "novo texto ".repeat(LIMIT));
+		const replaced = await admin("PUT", `/admin/api/documents/${doc_id}`, { form });
+		expect(replaced).toMatchObject({
+			status: 413,
+			body: { error: { code: "payload_too_large" } },
+		});
+
+		// The old version stays: the same revision and chunks, and its text found.
+		const after = await admin("GET", `/admin/api/documents/${doc_id}/chunks?tenant_id=panel-put`);
+		expect(after.body.document.revision).toBe(before.body.document.revision);
+		expect(after.body.chunks).toEqual(before.body.chunks);
+		const found = await admin("POST", "/admin/api/search", {
+			body: { tenant_id: "panel-put", query: "texto antigo painel" },
+		});
+		expect(found.body.results.map((r: { doc_id: string }) => r.doc_id)).toEqual([doc_id]);
+	});
+});
+
 describe("search", () => {
 	it("has the limits and defaults of /v1/retrieve and returns the score", async () => {
 		await create("search-t", "Tarifa de saque internacional. ".repeat(12));

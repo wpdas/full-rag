@@ -230,6 +230,88 @@ describe("uploads", () => {
 	});
 });
 
+describe("form fields over the limit", () => {
+	// MAX_UPLOAD_MB is 0.1 in this file: every part is limited to this many bytes.
+	const LIMIT = Math.floor(0.1 * 1024 * 1024);
+
+	const fields = (entries: Array<[string, string]>) => {
+		const body = new FormData();
+		for (const [name, value] of entries) body.append(name, value);
+		return body;
+	};
+
+	it("refuses every field over the limit on POST, and stores nothing", async () => {
+		// content is the bug itself: without the fix busboy cuts the value, the cut
+		// text is indexed and the answer is 201. The others give 400 at the
+		// validation without the fix; the cut text must never go on, so all give 413.
+		const huge = "x".repeat(LIMIT + 1);
+		for (const name of ["content", "tenant_id", "title", "source", "url"]) {
+			const entries: Array<[string, string]> =
+				name === "tenant_id"
+					? [["tenant_id", huge]]
+					: [
+							["tenant_id", "limits-post"],
+							[name, huge],
+						];
+			const response = await call("POST", "/v1/documents", fields(entries));
+			expect(response, name).toMatchObject({
+				status: 413,
+				body: { error: { code: "payload_too_large" } },
+			});
+		}
+		// Nothing was embedded or stored for the refused fields.
+		expect(embeddings.calls).toBe(0);
+		expect((await call("GET", "/v1/documents?tenant_id=limits-post")).body.documents).toEqual([]);
+	});
+
+	it("keeps the previous version when a PUT field is cut", async () => {
+		const { doc_id } = await create("limits-put", "Texto antigo do documento.");
+		expect(await pointsOf("limits-put", doc_id)).toBe(1);
+
+		const response = await call(
+			"PUT",
+			`/v1/documents/${doc_id}`,
+			fields([
+				["tenant_id", "limits-put"],
+				["content", "novo texto ".repeat(LIMIT)],
+			]),
+		);
+		expect(response).toMatchObject({
+			status: 413,
+			body: { error: { code: "payload_too_large" } },
+		});
+
+		// The old version stays: its text is still found and it has its one revision.
+		const found = await search("limits-put", "texto antigo documento");
+		expect(found.map((r: { doc_id: string }) => r.doc_id)).toEqual([doc_id]);
+		expect(await pointsOf("limits-put", doc_id)).toBe(1);
+	});
+
+	it("answers 413 without hanging, with the cut field before or after the other parts", async () => {
+		// A body much larger than the limit: busboy cuts the field and discards the
+		// rest, so the request ends and the answer goes out. The order of the parts
+		// must not decide the outcome.
+		const huge = "x".repeat(LIMIT * 5);
+		const file = () => new Blob(["x".repeat(100)], { type: "text/plain" });
+
+		const first = new FormData();
+		first.append("content", huge);
+		first.append("file", file(), "a.txt");
+		first.append("tenant_id", "limits-order");
+		expect((await call("POST", "/v1/documents", first)).status).toBe(413);
+
+		const last = new FormData();
+		last.append("file", file(), "a.txt");
+		last.append("tenant_id", "limits-order");
+		last.append("content", huge);
+		expect((await call("POST", "/v1/documents", last)).status).toBe(413);
+
+		// The service still answers after the errors.
+		expect((await call("GET", "/health")).status).toBe(200);
+		expect((await create("limits-order", "Depois do erro.")).chunk_count).toBe(1);
+	});
+});
+
 describe("validation", () => {
 	it.each([
 		[{ content: "x" }],

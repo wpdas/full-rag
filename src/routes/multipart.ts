@@ -28,6 +28,15 @@ export const readMultipart: preValidationHookHandler = async (request) => {
 	const fields: Record<string, unknown> = {};
 	for await (const part of request.parts()) {
 		if (part.type === "field") {
+			// busboy cuts a field whose value is over `fieldSize` and reports it
+			// truncated; taking the cut value would index a fragment of the document
+			// and answer 201. Refuse instead, with the same 413 the file limit gives.
+			// The installed @fastify/busboy never cuts field names, so
+			// `fieldnameTruncated` is always false today; the check keeps a cut name
+			// from going on as the shortened one if that ever changes.
+			if (part.valueTruncated || part.fieldnameTruncated) {
+				throw new AppError(413, "payload_too_large", "The form field is too large.");
+			}
 			fields[part.fieldname] = part.value;
 			continue;
 		}
