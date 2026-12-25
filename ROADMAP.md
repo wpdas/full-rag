@@ -50,7 +50,7 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 
 ## Next: connecting applications
 
-- [x] **Integration guide**, served at `/llms.txt` and linked from the README: authentication, the
+- [x] **Integration guide**, always served at `/llms.txt` and linked from the README: authentication, the
   `/v1` routes and their limits, keeping documents in sync, and calls made from the application's
   server so that the key never reaches a browser or a mobile app. Deploying it safely — an HTTPS
   address with TLS in front of the API and Qdrant kept private with `QDRANT_API_KEY` set — is covered

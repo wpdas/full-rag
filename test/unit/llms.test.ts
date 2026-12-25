@@ -285,10 +285,14 @@ describe("llms.txt", () => {
 		expect(response.body.startsWith("# ")).toBe(true);
 	});
 
-	it("is off when the docs are off", async () => {
+	it("is served whatever the docs flag says, while /docs stays off with it", async () => {
 		const noDocs = await build({ ENABLE_API_DOCS: "false" });
 		try {
-			expect((await noDocs.inject({ method: "GET", url: "/llms.txt" })).statusCode).toBe(404);
+			const response = await noDocs.inject({ method: "GET", url: "/llms.txt" });
+			expect(response.statusCode).toBe(200);
+			expect(response.body).toBe(await guide(app));
+			expect((await noDocs.inject({ method: "GET", url: "/docs" })).statusCode).toBe(404);
+			expect((await noDocs.inject({ method: "GET", url: "/docs/json" })).statusCode).toBe(404);
 		} finally {
 			await noDocs.close();
 		}

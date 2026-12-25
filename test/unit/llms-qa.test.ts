@@ -90,12 +90,15 @@ describe("served text", () => {
 		}
 	});
 
-	it("is absent for every method when the docs are off", async () => {
+	it("is served for every method when the docs are off, while /docs stays off", async () => {
 		const off = await build({ ENABLE_API_DOCS: "false" });
 		try {
 			for (const method of ["GET", "HEAD"] as const) {
-				expect((await off.inject({ method, url: "/llms.txt" })).statusCode).toBe(404);
+				expect((await off.inject({ method, url: "/llms.txt" })).statusCode).toBe(200);
 			}
+			expect((await off.inject({ method: "GET", url: "/llms.txt" })).body).toBe(guide);
+			expect((await off.inject({ method: "GET", url: "/docs" })).statusCode).toBe(404);
+			expect((await off.inject({ method: "GET", url: "/docs/json" })).statusCode).toBe(404);
 		} finally {
 			await off.close();
 		}

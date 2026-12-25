@@ -33,9 +33,9 @@ Every `/v1` answer that passes through the limit, not only a 429, has the header
 
 `GET /llms.txt` serves a short, exact Markdown guide — enough to integrate an application with `/v1`
 — as `text/plain; charset=utf-8`. It needs no key, is hidden from the OpenAPI document, and is built
-from only the rate limit, the upload size, the chunk sizes and the version. It is served when
-`ENABLE_API_DOCS` is on. It is optional and safe to publish through a proxy or tunnel; `/admin` never
-is.
+from only the rate limit, the upload size, the chunk sizes and the version. It is always served,
+whatever `ENABLE_API_DOCS` says: the guide holds no secrets, so it has no switch. It is safe to
+publish through a proxy or tunnel; `/admin` never is.
 
 ### `POST /v1/documents`
 

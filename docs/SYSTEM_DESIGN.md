@@ -171,8 +171,10 @@ token kept in memory as a hash, so a restart ends it and the store leaks nothing
 **The integration guide is a fixed string.** `GET /llms.txt` is built once when the app starts, from
 only the rate limit, the upload size, the chunk sizes and the version, and served as the same
 `text/plain` string. Nothing from the request goes into it and no other setting reaches it, so no
-key, tenant name or internal address can. It is hidden from the OpenAPI document and gated by
-`ENABLE_API_DOCS`, like `/docs`.
+key, tenant name or internal address can. It is hidden from the OpenAPI document. It is always
+served, whatever `ENABLE_API_DOCS` says: the guide holds no secrets, so it has no switch. It shows
+the version and the limits in use, and a proxy that forwards the whole host publishes it too, so
+block the path there if that is not wanted.
 
 **The panel lives outside `/v1`.** It reuses the services and schemas of `/v1`, but not its routes:
 `documentRoutes` and `retrieveRoutes` authorize with `authorizeTenant`, the panel authorizes with

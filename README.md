@@ -61,8 +61,9 @@ file, a text or several URLs, replace and delete documents, and test a search wi
 
 Keep it on a trusted, private network: over plain http the admin key and the session cookie travel
 unencrypted, and the panel does not keep `/admin` out of public proxies and tunnels. Publish `/v1`
-and `/health`, and `/llms.txt` too if you wish — it is optional and safe to publish; to offer it
-publicly, add it to the paths the proxy or tunnel lets through — but never publish `/admin`.
+and `/health`, never `/admin`. The service always serves `/llms.txt`, which holds no secrets and is
+safe to publish; a proxy that forwards the whole host publishes it too, so block that path there if
+it is not wanted.
 See the [system design](docs/SYSTEM_DESIGN.md) and the [API reference](docs/API_REFERENCE.md).
 
 ## Development
@@ -81,7 +82,7 @@ version and writes better notes. It needs the [GitHub CLI](https://cli.github.co
 **Production.** Each API key may make 300 requests per minute; change it with `RATE_LIMIT_PER_MINUTE`, and
 make bulk scripts wait when they get a 429. The documents live in Qdrant, but see [the limits of running
 several instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS in front of it, set `QDRANT_API_KEY`, and
-turn off `ENABLE_API_DOCS` if the reference and the `/llms.txt` guide should not be public.
+turn off `ENABLE_API_DOCS` if the reference should not be public.
 
 ## Documentation
 
