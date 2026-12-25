@@ -39,7 +39,8 @@ cp .env.example .env
 make up
 ```
 
-The API is at `http://localhost:3333` and its interactive reference at `http://localhost:3333/docs`.
+The API is at `http://localhost:3333`, its interactive reference at `http://localhost:3333/docs`, and
+a short integration guide for people and coding agents at `http://localhost:3333/llms.txt`.
 
 ```bash
 export API_KEY=my-long-random-key
@@ -59,9 +60,9 @@ signs in with that key — the application keys do not work there. From it you l
 file, a text or several URLs, replace and delete documents, and test a search with its scores.
 
 Keep it on a trusted, private network: over plain http the admin key and the session cookie travel
-unencrypted, and the panel does not keep `/admin` out of public proxies and tunnels, so publish only
-`/v1` and `/health` there. See the [system design](docs/SYSTEM_DESIGN.md) and the
-[API reference](docs/API_REFERENCE.md).
+unencrypted, and the panel does not keep `/admin` out of public proxies and tunnels. Publish `/v1`
+and `/health`, and `/llms.txt` too if you wish — it is optional and safe to publish — but never
+publish `/admin`. See the [system design](docs/SYSTEM_DESIGN.md) and the [API reference](docs/API_REFERENCE.md).
 
 ## Development
 
@@ -79,7 +80,7 @@ version and writes better notes. It needs the [GitHub CLI](https://cli.github.co
 **Production.** Each API key may make 300 requests per minute; change it with `RATE_LIMIT_PER_MINUTE`, and
 make bulk scripts wait when they get a 429. The documents live in Qdrant, but see [the limits of running
 several instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS in front of it, set `QDRANT_API_KEY`, and
-turn off `ENABLE_API_DOCS` if the reference should not be public.
+turn off `ENABLE_API_DOCS` if the reference and the `/llms.txt` guide should not be public.
 
 ## Documentation
 

@@ -23,6 +23,7 @@ import { adminRoutes } from "./routes/admin.js";
 import { adminPagesRoutes } from "./routes/admin-pages.js";
 import { documentRoutes } from "./routes/documents.js";
 import { healthRoutes } from "./routes/health.js";
+import { llmsRoutes } from "./routes/llms.js";
 import { retrieveRoutes } from "./routes/retrieve.js";
 import { IngestionService } from "./services/ingestion.js";
 import { RetrievalService } from "./services/retrieval.js";
@@ -145,6 +146,16 @@ export async function buildApp({
 			transform: jsonSchemaTransform,
 		});
 		await app.register(swaggerUi, { routePrefix: "/docs" });
+		// The integration guide for agents and people, next to the reference. It is gated by the
+		// same flag: with the docs off, /llms.txt is off too. Only the four settings and the version
+		// reach the text, never keys, tenant names or addresses.
+		await app.register(llmsRoutes, {
+			rateLimitPerMinute: config.RATE_LIMIT_PER_MINUTE,
+			maxUploadMb: config.MAX_UPLOAD_MB,
+			chunkMaxChars: config.CHUNK_MAX_CHARS,
+			chunkOverlapChars: config.CHUNK_OVERLAP_CHARS,
+			version: VERSION,
+		});
 	}
 
 	const ingestion = new IngestionService({
