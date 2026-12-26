@@ -424,7 +424,7 @@ native code in a process of the same user as the MCP server. It can likely read 
 with the API key (through `/proc` on Linux; not tested), read the files that user can read, and open any
 network connection the machine or container allows.
 
-- With the key, it can read the tenants of the key, and today also write and delete in them. With a write
+- With the key, it can read the tenants of the key, and unless the key is read-only, also write and delete in them. With a write
   key it can also ask the API to fetch URLs, a way out to the internet; with
   `URL_ALLOW_PRIVATE_HOSTS=true`, a way to read internal services too.
 - **With Qdrant reachable and no `QDRANT_API_KEY`, it reads, changes and deletes every tenant**, and no
