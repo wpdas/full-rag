@@ -9,6 +9,7 @@ Update this file whenever a phase advances or the architecture changes.
 - [x] List, update and delete documents
 - [x] Retrieval with score and origin of each passage
 - [x] API keys limited to tenants
+- [x] Read-only API keys: search and list only, every write refused
 - [x] Rate limit per API key
 - [x] Docker, Makefile, snapshots and documentation
 - [ ] Tune the default `score_threshold` with real questions and documents

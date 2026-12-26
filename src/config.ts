@@ -1,15 +1,25 @@
 import { z } from "zod";
 import { TENANT_ID_PATTERN } from "./utils/tenant.js";
 
+/** What one API key may do: read only, or read and write. "write" includes reading. */
+export type KeyAccess = "read" | "write";
+
 /** What one API key may access: every tenant, or only the listed ones. */
 export type TenantGrant = "*" | ReadonlySet<string>;
 
 export interface ApiKey {
 	key: string;
 	tenants: TenantGrant;
+	access: KeyAccess;
 }
 
-/** Parses `key-a:tenant-1|tenant-2,key-b:*`. */
+/**
+ * Parses `key-a:tenant-1|tenant-2,key-b:*` and `key-c:tenant-3:read`.
+ *
+ * The access is only ever the THIRD part: `key:tenants:read` makes the key read-only. Any other
+ * third part (`write`, `READ`, empty) or a fourth part stops the boot. `key:read` keeps its old
+ * meaning: a read-write key of a tenant called `read`.
+ */
 export function parseApiKeys(raw: string): ApiKey[] {
 	const entries = raw
 		.split(",")
@@ -22,22 +32,40 @@ export function parseApiKeys(raw: string): ApiKey[] {
 		// The position, never the key itself, goes in messages: they end up in logs.
 		const where = `entry ${index + 1}`;
 		const separator = entry.indexOf(":");
-		if (separator === -1) throw new Error(`${where} must look like "key:tenant" or "key:*"`);
+		if (separator === -1) {
+			throw new Error(`${where} must look like "key:tenant", "key:*" or "key:tenants:read"`);
+		}
 
 		const key = entry.slice(0, separator).trim();
 		if (key.length < 16) throw new Error(`${where} has a key shorter than 16 characters`);
 		if (seen.has(key)) throw new Error(`${where} repeats a key`);
 		seen.add(key);
 
-		const tenants = entry
-			.slice(separator + 1)
-			.split("|")
-			.map((tenant) => tenant.trim());
-		if (tenants.length === 1 && tenants[0] === "*") return { key, tenants: "*" };
+		let access: KeyAccess = "write";
+		let tenantsPart = entry.slice(separator + 1);
+		const suffixAt = tenantsPart.indexOf(":");
+		if (suffixAt !== -1) {
+			const suffix = tenantsPart.slice(suffixAt + 1);
+			if (suffix.includes(":")) {
+				throw new Error(
+					`${where} has too many parts; it must look like "key:tenants" or "key:tenants:read"`,
+				);
+			}
+			if (suffix.trim() !== "read") {
+				throw new Error(
+					`${where} has an unknown access; the only one is "read", as in "key:tenants:read"`,
+				);
+			}
+			access = "read";
+			tenantsPart = tenantsPart.slice(0, suffixAt);
+		}
+
+		const tenants = tenantsPart.split("|").map((tenant) => tenant.trim());
+		if (tenants.length === 1 && tenants[0] === "*") return { key, tenants: "*", access };
 		for (const tenant of tenants) {
 			if (!TENANT_ID_PATTERN.test(tenant)) throw new Error(`${where} has an invalid tenant id`);
 		}
-		return { key, tenants: new Set(tenants) };
+		return { key, tenants: new Set(tenants), access };
 	});
 }
 

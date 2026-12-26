@@ -6,7 +6,9 @@ Base URL: `http://localhost:3333`. The interactive version is at `/docs`, the Op
 ## Authentication
 
 Every `/v1` route needs the `x-api-key` header. Keys are set in `API_KEYS`, each with the tenants it may
-use. An unknown key gets 401; a known key asking for another tenant gets 403.
+use. A key may be read-only — `key:tenants:read` — it may then search and list, and adding, replacing or
+deleting gives 403 `read_only_key`, before the body is read. An unknown key gets 401; a known key asking
+for another tenant gets 403.
 
 ## Rate limit
 
@@ -206,6 +208,7 @@ from, always the newest one. `next_from` is the `from` of the next page, and `nu
 | 400 | `bad_request` | The body could not be read, for example malformed JSON |
 | 401 | `unauthorized` | Missing or unknown key, or a missing or expired panel session |
 | 403 | `tenant_forbidden` | The key has no access to the tenant |
+| 403 | `read_only_key` | A read-only key tried to add, replace or delete |
 | 403 | `origin_not_allowed` | Panel only: the Origin of a state-changing call is not the host |
 | 404 | `document_not_found` | No such document **in this tenant** |
 | 404 | `route_not_found` | No such route |

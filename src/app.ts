@@ -15,7 +15,12 @@ import type { Config } from "./config.js";
 import { createHtmlPool } from "./extractors/html.js";
 import { createDefaultRegistry } from "./extractors/registry.js";
 import { AdminSessions } from "./middlewares/admin-session.js";
-import { createIdentifyHook, createRequireHook } from "./middlewares/auth.js";
+import {
+	createAccessDeclarationHook,
+	createAccessHook,
+	createIdentifyHook,
+	createRequireHook,
+} from "./middlewares/auth.js";
 import { registerErrorHandler } from "./middlewares/error-handler.js";
 import { rateLimitOptions } from "./middlewares/rate-limit.js";
 import type { EmbeddingProvider } from "./providers/embedding.js";
@@ -176,17 +181,21 @@ export async function buildApp({
 	});
 	await app.register(
 		async (v1) => {
-			// Three onRequest hooks in this order, added to the whole scope so that a route
-			// registered here cannot be left without them: identify -> rate limit -> require.
-			// All three run before the body is read, so a 429 or a 401 costs no parsing.
+			// The onRoute hook and four onRequest hooks in this order, added to the whole scope
+			// so that a route registered here cannot be left without them: the declaration
+			// check at boot, then identify -> rate limit -> require -> access. All of them run
+			// before the body is read, so a refusal costs no parsing.
 			v1.decorateRequest("tenantGrant", null);
+			v1.decorateRequest("keyAccess", null);
 			v1.decorateRequest("rateLimitId", "invalid");
+			v1.addHook("onRoute", createAccessDeclarationHook());
 			v1.addHook("onRequest", createIdentifyHook(config.API_KEYS));
 			if (config.RATE_LIMIT_PER_MINUTE !== 0) {
 				await v1.register(rateLimit, rateLimitOptions(config.RATE_LIMIT_PER_MINUTE));
 				v1.addHook("onRequest", v1.rateLimit());
 			}
 			v1.addHook("onRequest", createRequireHook());
+			v1.addHook("onRequest", createAccessHook());
 			await v1.register(documentRoutes, { ingestion, store });
 			await v1.register(retrieveRoutes, { retrieval });
 		},

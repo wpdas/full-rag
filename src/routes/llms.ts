@@ -36,8 +36,11 @@ Every path below is relative to the address this file came from: with the servic
 
 Every \`/v1\` route needs the header \`x-api-key\` carrying your key. The key and the tenant id come from
 whoever runs the service. A key reaches only the tenants it was granted: asking for a tenant it does
-not own gives \`403\`, and a missing or unknown key gives \`401\`. Inside a tenant there is no further
-filter, no collection, project or tag. ${rateLimit} The key is a secret: send it only from your
+not own gives \`403\`, and a missing or unknown key gives \`401\`. A key may be read-only: it may then
+search and list, but adding, replacing or deleting gives \`403\` with the code \`read_only_key\`, before
+the body is read. For an application that only searches, ask for a read-only key: a key leaked from
+it cannot change the knowledge base. Inside a tenant there is no further filter, no collection,
+project or tag. ${rateLimit} The key is a secret: send it only from your
 application's server, never from a browser or a mobile app, where anyone can read it.
 
 ## Field formats
