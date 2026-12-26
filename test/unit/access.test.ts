@@ -222,13 +222,14 @@ describe("read-only keys", () => {
 
 describe("route declarations", () => {
 	/**
-	 * The /v1 routes of the service, written by hand: the route as the OpenAPI document lists it,
-	 * the url to call, and the access the route must declare. A route declared with another access
-	 * fails the probe below; a route missing here or added to the code fails the set comparison.
+	 * The /v1 routes of the service, written by hand: the route as the router of the real app
+	 * prints it ("METHOD /path", a param as `:doc_id`), the url to call it at, and the access
+	 * the route must declare. A route declared with another access fails the probe below; a
+	 * route missing here or added to the code fails the set comparison.
 	 */
 	type DeclaredRoute = {
-		method: "GET" | "POST" | "PUT" | "DELETE";
-		openapi: string;
+		method: "GET" | "POST" | "PUT" | "DELETE" | "HEAD";
+		route: string;
 		url: string;
 		access: "read" | "write";
 		payload?: object;
@@ -236,36 +237,44 @@ describe("route declarations", () => {
 	const ROUTES: DeclaredRoute[] = [
 		{
 			method: "GET",
-			openapi: "GET /v1/documents",
+			route: "GET /v1/documents",
 			url: "/v1/documents?tenant_id=tenant-a",
 			access: "read",
 		},
 		{
 			method: "POST",
-			openapi: "POST /v1/documents",
+			route: "POST /v1/documents",
 			url: "/v1/documents",
 			access: "write",
 			payload: { tenant_id: "tenant-a", content: "x" },
 		},
 		{
 			method: "PUT",
-			openapi: "PUT /v1/documents/:doc_id",
+			route: "PUT /v1/documents/:doc_id",
 			url: `/v1/documents/${DOC}`,
 			access: "write",
 			payload: { tenant_id: "tenant-a", content: "x" },
 		},
 		{
 			method: "DELETE",
-			openapi: "DELETE /v1/documents/:doc_id",
+			route: "DELETE /v1/documents/:doc_id",
 			url: `/v1/documents/${DOC}?tenant_id=tenant-a`,
 			access: "write",
 		},
 		{
 			method: "POST",
-			openapi: "POST /v1/retrieve",
+			route: "POST /v1/retrieve",
 			url: "/v1/retrieve",
 			access: "read",
 			payload: { tenant_id: "tenant-a", query: "q" },
+		},
+		// The HEAD route Fastify generates for the GET above, with the declaration it inherits
+		// from it. Written here like the others, or a generated route would go unchecked.
+		{
+			method: "HEAD",
+			route: "HEAD /v1/documents",
+			url: "/v1/documents?tenant_id=tenant-a",
+			access: "read",
 		},
 	];
 
@@ -282,8 +291,10 @@ describe("route declarations", () => {
 
 	it("declares the access of every registered route, against the list written here", async () => {
 		await app.ready();
-		// The set: every registered /v1 route is in the list, and the list holds no route gone.
-		expect(openapiRoutes(app)).toEqual(ROUTES.map(({ openapi }) => openapi).sort());
+		// The set: every route of the router of the real app is in the list, and the list holds
+		// no route gone. The routes are read from the router, not from the OpenAPI document, so
+		// a route hidden with `schema.hide` fails the comparison too: it is in the router.
+		expect(routerRoutes(app)).toEqual(ROUTES.map(({ route }) => route).sort());
 		// The write routes refuse the read-only key, and nothing happens.
 		for (const route of ROUTES) {
 			if (route.access !== "write") continue;
@@ -293,12 +304,12 @@ describe("route declarations", () => {
 				headers: { "x-api-key": KEYS.ro },
 				...(route.payload !== undefined && { payload: route.payload }),
 			});
-			expect(response.statusCode, `${route.openapi} must refuse`).toBe(403);
-			expect(response.json(), `${route.openapi} refuses read_only_key`).toEqual(REFUSAL);
+			expect(response.statusCode, `${route.route} must refuse`).toBe(403);
+			expect(response.json(), `${route.route} refuses read_only_key`).toEqual(REFUSAL);
 		}
 		expect(used).toEqual([]);
 		expect(embeddings.calls).toBe(0);
-		// The read routes serve it.
+		// The read routes serve it, the HEAD route with the declaration it inherits from its GET.
 		for (const route of ROUTES) {
 			if (route.access !== "read") continue;
 			const response = await app.inject({
@@ -307,7 +318,7 @@ describe("route declarations", () => {
 				headers: { "x-api-key": KEYS.ro },
 				...(route.payload !== undefined && { payload: route.payload }),
 			});
-			expect(response.statusCode, `${route.openapi} must serve`).toBe(200);
+			expect(response.statusCode, `${route.route} must serve`).toBe(200);
 		}
 	});
 
@@ -327,21 +338,31 @@ describe("route declarations", () => {
 	});
 });
 
-type LooseDoc = { paths?: Record<string, Record<string, unknown>> };
-const METHODS = new Set(["get", "post", "put", "delete", "patch", "options", "head"]);
-
-/** Every /v1 route of the OpenAPI document, as "METHOD /path", `{doc_id}` written as `:doc_id`. */
-function openapiRoutes(app: FastifyInstance): string[] {
-	const doc = app.swagger() as unknown as LooseDoc;
+/**
+ * Every /v1 route of the real app, as "METHOD /path" with a param as `:doc_id`, read from the
+ * router (`printRoutes`) and not from the OpenAPI document: a route hidden with `schema.hide`
+ * is out of the document and in the router, and this list must hold it. The tree prints path
+ * fragments (find-my-way compresses them, so a word can be split across nodes); the full path
+ * of a route is the concatenation of the fragments from the root down to it, as the collector
+ * of test/unit/admin-data.test.ts does.
+ */
+function routerRoutes(app: FastifyInstance): string[] {
 	const routes: string[] = [];
-	for (const [rawPath, pathItem] of Object.entries(doc.paths ?? {})) {
-		if (!rawPath.startsWith("/v1/")) continue;
-		const path = rawPath.replace(/\{([^}]+)\}/g, ":$1");
-		for (const [method, op] of Object.entries(pathItem)) {
-			if (!METHODS.has(method.toLowerCase())) continue;
-			if (typeof op !== "object" || op === null) continue;
-			routes.push(`${method.toUpperCase()} ${path}`);
-		}
+	const fragments: string[] = [];
+	for (const line of app.printRoutes().split("\n")) {
+		const connector = line.search(/[├└]── /);
+		if (connector === -1) continue;
+		const depth = connector / 4;
+		const content = line.slice(connector + 4);
+		// A fragment that holds routes prints them as " (GET, HEAD)"; the rest is the path.
+		const annotation = / \(([A-Z][A-Z, ]*)\)/.exec(content);
+		fragments.length = depth;
+		fragments[depth] = annotation === null ? content : content.slice(0, annotation.index);
+		const methods = annotation?.[1];
+		if (methods === undefined) continue;
+		const url = fragments.join("");
+		if (!url.startsWith("/v1/")) continue;
+		for (const method of methods.split(", ")) routes.push(`${method} ${url}`);
 	}
 	return routes.sort();
 }

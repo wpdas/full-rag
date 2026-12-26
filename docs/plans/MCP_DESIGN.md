@@ -25,8 +25,10 @@ Three things to know before approving:
 
 1. **With only two operations, Code Mode is expected to gain little, and it may cost more.** The
    [measurement](#measurement) is designed to show it.
-2. **An API key can also write and delete.** "Read only" is enforced by the MCP server, not by the
-   key, unless a read-only key is added ([open question 2](#open-questions)).
+2. **An API key can also write and delete — unless it is a read-only key, which exists.** A key
+   marked `:read` (`key:tenants:read`) searches and lists and gets 403 `read_only_key` on every
+   write, so "read only" is enforced by the API, not only by the MCP server. What stays open is
+   `GET /v1/key` ([open question 2](#open-questions)).
 3. **The key is not the only thing to protect.** Qdrant has no key by default, so code that escapes the
    sandbox and can reach it reads and deletes every tenant. The [deployment](#transport-and-deployment)
    decides whether it can.
@@ -462,8 +464,10 @@ tools.
 | Several (`a\|b`) | The connection serves the one in `MCP_TENANT_ID`. Another tenant is another server entry |
 | `*` | The random tenant gets 200: refused ([open question 3](#open-questions)) |
 
-If read-only keys are added ([open question 2](#open-questions)), the same change adds `GET /v1/key`,
-which answers `{ "tenants": "*" | string[], "access": "read" | "write" }`. It replaces the two listings:
+Read-only keys exist: a key marked `:read` (`key:tenants:read`) searches and lists and gets 403
+`read_only_key` on every write. `GET /v1/key` is still to be done, as its own change
+([open question 2](#open-questions)): it answers
+`{ "tenants": "*" | string[], "access": "read" | "write" }`. It replaces the two listings:
 the server starts only with `access: "read"` and a list that contains its tenant.
 
 - `GET /v1/key` is an **exception** to the rule that every `/v1` handler calls `authorizeTenant`: it takes
@@ -640,16 +644,16 @@ the server does not refuse (not `API_KEYS` and the like); the refusal has its ow
 ## Fit with applications that call the API
 
 Decided: an application calls `/v1/retrieve` from its own server, with the key of its own tenant. It does
-not use MCP; the MCP server is for agents such as Claude Code. The API it uses does not change, except that with
-[read-only keys](#open-questions) existing keys keep their current permissions. The one effect to watch is
+not use MCP; the MCP server is for agents such as Claude Code. The API it uses does not change: read-only
+keys exist, and existing keys keep their current permissions. The one effect to watch is
 the shared embedding server.
 
 ## Order of work
 
 The same list serves both answers to [question 5](#open-questions); only step 6 differs.
 
-1. Read-only keys and `GET /v1/key`, if accepted, with the exception in `AGENTS.md`. It touches
-   authentication, so it is reviewed on its own.
+1. `GET /v1/key`, if accepted, with the exception in `AGENTS.md`; the read-only keys exist. It
+   touches authentication, so it is reviewed on its own.
 2. **Minimum sandbox**: the child as specified, hard memory cap, interrupt, kill, framed channel, and their
    hostile tests, on macOS and in the image. If the memory cap cannot be enforced, stop and choose again.
 3. MCP server with **variant A** (two ordinary tools): configuration, check at start, HTTP client and its
@@ -732,9 +736,11 @@ ROADMAP item 3, function calling for clients that cannot run code, is variant A.
    file, Docker Engine 28+; (b) stdio in a container on the default network, requiring `QDRANT_API_KEY`; (c) stdio
    directly on the machine; (d) HTTP as a separate service. *Recommendation:* (a); (b) only when the API
    runs outside Compose; (d) when a remote agent needs it.
-2. **Read-only API keys.** (a) add them, with `GET /v1/key`, before the MCP ships; (b) ship without and use
-   a dedicated key; (c) later, with writes. *Recommendation:* (a). It is the only thing that makes "read
-   only" true if the key leaks. `GET /v1/key` is an exception to the `authorizeTenant` rule of `AGENTS.md`.
+2. **`GET /v1/key`.** The read-only API keys exist: a key marked `:read` (`key:tenants:read`)
+   searches and lists and gets 403 `read_only_key` on every write. What stays to decide is
+   `GET /v1/key`: (a) add it before the MCP ships, and the server checks its grant with it;
+   (b) ship the MCP without it, checking at start with the two listings. *Recommendation:* (a).
+   `GET /v1/key` is an exception to the `authorizeTenant` rule of `AGENTS.md`.
 3. **Keys with `*` or several tenants.** (a) refuse `*`, allow several with a fixed tenant; (b) allow all
    with a fixed tenant; (c) require exactly one tenant (needs `GET /v1/key`). *Recommendation:* (a), and
    advise a dedicated one-tenant key: an escape gets the whole key, and is not limited even to its tenants
