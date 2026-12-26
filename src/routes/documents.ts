@@ -23,6 +23,7 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 	app.post(
 		"/documents",
 		{
+			config: { access: "write" },
 			preValidation: readMultipart,
 			schema: {
 				tags: ["documents"],
@@ -46,6 +47,7 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 	app.put(
 		"/documents/:doc_id",
 		{
+			config: { access: "write" },
 			preValidation: readMultipart,
 			schema: {
 				tags: ["documents"],
@@ -69,6 +71,7 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 	app.get(
 		"/documents",
 		{
+			config: { access: "read" },
 			schema: {
 				tags: ["documents"],
 				summary: "List the documents of a tenant",
@@ -86,6 +89,7 @@ export const documentRoutes: FastifyPluginAsyncZod<{
 	app.delete(
 		"/documents/:doc_id",
 		{
+			config: { access: "write" },
 			schema: {
 				tags: ["documents"],
 				summary: "Delete a document and all its chunks",

@@ -2,13 +2,33 @@ import { describe, expect, it } from "vitest";
 import { loadConfig, parseApiKeys } from "../../src/config.js";
 
 const KEY = "0123456789abcdef";
+const OTHER = "fedcba9876543210";
 const env = { API_KEYS: `${KEY}:app-financeiro`, EMBEDDING_BASE_URL: "http://localhost:8081/v1" };
 
 describe("parseApiKeys", () => {
 	it("reads tenants and the admin wildcard", () => {
 		expect(parseApiKeys(`${KEY}:a|b, ${KEY}x:*`)).toEqual([
-			{ key: KEY, tenants: new Set(["a", "b"]) },
-			{ key: `${KEY}x`, tenants: "*" },
+			{ key: KEY, tenants: new Set(["a", "b"]), access: "write" },
+			{ key: `${KEY}x`, tenants: "*", access: "write" },
+		]);
+	});
+	it("reads the read-only third part", () => {
+		expect(parseApiKeys(`${KEY}:a:read`)).toEqual([
+			{ key: KEY, tenants: new Set(["a"]), access: "read" },
+		]);
+		expect(parseApiKeys(`${KEY}:a|b:read`)).toEqual([
+			{ key: KEY, tenants: new Set(["a", "b"]), access: "read" },
+		]);
+		expect(parseApiKeys(`${KEY}:*:read`)).toEqual([{ key: KEY, tenants: "*", access: "read" }]);
+	});
+	it("keeps `key:read` a read-write key of a tenant called `read`", () => {
+		expect(parseApiKeys(`${KEY}:read`)).toEqual([
+			{ key: KEY, tenants: new Set(["read"]), access: "write" },
+		]);
+	});
+	it("trims the parts, as it always did", () => {
+		expect(parseApiKeys(`  ${KEY} : a | b : read  `)).toEqual([
+			{ key: KEY, tenants: new Set(["a", "b"]), access: "read" },
 		]);
 	});
 	it.each(["", KEY, "short:a", `${KEY}:`, `${KEY}:a|*`, `${KEY}:a,${KEY}:b`])(
@@ -22,6 +42,34 @@ describe("parseApiKeys", () => {
 			}
 		},
 	);
+	it.each(["write", "READ", "", "reads", "banana"])(
+		"refuses the third part %j with the position, never the entry",
+		(third) => {
+			const raw = `${KEY}:ok,${OTHER}:secret-tenant:${third}`;
+			expect(() => parseApiKeys(raw)).toThrow("entry 2");
+			try {
+				parseApiKeys(raw);
+			} catch (error) {
+				const message = String(error);
+				expect(message).not.toContain(OTHER);
+				expect(message).not.toContain("secret-tenant");
+				// The empty suffix is in no message to begin with; the others must not appear.
+				if (third !== "") expect(message).not.toContain(third);
+			}
+		},
+	);
+	it("refuses a fourth part with the position, never the entry", () => {
+		const raw = `${KEY}:ok,${OTHER}:secret-tenant:read:extra`;
+		expect(() => parseApiKeys(raw)).toThrow("entry 2");
+		try {
+			parseApiKeys(raw);
+		} catch (error) {
+			const message = String(error);
+			expect(message).not.toContain(OTHER);
+			expect(message).not.toContain("secret-tenant");
+			expect(message).not.toContain("extra");
+		}
+	});
 });
 
 describe("loadConfig", () => {
@@ -51,6 +99,20 @@ describe("loadConfig", () => {
 		expect(loadConfig({ ...env, RATE_LIMIT_PER_MINUTE: "60" })).toMatchObject({
 			RATE_LIMIT_PER_MINUTE: 60,
 		});
+	});
+	it("reads a read-only key through the whole config", () => {
+		const config = loadConfig({ ...env, API_KEYS: `${KEY}:app-financeiro:read` });
+		expect(config.API_KEYS).toEqual([
+			{ key: KEY, tenants: new Set(["app-financeiro"]), access: "read" },
+		]);
+	});
+	it("stops the boot for an unknown third part, without showing the key", () => {
+		expect(() => loadConfig({ ...env, API_KEYS: `${KEY}:app:write` })).toThrow("API_KEYS");
+		try {
+			loadConfig({ ...env, API_KEYS: `${KEY}:app:write` });
+		} catch (error) {
+			expect(String(error)).not.toContain(KEY);
+		}
 	});
 });
 

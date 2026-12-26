@@ -10,6 +10,7 @@ export const retrieveRoutes: FastifyPluginAsyncZod<{ retrieval: RetrievalService
 	app.post(
 		"/retrieve",
 		{
+			config: { access: "read" },
 			schema: {
 				tags: ["retrieval"],
 				summary: "Find the chunks that best match a question",

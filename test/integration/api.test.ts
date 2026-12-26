@@ -11,6 +11,7 @@ const KEYS = {
 	a: "key-of-tenant-a-0001",
 	b: "key-of-tenant-b-0002",
 	admin: "key-of-the-admin-003",
+	ro: "key-of-tenant-ro-0004",
 };
 const url = process.env.QDRANT_URL ?? "http://localhost:6333";
 const apiKey = process.env.QDRANT_API_KEY;
@@ -30,7 +31,7 @@ beforeAll(async () => {
 	const store = new VectorStore(storeOptions);
 	await store.ensureCollection();
 	const config = loadConfig({
-		API_KEYS: `${KEYS.a}:tenant-a,${KEYS.b}:tenant-b,${KEYS.admin}:*`,
+		API_KEYS: `${KEYS.a}:tenant-a,${KEYS.b}:tenant-b,${KEYS.admin}:*,${KEYS.ro}:tenant-a:read`,
 		EMBEDDING_BASE_URL: "http://unused.test",
 		LOG_LEVEL: "silent",
 		CHUNK_MAX_CHARS: "100",
@@ -343,5 +344,112 @@ describe("collection", () => {
 		await expect(
 			new VectorStore({ ...storeOptions, embeddingModel: "other" }).ensureCollection(),
 		).rejects.toThrow("cannot be compared");
+	});
+});
+
+describe("read-only keys", () => {
+	it("lets it search and list its tenant", async () => {
+		const created = await create("tenant-a", "O saldo do cartão é 100.");
+		const found = await search("tenant-a", "saldo cartão", KEYS.ro);
+		expect(found.map((r: { text: string }) => r.text)).toContain("O saldo do cartão é 100.");
+		const listed = await call("GET", "/v1/documents?tenant_id=tenant-a", undefined, KEYS.ro);
+		expect(listed.status).toBe(200);
+		expect(listed.body.documents.map((d: { doc_id: string }) => d.doc_id)).toContain(
+			created.doc_id,
+		);
+	});
+
+	it("refuses every write before reading the body, and changes nothing", async () => {
+		const secret = await create("tenant-a", "Documento que a chave somente-leitura não altera.");
+		expect(await pointsOf("tenant-a", secret.doc_id)).toBe(1);
+		embeddings.calls = 0;
+
+		const post = await call(
+			"POST",
+			"/v1/documents",
+			{ tenant_id: "tenant-a", content: "Outro documento." },
+			KEYS.ro,
+		);
+		expect(post).toMatchObject({ status: 403, body: { error: { code: "read_only_key" } } });
+		const put = await call(
+			"PUT",
+			`/v1/documents/${secret.doc_id}`,
+			{ tenant_id: "tenant-a", content: "Conteúdo novo." },
+			KEYS.ro,
+		);
+		expect(put).toMatchObject({ status: 403, body: { error: { code: "read_only_key" } } });
+		const del = await call(
+			"DELETE",
+			`/v1/documents/${secret.doc_id}?tenant_id=tenant-a`,
+			undefined,
+			KEYS.ro,
+		);
+		expect(del).toMatchObject({ status: 403, body: { error: { code: "read_only_key" } } });
+		// A `url` would be fetched if the body were read: the refusal comes first.
+		const byUrl = await call(
+			"POST",
+			"/v1/documents",
+			{ tenant_id: "tenant-a", url: "http://127.0.0.1:9/x" },
+			KEYS.ro,
+		);
+		expect(byUrl).toMatchObject({ status: 403, body: { error: { code: "read_only_key" } } });
+		// Before the body is read: broken JSON and a field over the limit still give the refusal.
+		const broken = await app.inject({
+			method: "POST",
+			url: "/v1/documents",
+			headers: { "x-api-key": KEYS.ro, "content-type": "application/json" },
+			payload: "{não é json",
+		});
+		expect(broken.statusCode).toBe(403);
+		expect(broken.json().error.code).toBe("read_only_key");
+		const form = new FormData();
+		form.append("tenant_id", "tenant-a");
+		form.append("content", "x".repeat(Math.floor(0.1 * 1024 * 1024) + 1));
+		const request = new Response(form);
+		const multipart = await app.inject({
+			method: "POST",
+			url: "/v1/documents",
+			headers: {
+				"x-api-key": KEYS.ro,
+				"content-type": request.headers.get("content-type") ?? "",
+			},
+			payload: Buffer.from(await request.arrayBuffer()),
+		});
+		expect(multipart.statusCode).toBe(403);
+		expect(multipart.json().error.code).toBe("read_only_key");
+
+		// Nothing happened: no embedding, no download, no write; the document is untouched.
+		expect(embeddings.calls).toBe(0);
+		expect(await pointsOf("tenant-a", secret.doc_id)).toBe(1);
+		const found = await search("tenant-a", "documento somente-leitura", KEYS.ro);
+		expect(found.map((r: { doc_id: string }) => r.doc_id)).toContain(secret.doc_id);
+	});
+
+	it("still cannot reach another tenant", async () => {
+		await create("tenant-b", "Segredo do tenant-b que a chave somente-leitura não pode ver.");
+		// Reading another tenant: the tenant check answers, as always.
+		const found = await call(
+			"POST",
+			"/v1/retrieve",
+			{ tenant_id: "tenant-b", query: "segredo tenant-b" },
+			KEYS.ro,
+		);
+		expect(found).toMatchObject({ status: 403, body: { error: { code: "tenant_forbidden" } } });
+		const listed = await call("GET", "/v1/documents?tenant_id=tenant-b", undefined, KEYS.ro);
+		expect(listed).toMatchObject({ status: 403, body: { error: { code: "tenant_forbidden" } } });
+		// Writing to any tenant, read or not: the access check answers first.
+		const post = await call(
+			"POST",
+			"/v1/documents",
+			{ tenant_id: "tenant-b", content: "x" },
+			KEYS.ro,
+		);
+		expect(post).toMatchObject({ status: 403, body: { error: { code: "read_only_key" } } });
+		// The secret stays the tenant-b's: an admin key still finds it, so the refusals above
+		// are the access check at work, not the document missing.
+		const adminFound = await search("tenant-b", "segredo tenant-b");
+		expect(adminFound.map((r: { text: string }) => r.text)).toContain(
+			"Segredo do tenant-b que a chave somente-leitura não pode ver.",
+		);
 	});
 });

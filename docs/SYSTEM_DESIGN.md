@@ -157,11 +157,23 @@ results. See [MODELS.md](MODELS.md).
 copy. Its snapshot API does not have that problem.
 
 **Rate limit per API key.** Behind a proxy every request comes from the same IP, so the counter is the
-key, never the IP. Three `onRequest` hooks in this order: identify (hash the key, set the counter id),
-rate limit (reject with 429 when over the budget), require (reject with 401 when the key is unknown).
-All three run before the body is read. Unknown keys share one counter (`invalid`) so they cannot create
-counters or use up the budget of a valid key. The hook is added to the whole `/v1` scope, not to each
-route, so a new route cannot be left without a limit.
+key, never the IP. Four `onRequest` hooks in this order: identify (hash the key, set the counter id),
+rate limit (reject with 429 when over the budget), require (reject with 401 when the key is unknown),
+access (reject with 403 `read_only_key` when a read-only key calls a route that writes). All four run
+before the body is read. Unknown keys share one counter (`invalid`) so they cannot create counters or
+use up the budget of a valid key. The hooks are added to the whole `/v1` scope, not to each route, so
+a new route cannot be left without a limit.
+
+**Every /v1 route declares the access it needs.** A key may be read-only: the third part of an
+`API_KEYS` entry, `key:tenants:read`, limits it to searching and listing. Each /v1 route declares what
+it needs in its Fastify `config` (`{ access: "read" }` or `{ access: "write" }`), never by HTTP method —
+retrieve is a POST that reads. An `onRoute` hook added to the `/v1` scope before any route refuses a
+route without a valid declaration, so the service does not start with an undeclared route; at request
+time a missing declaration is refused too, fail closed. The access check is the fourth `onRequest`
+hook, after the rate limit, so a refused call still counts toward the budget of its key, and before the
+body is read, so a refused write never parses a byte. It answers before the tenant check: a read-only
+key writing to any tenant gets `read_only_key`; reading another tenant still gets `tenant_forbidden`.
+The HEAD routes that Fastify adds for a GET inherit the declaration.
 
 **Separate admin key and session.** The panel signs in with `ADMIN_KEY`, a setting apart from
 `API_KEYS`, and exchanges it for a session token in a cookie. The two credentials never mix: an API
@@ -210,7 +222,9 @@ points come back unordered, so the page is sorted in the store.
 ## Security
 
 - API keys come from the environment, are compared in constant time and are limited to tenants. A key
-  with `*` reaches all of them and is meant for administration.
+  with `*` reaches all of them and is meant for administration. A key may be read-only
+  (`key:tenants:read`): it may search and list, and every write is refused with `read_only_key` before
+  the body is read.
 - The panel is off by default, and it does not keep `/admin` out of the public proxies and tunnels:
   whoever runs the service must publish only `/v1`, `/health` and, if they wish, `/llms.txt` —
   optional and safe to publish; to offer it publicly, add it to the paths the proxy or tunnel

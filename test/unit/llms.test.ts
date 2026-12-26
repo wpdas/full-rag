@@ -372,6 +372,9 @@ describe("llms.txt", () => {
 		expect(body).toContain("extractor_busy");
 		expect(body).toContain("embedding_provider_mismatch");
 		expect(body).toContain("timeout");
+		// Task 12: the guide says a key may be read-only and what the refusal is called.
+		expect(body).toContain("read-only");
+		expect(body).toContain("read_only_key");
 	});
 
 	it("serves the same body whatever the request carries", async () => {

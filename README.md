@@ -10,7 +10,8 @@ deployment, each with its own isolated knowledge base. They send documents as fi
 ask questions; the service returns the most relevant passages with their origin, ready to be cited by
 an LLM or an agent.
 
-- **Multi-tenant**: each API key is limited to its tenants, and Qdrant itself refuses reads without one
+- **Multi-tenant**: each API key is limited to its tenants and may be read-only, and Qdrant itself
+  refuses reads without one
 - **Bring your own model**: any OpenAI-compatible embedding server; `bge-m3` by default, chosen for Portuguese
 - **PDF, HTML, Markdown and text**, with a registry to add more formats
 - **Safe updates**: the previous version of a document stays until the new one is indexed
