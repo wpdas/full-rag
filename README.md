@@ -13,7 +13,8 @@ an LLM or an agent.
 - **Multi-tenant**: each API key is limited to its tenants and may be read-only, and Qdrant itself
   refuses reads without one
 - **Bring your own model**: any OpenAI-compatible embedding server; `bge-m3` by default, chosen for Portuguese
-- **PDF, HTML, Markdown and text**, with a registry to add more formats
+- **Files, URLs or plain text**: PDF, HTML, Markdown and text, uploaded or fetched from a public URL, with a
+  registry to add more formats. Pages are read without running their JavaScript
 - **Safe updates**: the previous version of a document stays until the new one is indexed
 - **Admin panel**, off by default: manage the documents of every tenant and test searches in the browser
 - **Built for shared use**: a rate limit per API key, and one hostile or huge HTML page does not stop the
@@ -53,6 +54,10 @@ curl -s localhost:3333/v1/retrieve -H "x-api-key: $API_KEY" -H 'content-type: ap
   -d '{"tenant_id":"app-financeiro","query":"quanto custa sacar no exterior?"}'
 ```
 
+**Connecting an application.** Give its developer, or coding agent, the address of `/llms.txt`, a tenant id
+and a key. For an application that only searches, make the key read-only by adding `:read` to its entry in
+`API_KEYS`, as in `my-other-random-key:app-financeiro:read`. Keep keys on the application's server.
+
 ## Admin panel
 
 To turn the panel on, set `ENABLE_ADMIN=true` and an `ADMIN_KEY` of at least 24 characters, different
@@ -73,7 +78,7 @@ See the [system design](docs/SYSTEM_DESIGN.md) and the [API reference](docs/API_
 the API. Run `make check` and `make test-integration` before finishing a change; `make` lists every
 command.
 
-**Releases.** `make release VERSION=0.2.0` runs all checks, updates the version, tags it and publishes the
+**Releases.** `make release VERSION=x.y.z` runs all checks, updates the version, tags it and publishes the
 release on GitHub, with notes made from the commits. With Claude Code, `/release` also suggests the
 version and writes better notes. It needs the [GitHub CLI](https://cli.github.com).
 
