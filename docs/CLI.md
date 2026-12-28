@@ -38,17 +38,21 @@ A new key is shown only once, so `fullrag` copies it to your clipboard instead o
 After any copy — or if it failed — the prompt accepts `s` to show that key, so a failed copy never
 loses it. Press Enter for the next key when more than one was created; the last one says
 `Press Enter to finish, or s to show it`. If you interrupt it (Ctrl+C) or the input ends with keys
-not copied yet, the launcher names them and says how to replace them: revoke them and create new
-ones.
+not copied yet, the launcher names them and says how to replace them: if it was a new key, revoke it
+with `fullrag keys revoke <name>` and create another; if it was a rotation, run
+`fullrag keys rotate <name> --cancel` — the old key still works. Revoking a rotated key cuts the
+old one that the application still uses, which is why the two cases differ.
 
 The key only ever lives in a shell variable and in pipes: never in an argument, an environment
 variable, a file on the host or a log. Under the hood the launcher passes the program a random
 handoff file in the container's `/dev/shm`; the program claims it before its first change — if it
 cannot be opened, nothing is created — and writes `name<TAB>key` lines there with mode `0600`; the
-launcher reads and removes it. If the write fails after the keys exist, the program takes them back
-(revokes them, or cancels the rotation), and if that fails too it names them and says what to do. If
+launcher reads and removes it. If the write fails after the keys exist, the program takes back what
+it created — revoking the pair in one change, or cancelling the rotation — and leaves alone a record
+another change owns; if that fails too it names them and says what to do. If
 the launcher cannot read the file at all, it keeps it and says the key may exist: `fullrag keys list`
-shows its name, and revoking it and creating another replaces it.
+shows its name. If it was a new key, revoke it with `fullrag keys revoke <name>` and create another;
+if it was a rotation, run `fullrag keys rotate <name> --cancel`: the old key still works.
 
 `--show` prints the keys as `name<TAB>key` lines on stdout instead of copying them, which is what a
 script wants. **Without a terminal, `create` and `rotate` require `--show`** and refuse before

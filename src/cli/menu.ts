@@ -18,12 +18,17 @@ export interface MenuChoice {
 /** The hint under the menu, dim: how to move, choose and quit. */
 export const MENU_HINT = "↑↓ move · Enter choose · q quit";
 
+/** The text cut to the columns of the terminal: a wider line wraps, and a wrapped line moves
+ * the cursor more than the redraw counts, landing it in the wrong line. */
+const cutTo = (text: string, columns: number): string =>
+	text.length > columns ? text.slice(0, columns) : text;
+
 /**
  * Moves through the items with the arrows, j/k or the number; Enter chooses; Esc, q and
  * Ctrl+C leave. Returns the index chosen, or null when the operator left. The cursor hides
  * while the menu moves and is visible again at the end, and raw mode is off. When an item is
  * chosen the menu and its hint are erased, keeping what was above them; without color the
- * marker alone shows the selection.
+ * marker alone shows the selection. Every line is cut to the columns of the terminal.
  */
 export async function pick(
 	io: CliIo,
@@ -44,13 +49,20 @@ export async function pick(
 			const isSelected = index === selected;
 			const label = `${isSelected ? "❯" : " "} ${choice.label}`;
 			const padded = described ? label.padEnd(width + 2) : label;
-			const description =
-				choice.description === undefined ? "" : `  ${dim(choice.description, mode)}`;
-			io.out(`${isSelected ? styleSelected(padded, mode) : padded}${description}\n`);
+			const description = choice.description === undefined ? "" : `  ${choice.description}`;
+			// Cut to the terminal: the description gives way first, the label itself last.
+			const head = cutTo(padded, io.columns);
+			const tail = cutTo(description, Math.max(0, io.columns - head.length));
+			io.out(
+				`${isSelected ? styleSelected(head, mode) : head}${tail.length > 0 ? dim(tail, mode) : ""}\n`,
+			);
 		});
-		io.out(`${dim(MENU_HINT, mode)}\n`);
+		io.out(`${dim(cutTo(MENU_HINT, io.columns), mode)}\n`);
 		drawn = choices.length + 1;
 	};
+	// Raw mode on BEFORE the cursor hides and the menu draws: a Ctrl+C that arrives now is a
+	// key press the menu answers, not a signal that ends the process with the cursor hidden.
+	keys.arm();
 	io.out("\x1b[?25l");
 	try {
 		draw();

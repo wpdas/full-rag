@@ -255,6 +255,77 @@ describe.skipIf(!hasPython)("the launcher in a real terminal, with the real prog
 	});
 });
 
+describe.skipIf(!hasPython)("the launcher when no copy can be made", () => {
+	// No clipboard tool, and the terminal of OSC 52 cannot be written (it is a folder): the key
+	// was not delivered, so leaving at the prompt must name it.
+	it.each([
+		["Ctrl+C", keys.ctrlC],
+		["Ctrl+D", keys.ctrlD],
+	])("names the keys that never left, the current one too, on %s", async (_, send) => {
+		const result = await runPty({
+			argv: ["/bin/bash", launcher, ...create],
+			env: env({ FULLRAG_TTY: state }),
+			steps: [{ expect: "or s to show it: ", send }],
+		});
+		expect(result.output).toContain("Could not copy the key");
+		expect(result.output).toContain("Not copied: tenant-a-search, tenant-a-index");
+		expect(result.code).not.toBe(0);
+	});
+
+	it("does not exit 0 in silence when the only key never left", async () => {
+		const result = await runPty({
+			argv: ["/bin/bash", launcher, "keys", "create", "--tenant", "a", "--access", "read"],
+			env: env({ FULLRAG_TTY: state }),
+			steps: [{ expect: "or s to show it: ", send: keys.ctrlD }],
+		});
+		expect(result.output).toContain("Not copied: a-search");
+		expect(result.code).not.toBe(0);
+	});
+});
+
+describe.skipIf(!hasPython)("the colors and the rotation through the launcher", () => {
+	const menu = (extra: Record<string, string>) =>
+		runPty({
+			argv: ["/bin/bash", launcher],
+			env: env(extra),
+			steps: [{ expect: "Quit", send: "q" }],
+		});
+
+	it("uses the 16 basic colors with TERM=xterm", async () => {
+		const result = await menu({ TERM: "xterm" });
+		expect(result.output).toContain("\x1b[91m");
+		expect(result.output).not.toContain("\x1b[38;");
+	});
+
+	it("uses no color nor style with TERM=dumb", async () => {
+		const result = await menu({ TERM: "dumb" });
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: any SGR sequence.
+		expect(result.output).not.toMatch(/\x1b\[[0-9;]*m/);
+	});
+
+	it("rotates and then cancels: the old hash is back, alone", async () => {
+		clipboard("pbcopy");
+		await store().create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const [before] = await store().load();
+		const rotated = await runPty({
+			argv: ["/bin/bash", launcher, "keys", "rotate", "app"],
+			env: env(),
+			steps: [{ expect: "or s to show it: ", send: "\r" }],
+		});
+		expect(rotated.code).toBe(0);
+		expect(await isKeyOf(read("pbcopy-clip"), "app")).toBe(true);
+		const cancelled = await runPty({
+			argv: ["/bin/bash", launcher, "keys", "rotate", "app", "--cancel"],
+			env: env(),
+			steps: [{ expect: "[y/N] ", send: "y\r" }],
+		});
+		expect(cancelled.code).toBe(0);
+		const [after] = await store().load();
+		expect(after?.hash).toBe(before?.hash);
+		expect(after).not.toHaveProperty("previous_hash");
+	});
+});
+
 describe("the launcher interrupted while the program runs", () => {
 	it("deletes the handoff file", async () => {
 		// The program writes the handoff and stays: the interrupt arrives during it.
@@ -296,5 +367,34 @@ describe("the launcher interrupted while the program runs", () => {
 		process.kill(-(child.pid as number), "SIGHUP");
 		expect(await closed).toBe(129);
 		expect(handoffs()).toEqual([]);
+	});
+
+	it("says a key may exist when the interrupt comes before the handoff is read", async () => {
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				"shift; shift # node dist/cli/main.js",
+				`for v in "\${vars[@]}"; do case "$v" in FULLRAG_HANDOFF=*) echo "a\tfrag_left" >"$S/devshm/\${v##*/}";; esac; done; : >"$S/started"; sleep 5; exit 0`,
+			),
+		);
+		const child = spawn("/bin/bash", [launcher, "keys", "create", "--show"], {
+			env: env(),
+			detached: true,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let stdout = "";
+		child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+		const closed = new Promise<number | null>((done) => child.on("close", done));
+		while (!existsSync(join(state, "started"))) await new Promise((r) => setTimeout(r, 50));
+		// The interrupt arrives while the program runs: the handoff was not read yet, so the
+		// names are unknown.
+		process.kill(-(child.pid as number), "SIGINT");
+		expect(await closed).toBe(130);
+		expect(handoffs()).toEqual([]);
+		// The guide is the general one: it points to the list of keys and to the two cases.
+		expect(stdout).toContain("fullrag keys list");
+		expect(stdout).toContain("fullrag keys revoke");
+		expect(stdout).toContain("fullrag keys rotate");
+		expect(stdout).toContain("the old key still works");
 	});
 });

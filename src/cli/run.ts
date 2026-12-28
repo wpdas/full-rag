@@ -1,7 +1,7 @@
 import { type FileHandle, open } from "node:fs/promises";
 import { type ApiKey, type KeyAccess, parseApiKeys } from "../config.js";
 import { authorizeOperator } from "../middlewares/auth.js";
-import { type KeyStore, KeyStoreError } from "../services/key-store.js";
+import { hashKey, type KeyStore, KeyStoreError, type UndoOutcome } from "../services/key-store.js";
 import type { AuthorizedTenant } from "../utils/tenant.js";
 import { TENANT_ID_PATTERN } from "../utils/tenant.js";
 import { VERSION } from "../version.js";
@@ -259,15 +259,19 @@ async function claimHandoff(path: string): Promise<FileHandle> {
 
 /**
  * Writes the claimed handoff file and closes it. If the write fails, `undo` takes back what
- * this call did; the operator is told what happened and what to do, naming the keys, and the
- * command exits 1. Answers undefined when the keys reached the file.
+ * this call created — the records it made and no others — and the operator is told what
+ * happened, naming the keys, and the command exits 1. Answers undefined when the keys
+ * reached the file.
  */
 async function handoffOutcome(
 	io: CliIo,
 	handle: FileHandle,
 	created: ReadonlyArray<{ name: string; key: string }>,
-	undo: () => Promise<void>,
-	messages: { undone: (names: string) => string; lost: (names: string) => string },
+	undo: () => Promise<UndoOutcome>,
+	messages: {
+		undone: (created: ReadonlyArray<{ name: string; key: string }>, outcome: UndoOutcome) => string;
+		lost: (names: string) => string;
+	},
 ): Promise<number | undefined> {
 	let written = false;
 	try {
@@ -283,8 +287,8 @@ async function handoffOutcome(
 	if (written) return undefined;
 	const names = created.map(({ name }) => name).join(", ");
 	try {
-		await undo();
-		say(io, `${messages.undone(names)}\n`);
+		const outcome = await undo();
+		say(io, `${messages.undone(created, outcome)}\n`);
 	} catch {
 		say(io, `${messages.lost(names)}\n`);
 	}
@@ -358,12 +362,32 @@ async function keysCreate(args: readonly string[], deps: CliDeps): Promise<numbe
 					deps.io,
 					claimed,
 					created,
-					async () => {
-						for (const { name } of created) await deps.store.revoke(name);
-					},
+					// The undo acts on what this call created: the hash of each key says it,
+					// inside the program only — a hash is never printed.
+					() =>
+						deps.store.revokeCreated(
+							created.map(({ name, key }) => ({ name, hash: hashKey(key) })),
+						),
 					{
-						undone: (taken) =>
-							`The handoff file could not be written: the new ${plural} ${taken} ${created.length === 1 ? "was" : "were"} revoked. Create ${created.length === 1 ? "it" : "them"} again.`,
+						undone: (_made, outcome) => {
+							const revoked = outcome.done;
+							const left = outcome.leftAlone;
+							const revokedText =
+								revoked.length > 0
+									? `the new ${revoked.length === 1 ? "key" : "keys"} ${revoked.join(", ")} ${revoked.length === 1 ? "was" : "were"} revoked`
+									: "";
+							const leftText =
+								left.length > 0
+									? `the ${left.length === 1 ? "key" : "keys"} ${left.join(", ")} ${left.length === 1 ? "is" : "are"} no longer ${left.length === 1 ? "the one" : "the ones"} created, and ${left.length === 1 ? "was" : "were"} left alone`
+									: "";
+							const undone =
+								revokedText.length > 0 && leftText.length > 0
+									? `${revokedText}; ${leftText}`
+									: revokedText || leftText;
+							const again =
+								revoked.length > 0 ? ` Create ${revoked.length === 1 ? "it" : "them"} again.` : "";
+							return `The handoff file could not be written: ${undone}.${again}`;
+						},
 						lost: (taken) =>
 							`The handoff file could not be written, and revoking ${taken} failed too. The ${plural} exist: revoke ${taken} with \`fullrag keys revoke\` and create new ones.`,
 					},
@@ -375,7 +399,9 @@ async function keysCreate(args: readonly string[], deps: CliDeps): Promise<numbe
 			// A taken name explains itself and, in a terminal, asks for another one.
 			if (error instanceof KeyStoreError && error.code === "name_taken" && deps.io.interactive) {
 				say(deps.io, `${error.message}\n`);
-				base = await askName(deps);
+				// The new base goes through the same check of the limit: one over it explains
+				// itself and asks again, instead of failing the create.
+				base = await resolveBaseName(await askName(deps), access, deps);
 				continue;
 			}
 			throw error;
@@ -576,10 +602,14 @@ async function keysRotate(args: readonly string[], deps: CliDeps): Promise<numbe
 			deps.io,
 			claimed,
 			[rotated],
-			() => deps.store.cancelRotation(name),
+			// The undo acts on what this call created: the new hash says it, inside the
+			// program only — a hash is never printed.
+			() => deps.store.undoRotation(name, hashKey(rotated.key)),
 			{
-				undone: (names) =>
-					`The handoff file could not be written: the rotation of ${names} was cancelled and the old key works. Rotate again when ready.`,
+				undone: (_made, outcome) =>
+					outcome.done.length > 0
+						? `The handoff file could not be written: the rotation of ${name} was cancelled and the old key works. Rotate again when ready.`
+						: `The handoff file could not be written: the rotation of ${name} is no longer the one started, and was left alone.`,
 				lost: (names) =>
 					`The handoff file could not be written and cancelling the rotation of ${names} failed too. The old key still works: finish it with \`fullrag keys rotate ${names} --finish\` or cancel it with \`fullrag keys rotate ${names} --cancel\`.`,
 			},

@@ -1,4 +1,4 @@
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { lineReader, readAll } from "../../src/cli/io.js";
 
@@ -11,6 +11,28 @@ describe("lineReader", () => {
 		expect(await line()).toBe("a");
 		expect(await line()).toBe("b");
 		expect(await line()).toBe("c");
+		expect(await line()).toBe(null);
+	});
+
+	it("removes its data listener when no call waits, keeping the state", async () => {
+		// The keypresses of a menu opened between two questions must never enter the next
+		// typed answer: the data listener goes as soon as the call is answered, and the
+		// queue, the remainder and the ended state stay. The end listener stays: a stream
+		// that ends with no call waiting must not lose its end.
+		const stream = new PassThrough();
+		const line = lineReader(stream);
+		const waiting = line();
+		// A call waits: the listeners are on.
+		expect(stream.listenerCount("data")).toBe(1);
+		expect(stream.listenerCount("end")).toBe(1);
+		stream.write("a\nb\n");
+		expect(await waiting).toBe("a");
+		// Answered: the data listener is off, the end one stays.
+		expect(stream.listenerCount("data")).toBe(0);
+		expect(stream.listenerCount("end")).toBe(1);
+		// The state stayed: the queued line answers, and the ended one is null.
+		expect(await line()).toBe("b");
+		stream.end();
 		expect(await line()).toBe(null);
 	});
 

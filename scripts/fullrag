@@ -46,12 +46,16 @@ cleanup() { docker compose exec -T rag-api </dev/null rm -f "$handoff" 2>/dev/nu
 # The keys not copied yet: the traps name them when the operator interrupts the delivery.
 undelivered=()
 report_undelivered() { # says which keys were not copied, and how to replace them
-	[ "${#undelivered[@]}" -gt 0 ] || return 0
-	local list
-	list="$(printf '%s, ' "${undelivered[@]}")"
-	list="${list%, }"
-	printf 'Not copied: %s.\n' "$list"
-	printf 'The keys exist but were not delivered: revoke them with `fullrag keys revoke <name>` and create new ones with `fullrag keys create`.\n'
+	if [ "${#undelivered[@]}" -gt 0 ]; then
+		local list
+		list="$(printf '%s, ' "${undelivered[@]}")"
+		list="${list%, }"
+		printf 'Not copied: %s.\n' "$list"
+	else
+		# The handoff was not read yet: the names are unknown, but the keys may exist.
+		printf 'A new key may exist and was not delivered. `fullrag keys list` shows the names.\n'
+	fi
+	printf 'If it was a new key, revoke it with `fullrag keys revoke <name>` and create another. If it was a rotation, run `fullrag keys rotate <name> --cancel`: the old key still works.\n'
 }
 trap 'cleanup; report_undelivered; exit 130' INT
 trap 'cleanup; report_undelivered; exit 143' TERM
@@ -89,9 +93,15 @@ read_status=0
 keys="$(docker compose exec -T rag-api </dev/null sh -c 'if [ -e "$1" ]; then cat "$1"; fi' sh "$handoff")" ||
 	read_status=$?
 if [ "$read_status" != 0 ]; then
-	echo "The new key could not be read: it may exist and was not delivered. 'fullrag keys list' shows its name; revoke it with 'fullrag keys revoke' and create another one." >&2
+	echo "The new key could not be read: it may exist and was not delivered. 'fullrag keys list' shows its name. If it was a new key, revoke it with \`fullrag keys revoke <name>\` and create another. If it was a rotation, run \`fullrag keys rotate <name> --cancel\`: the old key still works." >&2
 	exit 1
 fi
+# The names, as soon as the handoff is read and before the file is removed: an interrupt from
+# here on names them.
+while IFS=$'\t' read -r name key; do
+	[ -n "$name" ] || continue
+	undelivered+=("$name")
+done < <(printf '%s\n' "$keys")
 cleanup
 
 # --- Copy each new key to the clipboard, one at a time, without showing it -------------------
@@ -137,7 +147,23 @@ copy_key() { # $1 = the name, $2 = the key
 		printf 'Sent to the clipboard of your terminal. Paste it now. If nothing came, type s to show it.\n'
 	else
 		printf 'Could not copy the key. It is not lost: type s to show it.\n'
+		# Nothing was delivered: the caller keeps the name undelivered until `s` shows it.
+		return 1
 	fi
+}
+
+drop_name() { # removes a name from the undelivered list: it reached the operator
+	local target="$1" pending kept=()
+	if [ "${#undelivered[@]}" -gt 0 ]; then
+		for pending in "${undelivered[@]}"; do
+			[ "$pending" = "$target" ] || kept+=("$pending")
+		done
+	fi
+	undelivered=()
+	if [ "${#kept[@]}" -gt 0 ]; then
+		undelivered=("${kept[@]}")
+	fi
+	return 0
 }
 
 deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
@@ -153,17 +179,19 @@ deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
 		key_list+=("$key")
 	done < <(printf '%s\n' "$keys")
 	count=${#names[@]}
+	# Every key starts undelivered: its copy, or showing it with `s`, takes its name out of
+	# the list. An interrupt or the end of the input names what is left.
+	undelivered=()
+	if [ "$count" -gt 0 ]; then
+		undelivered=("${names[@]}")
+	fi
 	i=0
 	while [ "$i" -lt "$count" ]; do
 		name="${names[$i]}"
 		key="${key_list[$i]}"
-		# From this key until its copy succeeds, and then the rest, are not copied yet.
-		undelivered=("${names[@]:$i}")
-		copy_key "$name" "$key"
-		if [ "$((i + 1))" -lt "$count" ]; then
-			undelivered=("${names[@]:$((i + 1))}")
-		else
-			undelivered=()
+		# A copy that fails never loses the key: its name stays in the list until `s` shows it.
+		if copy_key "$name" "$key"; then
+			drop_name "$name"
 		fi
 		# Enter goes to the next key; `s` shows this one. A failed copy never loses it.
 		if [ "$((i + 1))" -lt "$count" ]; then
@@ -174,16 +202,20 @@ deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
 		while :; do
 			printf '%s: ' "$prompt"
 			if ! read -r answer; then
-				# The input ended. The keys after this one were never copied: say which, and
-				# how to replace them. The last one was copied: the delivery is finished.
-				if [ "$((i + 1))" -lt "$count" ]; then
+				# The input ended. The keys still undelivered: say which, and how to replace
+				# them. Nothing left: the delivery is finished.
+				if [ "${#undelivered[@]}" -gt 0 ]; then
 					report_undelivered
 					exit 1
 				fi
 				break
 			fi
 			case "$answer" in
-				s | S) printf '%s\n' "$key" ;;
+				s | S)
+					printf '%s\n' "$key"
+					# Shown on the screen: delivered, even if the copy failed.
+					drop_name "$name"
+					;;
 				*) break ;;
 			esac
 		done

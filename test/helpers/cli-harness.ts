@@ -62,6 +62,7 @@ export async function harness(options: HarnessOptions = {}): Promise<Harness> {
 	const pending = [...(options.keys ?? [])];
 	let doneCalls = 0;
 	const keys: KeyReader = {
+		arm: () => {},
 		next: async () => (pending.length > 0 ? (pending.shift() as MenuKey) : null),
 		done: () => {
 			doneCalls++;

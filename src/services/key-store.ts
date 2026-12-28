@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { KeyAccess } from "../config.js";
@@ -55,6 +55,18 @@ export class KeyStoreError extends Error {
 }
 
 const notFound = (name: string) => new KeyStoreError("not_found", `No key named "${name}".`);
+
+/**
+ * What the undo of a create or a rotation did. The undo acts on what the call created — the
+ * hashes say it — never on the name alone: a record that is no longer the one created, because
+ * another change owns it now, is left alone.
+ */
+export interface UndoOutcome {
+	/** The names the undo acted on: the keys revoked, or the rotation cancelled. */
+	done: string[];
+	/** The names left alone: the record is no longer the one the call created. */
+	leftAlone: string[];
+}
 
 /**
  * A new key: `frag_` plus 32 random bytes in base64url. Unsalted SHA-256 is enough to keep it:
@@ -290,16 +302,7 @@ export class KeyStore {
 				throw new KeyStoreError("not_rotating", `The key "${name}" has no rotation pending.`);
 			}
 			const next = records.map((candidate) =>
-				candidate === record
-					? {
-							id: record.id,
-							name: record.name,
-							hash: previous,
-							tenants: record.tenants,
-							access: record.access,
-							created_at: record.created_at,
-						}
-					: candidate,
+				candidate === record ? withoutRotation(record) : candidate,
 			);
 			return { records: next, value: undefined };
 		});
@@ -314,6 +317,57 @@ export class KeyStore {
 				records: records.filter((candidate) => candidate !== record),
 				value: undefined,
 			};
+		});
+	}
+
+	/**
+	 * The undo of a create, in ONE change: removes the records whose name AND hash are the ones
+	 * this call created — a pair is revoked together, never half of it. A record that is no
+	 * longer the one created (the name belongs to another key now) is left alone: revoking it
+	 * would destroy a key this call did not make. The hash is compared inside the program; it
+	 * is never printed.
+	 */
+	async revokeCreated(
+		expected: ReadonlyArray<{ name: string; hash: string }>,
+	): Promise<UndoOutcome> {
+		return this.change((records) => {
+			let next = records;
+			const done: string[] = [];
+			const leftAlone: string[] = [];
+			for (const { name, hash } of expected) {
+				const record = next.find((candidate) => candidate.name === name);
+				if (record !== undefined && record.hash === hash) {
+					next = next.filter((candidate) => candidate !== record);
+					done.push(name);
+				} else {
+					leftAlone.push(name);
+				}
+			}
+			return { records: next, value: { done, leftAlone } };
+		});
+	}
+
+	/**
+	 * The undo of a rotation: cancels the rotation only while the record is still the one the
+	 * rotation started — the same new hash, a rotation pending. A record that is no longer the
+	 * one started (the rotation was finished or cancelled, or the name given to another key) is
+	 * left alone: cancelling it would undo a change this call did not make. The hash is
+	 * compared inside the program; it is never printed.
+	 */
+	async undoRotation(name: string, expectedHash: string): Promise<UndoOutcome> {
+		return this.change((records) => {
+			const record = records.find((candidate) => candidate.name === name);
+			if (
+				record === undefined ||
+				record.hash !== expectedHash ||
+				record.previous_hash === undefined
+			) {
+				return { records, value: { done: [] as string[], leftAlone: [name] } };
+			}
+			const next = records.map((candidate) =>
+				candidate === record ? withoutRotation(record) : candidate,
+			);
+			return { records: next, value: { done: [name], leftAlone: [] as string[] } };
 		});
 	}
 
@@ -402,10 +456,12 @@ export class KeyStore {
 	/**
 	 * Runs the action holding the lock of the file, created with the flag `wx` and retried for
 	 * up to 5 s; a lock older than 30 s belongs to a change that died holding it, and is taken
-	 * over by renaming it to a unique name — atomic, so a second taker finds the name free
-	 * instead of removing a lock it does not know. The lock holds a random token: the change
-	 * commits only while the token is still there, and removes the lock only when it is still
-	 * its own. Released in `finally`, so a failed change cannot lock the file.
+	 * over by renaming it to a unique name. The takeover checks the token: the lock is removed
+	 * only while the token read before the rename is still the one of the renamed file — a lock
+	 * created in between belongs to a change that is working, and is put back with `link`,
+	 * which fails instead of replacing a lock that exists again. The lock holds a random token:
+	 * the change commits only while the token is still there, and removes the lock only when it
+	 * is still its own. Released in `finally`, so a failed change cannot lock the file.
 	 */
 	private async withLock<T>(action: (token: string) => Promise<T>): Promise<T> {
 		const lock = `${this.file}.lock`;
@@ -423,16 +479,36 @@ export class KeyStore {
 				}
 			} catch (error) {
 				if (!isErrno(error, "EEXIST")) throw error;
+				// The token of the lock, read before the age: the takeover below removes the
+				// lock only while this token is still the one at it.
+				const seen = await lockToken(lock);
 				const age = await lockAge(lock);
-				if (age !== null && age > LOCK_STALE_MS) {
+				if (seen !== null && age !== null && age > LOCK_STALE_MS) {
 					const taken = `${lock}.${randomBytes(8).toString("hex")}`;
 					try {
 						await rename(lock, taken);
-						await unlink(taken).catch(() => {});
 					} catch (takeover) {
 						// The rename found the lock gone already: another taker took it first.
 						if (!isErrno(takeover, "ENOENT")) throw takeover;
+						continue;
 					}
+					// The renamed file is the lock seen above only while the token is the one
+					// read: another lock means a change created one in between, and taking it
+					// over would let a third change in beside it. Put it back with `link` —
+					// which fails instead of replacing a lock that exists again — and go on
+					// waiting. The taken name goes either way, and the folder stays clean.
+					if ((await lockToken(taken)) !== seen) {
+						try {
+							await link(taken, lock);
+							await unlink(taken);
+						} catch {
+							// The put-back failed: the one taken cannot go back. It is gone
+							// with its change failing on the token check.
+							await unlink(taken).catch(() => {});
+						}
+						continue;
+					}
+					await unlink(taken).catch(() => {});
 					continue;
 				}
 				if (performance.now() >= deadline) {
@@ -487,6 +563,19 @@ async function lockAge(lock: string): Promise<number | null> {
 	} catch {
 		return null;
 	}
+}
+
+/** A record whose pending rotation is cancelled: the previous hash takes the place of the
+ * new one, alone. */
+function withoutRotation(record: StoredKeyRecord): StoredKeyRecord {
+	return {
+		id: record.id,
+		name: record.name,
+		hash: record.previous_hash ?? record.hash,
+		tenants: record.tenants,
+		access: record.access,
+		created_at: record.created_at,
+	};
 }
 
 /** The record of a new key; the input is validated the same way the file is. */

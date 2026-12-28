@@ -329,8 +329,12 @@ describe("the launcher", () => {
 		expect(result.code).toBe(1);
 		expect(result.stderr).toContain("could not be read");
 		expect(result.stderr).toContain("fullrag keys list");
-		expect(result.stderr).toContain("revoke");
+		// Both cases are named: revoking a rotated key would cut the old one the application
+		// still uses, so the guide says the two ways apart.
+		expect(result.stderr).toContain("fullrag keys revoke <name>");
 		expect(result.stderr).toContain("create another");
+		expect(result.stderr).toContain("fullrag keys rotate <name> --cancel");
+		expect(result.stderr).toContain("the old key still works");
 		// The handoff file is kept: the key may still be read from it.
 		expect(readdirSync(join(state, "devshm"))).toHaveLength(1);
 	});
@@ -357,8 +361,12 @@ describe("the launcher", () => {
 		const result = await runLauncher(["keys", "create"], { stdin: "" });
 		expect(result.code).toBe(1);
 		expect(result.stdout).toContain("Not copied: app-index.");
-		expect(result.stdout).toContain("fullrag keys revoke");
-		expect(result.stdout).toContain("fullrag keys create");
+		// Both cases are named: revoking a rotated key would cut the old one the application
+		// still uses, so the guide says the two ways apart.
+		expect(result.stdout).toContain("fullrag keys revoke <name>");
+		expect(result.stdout).toContain("create another");
+		expect(result.stdout).toContain("fullrag keys rotate <name> --cancel");
+		expect(result.stdout).toContain("the old key still works");
 		// The first key was copied before its prompt.
 		expect(readState("clipboard")).toBe("frag_a");
 	});

@@ -172,8 +172,10 @@ a new route cannot be left without a limit.
 JSON file (`KEYS_FILE`, `data/keys.json` by default) that keeps only SHA-256 hashes, never the keys: a
 leak of the file does not leak a key. Unsalted SHA-256 is enough: the keys have 256 random bits. One
 class, the key store, is the only writer of the file: every change takes a lock (`<file>.lock`, a
-random token inside, retried for 5 s, taken over by rename when older than 30 s), reads the file
-again, writes a temp file with mode 0600, fsyncs it and renames it over the file — the rename
+random token inside, retried for 5 s, taken over by rename when older than 30 s — the rename removes
+the lock only while the token read before it is still the one at the lock, putting back any other,
+so a lock created in between is never stolen), reads the file again, writes a temp file with mode
+0600, fsyncs it and renames it over the file — the rename
 commits only while the lock still holds the change's token, so concurrent changes lose nothing, a
 failed write leaves the previous file intact, an invalid file is never overwritten, and a change
 whose lock was taken over stops instead of overwriting the taker's work. The service notices changes
@@ -195,7 +197,8 @@ the program with `docker compose exec`, so the machine needs only Docker. A new 
 the screen or in a log: the launcher passes the program a random handoff file in the container's
 `/dev/shm`, the program claims it before its first change — a failure there creates nothing — and
 writes `name<TAB>key` lines there with mode 0600; if the write fails afterwards the program takes
-the keys back, and the launcher reads and removes the file, keeping it and saying how to replace the
+back the keys it created — in one change, leaving a record another change owns — and the launcher
+reads and removes the file, keeping it and saying how to replace the
 key when the read itself fails. The key only ever lives in a shell variable and in pipes — never in
 an argument, an environment variable, a file on the host or a log — and is copied to the clipboard
 (`pbcopy`, `wl-copy`, `xclip`, `xsel`, or the OSC 52 sequence over SSH) without being shown; `s` shows

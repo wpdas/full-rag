@@ -24,8 +24,14 @@ import {
 
 // The failed-write test makes one rename fail, and the failed-lock test makes one unlink fail,
 // through flags the test sets: no other test is affected, and a test that fails before the call
-// cannot leak the failure.
-const state = vi.hoisted(() => ({ failNextRename: false, failNextUnlink: false }));
+// cannot leak the failure. The takeover test swaps the lock in the moment between the taker
+// seeing it stale and renaming it.
+const state = vi.hoisted(() => ({
+	failNextRename: false,
+	failNextUnlink: false,
+	swapStaleLock: false,
+	swapped: false,
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -35,6 +41,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 			if (state.failNextRename) {
 				state.failNextRename = false;
 				throw new Error("no space left on device");
+			}
+			if (state.swapStaleLock && String(args[0]).endsWith(".lock")) {
+				state.swapStaleLock = false;
+				state.swapped = true;
+				await actual.writeFile(String(args[0]), "fresh-holder-token");
 			}
 			return actual.rename(...args);
 		}),
@@ -69,6 +80,8 @@ beforeEach(async () => {
 afterEach(async () => {
 	state.failNextRename = false;
 	state.failNextUnlink = false;
+	state.swapStaleLock = false;
+	state.swapped = false;
 	await rm(dir, { recursive: true, force: true });
 });
 
@@ -696,6 +709,124 @@ describe("the lock token", () => {
 		expect((await store.list()).map((view) => view.name)).toEqual(["app"]);
 		const leftovers = (await readdir(dir)).filter((name) => name.includes("lock"));
 		expect(leftovers).toEqual([]);
+	});
+});
+
+describe("the stale lock takeover", () => {
+	it("does not take over a lock created after the stale one was seen: puts it back and keeps waiting", async () => {
+		const lock = `${file()}.lock`;
+		await writeFile(lock, "a-stale-token");
+		const past = new Date(Date.now() - 31_000);
+		await utimes(lock, past, past);
+		// The lock is swapped for a fresh one of another change in the moment between the
+		// taker seeing it stale and renaming it: taking that lock over would let a third
+		// change in beside the change that holds it.
+		state.swapStaleLock = true;
+		const store = new KeyStore(file());
+		const pending = store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		// The takeover ran: the fresh lock is back at the lock, put there by the taker.
+		const deadline = Date.now() + 5_000;
+		while (!state.swapped && Date.now() < deadline) await sleep(10);
+		expect(state.swapped).toBe(true);
+		await sleep(200);
+		expect(await readFile(lock, "utf8")).toBe("fresh-holder-token");
+		// The fresh change goes on alone: the taker waits for it, then takes the lock.
+		await unlink(lock);
+		await pending;
+		expect((await store.list()).map((view) => view.name)).toEqual(["app"]);
+		const leftovers = (await readdir(dir)).filter((name) => name.includes("lock"));
+		expect(leftovers).toEqual([]);
+	}, 15_000);
+});
+
+describe("the undo of a create", () => {
+	/** Two records of the file, with the keys they were created with. */
+	async function pair(store: KeyStore): Promise<[string, string]> {
+		const [a, b] = await store.create([
+			{ name: "app-search", tenants: ["tenant-a"], access: "read" },
+			{ name: "app-index", tenants: ["tenant-a"], access: "write" },
+		]);
+		return [a?.key ?? "", b?.key ?? ""];
+	}
+
+	it("revokes the records the call created, matched by name and hash", async () => {
+		const store = new KeyStore(file());
+		const [a, b] = await pair(store);
+		const outcome = await store.revokeCreated([
+			{ name: "app-search", hash: hashKey(a) },
+			{ name: "app-index", hash: hashKey(b) },
+		]);
+		expect(outcome).toEqual({ done: ["app-search", "app-index"], leftAlone: [] });
+		expect(await store.list()).toEqual([]);
+	});
+
+	it("leaves alone a record that is no longer the one created", async () => {
+		const store = new KeyStore(file());
+		const [a] = await pair(store);
+		// Another change gives the name to another key: the hash is not the one created.
+		await store.revoke("app-search");
+		const [other] = await store.create([
+			{ name: "app-search", tenants: ["tenant-a"], access: "read" },
+		]);
+		const outcome = await store.revokeCreated([{ name: "app-search", hash: hashKey(a) }]);
+		expect(outcome).toEqual({ done: [], leftAlone: ["app-search"] });
+		// The other change's record stays, whole.
+		const record = (await store.load()).find((candidate) => candidate.name === "app-search");
+		expect(record?.hash).toBe(hashKey(other?.key ?? ""));
+	});
+
+	it("revokes the pair in one change: a failed write leaves both", async () => {
+		const store = new KeyStore(file());
+		const [a, b] = await pair(store);
+		// The write of the undo fails: one change takes both records back or neither, never
+		// half the pair.
+		state.failNextRename = true;
+		await expect(
+			store.revokeCreated([
+				{ name: "app-search", hash: hashKey(a) },
+				{ name: "app-index", hash: hashKey(b) },
+			]),
+		).rejects.toThrow(/no space left/);
+		expect((await store.list()).map((view) => view.name)).toEqual(["app-search", "app-index"]);
+	});
+});
+
+describe("the undo of a rotation", () => {
+	it("cancels the rotation while the record is the one the rotation started", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const rotated = await store.rotate("app");
+		const outcome = await store.undoRotation("app", hashKey(rotated.key));
+		expect(outcome).toEqual({ done: ["app"], leftAlone: [] });
+		const [record] = await store.load();
+		expect(record).not.toHaveProperty("previous_hash");
+	});
+
+	it("leaves alone a rotation another change finished", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const rotated = await store.rotate("app");
+		// Another change finishes the rotation: the old key stopped working on purpose.
+		await store.finishRotation("app");
+		const outcome = await store.undoRotation("app", hashKey(rotated.key));
+		expect(outcome).toEqual({ done: [], leftAlone: ["app"] });
+		// The finished rotation stays finished: the old key does not come back on its own.
+		const [record] = await store.load();
+		expect(record?.hash).toBe(hashKey(rotated.key));
+		expect(record).not.toHaveProperty("previous_hash");
+	});
+
+	it("leaves alone a record that is no longer the one rotated", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const rotated = await store.rotate("app");
+		// Another change revokes the name and rotates a new key under it.
+		await store.revoke("app");
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await store.rotate("app");
+		const outcome = await store.undoRotation("app", hashKey(rotated.key));
+		expect(outcome).toEqual({ done: [], leftAlone: ["app"] });
+		expect((await store.list()).map((view) => view.name)).toEqual(["app"]);
 	});
 });
 

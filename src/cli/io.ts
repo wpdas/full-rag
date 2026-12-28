@@ -10,6 +10,12 @@ export type MenuKey =
 
 /** Reads keypresses for the menu: raw mode on the terminal, or a queue in the tests. */
 export interface KeyReader {
+	/**
+	 * Turns raw mode on without reading a key: the menu calls it before it hides the cursor, so
+	 * a Ctrl+C that arrives in between is a key press the menu answers, not a signal that ends
+	 * the process with the cursor hidden. Safe to call more than once.
+	 */
+	arm(): void;
 	/** The next keypress, or null when the input ends. */
 	next(): Promise<MenuKey | null>;
 	/** Ends raw mode; the menu shows the cursor again itself. Safe to call more than once. */
@@ -36,16 +42,20 @@ export interface CliIo {
 /**
  * Reads lines from a stream: null at the end, the last partial line still read. The remainder of
  * a chunk and the ended state are kept between calls, so a chunk with several lines, or two
- * questions answered in one chunk, lose nothing. The listeners are attached at the first call, so
- * keypresses read before it are never buffered as lines; the stream is paused again whenever no
- * call is waiting, so the process can end with the input idle.
+ * questions answered in one chunk, lose nothing. The data listener is attached while a call waits
+ * and removed as soon as it is answered, keeping the queue, the remainder and the ended state: what
+ * arrives in between waits in the stream, so the keypresses of a menu opened in between never
+ * enter the next typed answer. The end listener stays — a stream that ends with no call waiting
+ * must not lose its end. The stream is paused whenever no call waits, so the process can end with
+ * the input idle.
  */
 export function lineReader(stdin: NodeJS.ReadableStream): () => Promise<string | null> {
 	const queue: string[] = [];
 	let buffer = "";
 	let ended = false;
 	let pending: ((value: string | null) => void) | null = null;
-	let attached = false;
+	let dataOn = false;
+	let endOn = false;
 
 	/** The next line: a queued one, or the partial line at the end (once); undefined: wait. */
 	const take = (): string | null | undefined => {
@@ -62,9 +72,12 @@ export function lineReader(stdin: NodeJS.ReadableStream): () => Promise<string |
 		if (value === undefined) return;
 		const resolve = pending;
 		pending = null;
+		// No call waits: the data listener goes — what arrives before the next call waits in
+		// the stream — and the stream stops flowing: an idle stdin must not hold the process
+		// open. The lines still queued answer the next call without any flow.
+		stdin.off("data", onData);
+		dataOn = false;
 		resolve(value);
-		// With no call waiting, the stream stops flowing: an idle stdin must not hold the
-		// process open. The lines still queued answer the next call without any flow.
 		stdin.pause();
 	};
 	const onData = (chunk: Buffer | string): void => {
@@ -82,10 +95,14 @@ export function lineReader(stdin: NodeJS.ReadableStream): () => Promise<string |
 		settle();
 	};
 	const attach = (): void => {
-		if (attached) return;
-		attached = true;
-		stdin.on("data", onData);
-		stdin.on("end", onEnd);
+		if (!dataOn) {
+			dataOn = true;
+			stdin.on("data", onData);
+		}
+		if (!endOn) {
+			endOn = true;
+			stdin.on("end", onEnd);
+		}
 	};
 
 	return () => {
@@ -190,16 +207,21 @@ export function processKeyReader(): KeyReader {
 	// ended mid-way: both are kept between calls.
 	const queue: MenuKey[] = [];
 	let buffer = "";
+	const arm = (): void => {
+		if (!raw) {
+			process.stdin.setRawMode(true);
+			raw = true;
+		}
+	};
 	return {
+		arm,
 		next() {
 			// A key press already parsed answers at once.
 			const queued = queue.shift();
 			if (queued !== undefined) return Promise.resolve(queued);
 			const stdin = process.stdin;
-			if (!raw) {
-				stdin.setRawMode(true);
-				raw = true;
-			}
+			// Raw mode is on before the first read; the menu arms it before it draws.
+			arm();
 			stdin.resume();
 			return new Promise((resolve) => {
 				const settle = (key: MenuKey | null) => {
