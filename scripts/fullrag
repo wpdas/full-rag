@@ -10,7 +10,8 @@
 # with bash 3.2 on macOS), runs the program in the rag-api container, and copies a new key to the
 # clipboard without showing it: the key only ever lives in a shell variable and in pipes, never in
 # an argument, an environment variable, a file on the host or a log. `printf` is a builtin, so it
-# does not show in the process list.
+# does not show in the process list. No here-string or here-document is used: bash before 5.1
+# writes them to a temporary file, and the keys would touch the host's disk.
 set -euo pipefail
 
 # --- Find the repository, following the symlink that points here -----------------------------
@@ -40,9 +41,22 @@ fi
 
 # --- The handoff file: the program writes the new keys there, inside the container ------------
 handoff="/dev/shm/fullrag-${RANDOM}-${RANDOM}"
-cleanup() { docker compose exec -T rag-api rm -f "$handoff" 2>/dev/null || true; }
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
+# An exec that needs no input reads from /dev/null, or it swallows what the user typed ahead.
+cleanup() { docker compose exec -T rag-api </dev/null rm -f "$handoff" 2>/dev/null || true; }
+# The keys not copied yet: the traps name them when the operator interrupts the delivery.
+undelivered=()
+report_undelivered() { # says which keys were not copied, and how to replace them
+	[ "${#undelivered[@]}" -gt 0 ] || return 0
+	local list
+	list="$(printf '%s, ' "${undelivered[@]}")"
+	list="${list%, }"
+	printf 'Not copied: %s.\n' "$list"
+	printf 'The keys exist but were not delivered: revoke them with `fullrag keys revoke <name>` and create new ones with `fullrag keys create`.\n'
+}
+trap 'cleanup; report_undelivered; exit 130' INT
+trap 'cleanup; report_undelivered; exit 143' TERM
+# A closed terminal removes the handoff file too, as an interrupt does.
+trap 'cleanup; report_undelivered; exit 129' HUP
 
 # --- Run the program in the container ---------------------------------------------------------
 # `-T` when stdin or stdout is not a terminal, so the program sees a TTY only when it should.
@@ -51,12 +65,33 @@ if [ ! -t 0 ] || [ ! -t 1 ]; then
 	exec_args+=(-T)
 fi
 exec_args+=(-e "FULLRAG_HANDOFF=$handoff")
+# The host's terminal settings go with it, only the ones that are set: docker sets TERM=xterm
+# inside the container, and without the host's the menu would never have color.
+for var in TERM COLORTERM NO_COLOR; do
+	if [ -n "${!var:-}" ]; then
+		exec_args+=(-e "$var=${!var}")
+	fi
+done
 exec_args+=(rag-api node dist/cli/main.js "$@")
 status=0
-docker compose "${exec_args[@]}" || status=$?
+if [ -t 0 ]; then
+	docker compose "${exec_args[@]}" || status=$?
+else
+	# Without a terminal the program reads no questions: it must not swallow the input.
+	docker compose "${exec_args[@]}" </dev/null || status=$?
+fi
 
 # --- Read the handoff the program wrote, then remove it --------------------------------------
-keys="$(docker compose exec -T rag-api cat "$handoff" 2>/dev/null || true)"
+# A missing handoff is a successful, empty answer: the program creates the file before it changes
+# the keys, so no file means no key was created. Any other failure may mean a key exists that
+# was never delivered: the file is kept, and the operator is told how to replace the key.
+read_status=0
+keys="$(docker compose exec -T rag-api </dev/null sh -c 'if [ -e "$1" ]; then cat "$1"; fi' sh "$handoff")" ||
+	read_status=$?
+if [ "$read_status" != 0 ]; then
+	echo "The new key could not be read: it may exist and was not delivered. 'fullrag keys list' shows its name; revoke it with 'fullrag keys revoke' and create another one." >&2
+	exit 1
+fi
 cleanup
 
 # --- Copy each new key to the clipboard, one at a time, without showing it -------------------
@@ -108,24 +143,45 @@ copy_key() { # $1 = the name, $2 = the key
 deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
 	local keys="$1"
 	[ -n "$keys" ] || return 0
-	local names key_list name key i count answer
+	local names key_list name key i count answer prompt
 	names=()
 	key_list=()
+	# A process substitution, not a here-string: the keys never reach a file of the host.
 	while IFS=$'\t' read -r name key; do
 		[ -n "$name" ] || continue
 		names+=("$name")
 		key_list+=("$key")
-	done <<<"$keys"
+	done < <(printf '%s\n' "$keys")
 	count=${#names[@]}
 	i=0
 	while [ "$i" -lt "$count" ]; do
 		name="${names[$i]}"
 		key="${key_list[$i]}"
+		# From this key until its copy succeeds, and then the rest, are not copied yet.
+		undelivered=("${names[@]:$i}")
 		copy_key "$name" "$key"
+		if [ "$((i + 1))" -lt "$count" ]; then
+			undelivered=("${names[@]:$((i + 1))}")
+		else
+			undelivered=()
+		fi
 		# Enter goes to the next key; `s` shows this one. A failed copy never loses it.
+		if [ "$((i + 1))" -lt "$count" ]; then
+			prompt='Press Enter for the next key, or s to show it'
+		else
+			prompt='Press Enter to finish, or s to show it'
+		fi
 		while :; do
-			printf 'Press Enter for the next key, or s to show it: '
-			read -r answer || break
+			printf '%s: ' "$prompt"
+			if ! read -r answer; then
+				# The input ended. The keys after this one were never copied: say which, and
+				# how to replace them. The last one was copied: the delivery is finished.
+				if [ "$((i + 1))" -lt "$count" ]; then
+					report_undelivered
+					exit 1
+				fi
+				break
+			fi
 			case "$answer" in
 				s | S) printf '%s\n' "$key" ;;
 				*) break ;;
@@ -133,6 +189,7 @@ deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
 		done
 		i=$((i + 1))
 	done
+	undelivered=()
 }
 
 deliver_keys "$keys"

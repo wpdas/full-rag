@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { type FileHandle, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { KeyAccess } from "../config.js";
@@ -239,7 +239,7 @@ export class KeyStore {
 			if (record.previous_hash !== undefined) {
 				throw new KeyStoreError(
 					"rotation_pending",
-					`The key "${name}" already has a rotation pending; finish or revoke it first.`,
+					`The key "${name}" already has a rotation pending; finish it with \`fullrag keys rotate ${name} --finish\` once the application uses the new value, or cancel it with \`fullrag keys rotate ${name} --cancel\`.`,
 				);
 			}
 			const key = newKey();
@@ -272,6 +272,35 @@ export class KeyStore {
 				};
 				return finished;
 			});
+			return { records: next, value: undefined };
+		});
+	}
+
+	/**
+	 * Cancels a pending rotation: the previous hash takes the place of the new one, so the new
+	 * value stops working and the old one goes on alone. The way out when a rotated key was
+	 * lost, and the undo of a rotation whose new value could not be delivered.
+	 */
+	async cancelRotation(name: string): Promise<void> {
+		await this.change((records) => {
+			const record = records.find((candidate) => candidate.name === name);
+			if (record === undefined) throw notFound(name);
+			const previous = record.previous_hash;
+			if (previous === undefined) {
+				throw new KeyStoreError("not_rotating", `The key "${name}" has no rotation pending.`);
+			}
+			const next = records.map((candidate) =>
+				candidate === record
+					? {
+							id: record.id,
+							name: record.name,
+							hash: previous,
+							tenants: record.tenants,
+							access: record.access,
+							created_at: record.created_at,
+						}
+					: candidate,
+			);
 			return { records: next, value: undefined };
 		});
 	}
@@ -310,8 +339,8 @@ export class KeyStore {
 			);
 		}
 		const keys = result.data.keys;
-		await this.withLock(async () => {
-			await this.write(keys);
+		await this.withLock(async (token) => {
+			await this.write(keys, token);
 		});
 		return keys.length;
 	}
@@ -323,19 +352,22 @@ export class KeyStore {
 	private async change<T>(
 		action: (records: StoredKeyRecord[]) => { records: StoredKeyRecord[]; value: T },
 	): Promise<T> {
-		return this.withLock(async () => {
+		return this.withLock(async (token) => {
 			const records = await this.load();
 			const { records: next, value } = action(records);
-			await this.write(next);
+			await this.write(next, token);
 			return value;
 		});
 	}
 
 	/**
 	 * Writes the file as a temp file with mode 0600, fsyncs it and renames it over the file: a
-	 * reader never sees half a file, and a failed write leaves the previous file intact.
+	 * reader never sees half a file, and a failed write leaves the previous file intact. The
+	 * rename commits the change only while the lock still holds this change's token: if the
+	 * lock was taken over as stale while the change ran, another writer may have committed too,
+	 * and this rename would lose its work.
 	 */
-	private async write(records: StoredKeyRecord[]): Promise<void> {
+	private async write(records: StoredKeyRecord[], token: string): Promise<void> {
 		// The whole content is validated before writing: the store must never write a file it
 		// would refuse to read, like one with a duplicated name, id or hash. The callers
 		// check most of it already; this is the last gate, and it is the same rules.
@@ -354,6 +386,12 @@ export class KeyStore {
 			} finally {
 				await handle.close();
 			}
+			if ((await lockToken(`${this.file}.lock`)) !== token) {
+				throw new KeyStoreError(
+					"locked",
+					`The keys file ${this.file} is locked by another change.`,
+				);
+			}
 			await rename(tmp, this.file);
 		} catch (error) {
 			await unlink(tmp).catch(() => {});
@@ -363,26 +401,41 @@ export class KeyStore {
 
 	/**
 	 * Runs the action holding the lock of the file, created with the flag `wx` and retried for
-	 * up to 5 s; a lock older than 30 s belongs to a change that died holding it, and may be
-	 * taken over. Released in `finally`, so a failed change cannot lock the file.
+	 * up to 5 s; a lock older than 30 s belongs to a change that died holding it, and is taken
+	 * over by renaming it to a unique name — atomic, so a second taker finds the name free
+	 * instead of removing a lock it does not know. The lock holds a random token: the change
+	 * commits only while the token is still there, and removes the lock only when it is still
+	 * its own. Released in `finally`, so a failed change cannot lock the file.
 	 */
-	private async withLock<T>(action: () => Promise<T>): Promise<T> {
+	private async withLock<T>(action: (token: string) => Promise<T>): Promise<T> {
 		const lock = `${this.file}.lock`;
 		// The folder may not exist yet (the default is data/keys.json); the file is made below.
 		await mkdir(dirname(this.file), { recursive: true });
-		const deadline = Date.now() + LOCK_RETRY_MS;
+		const deadline = performance.now() + LOCK_RETRY_MS;
 		for (;;) {
-			let handle: FileHandle;
+			const token = randomBytes(8).toString("hex");
 			try {
-				handle = await open(lock, "wx");
+				const handle = await open(lock, "wx");
+				try {
+					await handle.writeFile(token, "utf8");
+				} finally {
+					await handle.close();
+				}
 			} catch (error) {
 				if (!isErrno(error, "EEXIST")) throw error;
 				const age = await lockAge(lock);
 				if (age !== null && age > LOCK_STALE_MS) {
-					await unlink(lock).catch(() => {});
+					const taken = `${lock}.${randomBytes(8).toString("hex")}`;
+					try {
+						await rename(lock, taken);
+						await unlink(taken).catch(() => {});
+					} catch (takeover) {
+						// The rename found the lock gone already: another taker took it first.
+						if (!isErrno(takeover, "ENOENT")) throw takeover;
+					}
 					continue;
 				}
-				if (Date.now() >= deadline) {
+				if (performance.now() >= deadline) {
 					throw new KeyStoreError(
 						"locked",
 						`The keys file ${this.file} is locked by another change.`,
@@ -392,15 +445,37 @@ export class KeyStore {
 				continue;
 			}
 			try {
-				return await action();
+				return await action(token);
 			} finally {
 				// A failure to close or to remove the lock must not replace the result of the
 				// action: the change was saved, and the caller must get it, not an error about
 				// the lock. The lock may also be gone already, taken over as stale.
-				await handle.close().catch(() => {});
-				await unlink(lock).catch(() => {});
+				await releaseLock(lock, token);
 			}
 		}
+	}
+}
+
+/**
+ * Removes the lock only while it is still the one this change holds: the token says so. A lock
+ * taken over while the change ran belongs to the taker, and removing it would let a third
+ * change in while the taker works.
+ */
+async function releaseLock(lock: string, token: string): Promise<void> {
+	try {
+		if ((await readFile(lock, "utf8")).trim() !== token) return;
+		await unlink(lock);
+	} catch {
+		// The lock is gone already, or cannot be read: there is nothing to remove.
+	}
+}
+
+/** The token of the lock, or null when the lock is gone or cannot be read. */
+async function lockToken(lock: string): Promise<string | null> {
+	try {
+		return (await readFile(lock, "utf8")).trim();
+	} catch {
+		return null;
 	}
 }
 
@@ -458,7 +533,8 @@ export class KeyFileCache {
 	private records: StoredKeyRecord[];
 	/** The stamp of the file the records came from, or the last one an error was reported for. */
 	private processed: FileStamp | null = null;
-	private lastCheck = 0;
+	/** Negative, so the first refresh is due even seconds after the process started. */
+	private lastCheck = -REFRESH_MS;
 	private pending: Promise<void> | null = null;
 	private statFailed = false;
 	/** True while the file cannot be read, so the error is logged once per run of failures. */
@@ -480,8 +556,10 @@ export class KeyFileCache {
 	async refresh(): Promise<void> {
 		// A refresh already running answers every request that arrives while it runs.
 		if (this.pending !== null) return this.pending;
-		if (Date.now() - this.lastCheck < REFRESH_MS) return;
-		this.lastCheck = Date.now();
+		// performance.now() is monotonic: with the clock, a clock moved back would delay the
+		// check, and with it the revocation of a key.
+		if (performance.now() - this.lastCheck < REFRESH_MS) return;
+		this.lastCheck = performance.now();
 		this.pending = this.update().finally(() => {
 			this.pending = null;
 		});

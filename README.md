@@ -39,13 +39,14 @@ cp .env.example .env
 # http://host.docker.internal:8081/v1 for `make up` and http://localhost:8081/v1 for `make dev`.
 make up            # the API and Qdrant in the background
 make install-cli   # link the `fullrag` command into ~/.local/bin
-fullrag keys create
+fullrag keys create --tenant app-financeiro --access write
 ```
 
-`fullrag keys create` asks for a tenant and copies a new key to your clipboard, without showing it.
-The API is at `http://localhost:3333`, its interactive reference at `http://localhost:3333/docs`, and
-a short integration guide for people and coding agents at `http://localhost:3333/llms.txt`. With the
-key it copied, for the tenant you chose:
+`fullrag keys create` creates a key for the tenant you give and copies it to your clipboard, without
+showing it. A `--access write` key adds, replaces, deletes and searches, so the calls below work with
+it. The API is at `http://localhost:3333`, its interactive reference at `http://localhost:3333/docs`,
+and a short integration guide for people and coding agents at `http://localhost:3333/llms.txt`. With
+the key it copied:
 
 ```bash
 export API_KEY=<paste the key>
@@ -58,8 +59,10 @@ curl -s localhost:3333/v1/retrieve -H "x-api-key: $API_KEY" -H 'content-type: ap
 ```
 
 **Connecting an application.** Give its developer, or coding agent, the address of `/llms.txt`, a
-tenant id and a key. Create the key with `fullrag keys create` — for an application that only
-searches, choose `Search only`, which makes it read-only. Keep keys on the application's server.
+tenant id and a key. `fullrag keys create` without `--access` asks what the key should do: the
+recommended choice makes a pair — `<name>-search` to search and `<name>-index` to add, replace and
+delete — which suits an application that indexes documents and answers from them; an application
+that only searches takes `Search only`, which is read-only. Keep keys on the application's server.
 `API_KEYS` in `.env` remains an alternative for setting keys by hand. See the
 [command reference](docs/CLI.md).
 

@@ -88,7 +88,9 @@ restore_keys() {
 	echo "Keys revoked after the backup was made may come back."
 	read -r -p 'Type "restore keys" to continue: ' answer
 	[ "$answer" = "restore keys" ] || { echo "Cancelled."; exit 1; }
-	cat "$file" | docker compose exec -T rag-api node dist/cli/main.js keys import
+	# `run --rm` starts the program even while the service keeps restarting, which is the case
+	# the restore is for; the file goes in by redirection, not through a pipe of the script.
+	docker compose run --rm -T --no-deps rag-api node dist/cli/main.js keys import <"$file"
 	echo "Restored the keys from $file"
 }
 

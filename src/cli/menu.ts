@@ -1,3 +1,4 @@
+import { type ColorMode, dim, styleSelected } from "./color.js";
 import type { CliIo, KeyReader } from "./io.js";
 
 /** The operator left with Ctrl+C: the process leaves with the code of a signal. */
@@ -8,26 +9,47 @@ export class Interrupted extends Error {
 	}
 }
 
+/** One item of the menu: a label and, optionally, a short dim description aligned after it. */
+export interface MenuChoice {
+	label: string;
+	description?: string;
+}
+
+/** The hint under the menu, dim: how to move, choose and quit. */
+export const MENU_HINT = "↑↓ move · Enter choose · q quit";
+
 /**
  * Moves through the items with the arrows, j/k or the number; Enter chooses; Esc, q and
  * Ctrl+C leave. Returns the index chosen, or null when the operator left. The cursor hides
- * while the menu moves and is visible again at the end, and raw mode is off.
+ * while the menu moves and is visible again at the end, and raw mode is off. When an item is
+ * chosen the menu and its hint are erased, keeping what was above them; without color the
+ * marker alone shows the selection.
  */
 export async function pick(
 	io: CliIo,
 	keys: KeyReader,
-	items: readonly string[],
+	items: readonly (string | MenuChoice)[],
+	mode: ColorMode,
 ): Promise<number | null> {
-	if (items.length === 0) return null;
+	const choices = items.map((item) => (typeof item === "string" ? { label: item } : item));
+	if (choices.length === 0) return null;
 	let selected = 0;
 	let drawn = 0;
+	const described = choices.some((choice) => choice.description !== undefined);
+	const width = Math.max(...choices.map((choice) => choice.label.length));
 	const draw = (): void => {
 		// Up to the first line of the menu and clear what is below it, then draw again.
 		if (drawn > 0) io.out(`\x1b[${drawn}A\x1b[0J`);
-		items.forEach((item, index) => {
-			io.out(`${index === selected ? ">" : " "} ${item}\n`);
+		choices.forEach((choice, index) => {
+			const isSelected = index === selected;
+			const label = `${isSelected ? "❯" : " "} ${choice.label}`;
+			const padded = described ? label.padEnd(width + 2) : label;
+			const description =
+				choice.description === undefined ? "" : `  ${dim(choice.description, mode)}`;
+			io.out(`${isSelected ? styleSelected(padded, mode) : padded}${description}\n`);
 		});
-		drawn = items.length;
+		io.out(`${dim(MENU_HINT, mode)}\n`);
+		drawn = choices.length + 1;
 	};
 	io.out("\x1b[?25l");
 	try {
@@ -39,22 +61,24 @@ export async function pick(
 			if (key.kind === "escape") return null;
 			if (key.kind === "char") {
 				if (key.char === "q" || key.char === "Q") return null;
-				if (key.char === "j") selected = (selected + 1) % items.length;
-				else if (key.char === "k") selected = (selected - 1 + items.length) % items.length;
+				if (key.char === "j") selected = (selected + 1) % choices.length;
+				else if (key.char === "k") selected = (selected - 1 + choices.length) % choices.length;
 				else if (key.char >= "1" && key.char <= "9") {
 					const index = Number(key.char) - 1;
-					if (index < items.length) selected = index;
+					if (index < choices.length) selected = index;
 				}
 				draw();
 				continue;
 			}
 			if (key.kind === "up") {
-				selected = (selected - 1 + items.length) % items.length;
+				selected = (selected - 1 + choices.length) % choices.length;
 				draw();
 			} else if (key.kind === "down") {
-				selected = (selected + 1) % items.length;
+				selected = (selected + 1) % choices.length;
 				draw();
 			} else if (key.kind === "enter") {
+				// Chosen: erase the menu and its hint, keeping the title above.
+				io.out(`\x1b[${drawn}A\x1b[0J`);
 				return selected;
 			}
 		}

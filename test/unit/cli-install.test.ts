@@ -37,15 +37,19 @@ interface RunResult {
 }
 
 /** Runs the installer with bash and the temporary BIN_DIR. */
-function runInstaller(args: string[], path?: string): Promise<RunResult> {
+function runInstaller(
+	args: string[],
+	path?: string,
+	options: { cwd?: string; script?: string } = {},
+): Promise<RunResult> {
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		BIN_DIR: binDir,
 		PATH: path ?? "/usr/bin:/bin",
 	};
 	return new Promise((resolveRun, rejectRun) => {
-		const child = spawn("/bin/bash", [installer, ...args], {
-			cwd: repo,
+		const child = spawn("/bin/bash", [options.script ?? installer, ...args], {
+			cwd: options.cwd ?? repo,
 			env,
 			stdio: ["pipe", "pipe", "pipe"],
 		});
@@ -106,6 +110,29 @@ describe("make install-cli", () => {
 		expect(result.code).toBe(1);
 		expect(result.stderr).toContain("Refusing to replace");
 		expect(readlinkSync(target())).toBe("/bin/ls");
+	});
+
+	it("replaces a link to the fullrag of another folder, saying so", async () => {
+		mkdirSync(binDir, { recursive: true });
+		// A moved repository: the link points to the launcher of another folder.
+		const otherLauncher = join(state, "elsewhere", "scripts", "fullrag");
+		mkdirSync(join(state, "elsewhere", "scripts"), { recursive: true });
+		symlinkSync(otherLauncher, target());
+		const result = await runInstaller(["install"]);
+		expect(result.code).toBe(0);
+		expect(result.stdout).toContain("Replacing");
+		expect(readlinkSync(target())).toBe(expectedSource);
+	});
+
+	it("works from any folder, with a relative path of its own", async () => {
+		// The script resolves its folder before any `cd`: run with a relative $0, from the
+		// scripts folder itself, so a folder computed after the `cd` would be the wrong one.
+		const result = await runInstaller(["install"], undefined, {
+			cwd: join(repo, "scripts"),
+			script: "./install-cli.sh",
+		});
+		expect(result.code).toBe(0);
+		expect(readlinkSync(target())).toBe(expectedSource);
 	});
 });
 

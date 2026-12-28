@@ -5,33 +5,52 @@
 #   scripts/install-cli.sh install     link it into BIN_DIR (default ~/.local/bin)
 #   scripts/install-cli.sh uninstall   remove the link
 #
-# It never replaces a file or a link that does not point to scripts/fullrag, and it never edits the
+# It never replaces a file or a link that does not point to a scripts/fullrag — a link to the
+# launcher of another folder, a moved repository, is replaced, saying so — and it never edits the
 # shell profile: when the folder is not in PATH it only prints the line to add. Both are safe to
 # repeat.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+
+# The folder of this script is resolved before any `cd`, so it works from any folder.
+script_dir="$(cd -P "$(dirname "$0")" && pwd)"
+cd "$script_dir/.."
 
 # The real, absolute path of the launcher, so the link and the check below agree on re-runs.
-source="$(cd -P "$(dirname "$0")" && pwd)/fullrag"
+source="$script_dir/fullrag"
 bin_dir="${BIN_DIR:-$HOME/.local/bin}"
 target="$bin_dir/fullrag"
 
-points_to_source() { # is $target a link to the launcher?
+points_to_launcher() { # is $target a link to a scripts/fullrag, wherever it is?
+	[ -L "$target" ] || return 1
+	local link
+	link="$(readlink "$target")"
+	# A relative link is resolved against the folder that holds the link.
+	case "$link" in
+		/*) ;;
+		*) link="$(dirname "$target")/$link" ;;
+	esac
+	[ "$(basename "$link")" = "fullrag" ] && [ "$(basename "$(dirname "$link")")" = "scripts" ]
+}
+
+points_to_source() { # is $target a link to this launcher?
 	[ -L "$target" ] || return 1
 	[ "$(readlink "$target")" = "$source" ]
 }
 
 install() {
 	mkdir -p "$bin_dir"
-	if [ -e "$target" ] || [ -L "$target" ]; then
-		# Something is already there: replace it only if it is our own link.
-		if points_to_source; then
-			echo "Already installed: $target"
-		else
-			echo "Refusing to replace $target: it is not a link to $source." >&2
-			echo "Remove it and run make install-cli again." >&2
-			exit 1
-		fi
+	if points_to_source; then
+		echo "Already installed: $target"
+	elif points_to_launcher; then
+		# A link to the launcher of another folder, a moved repository: replace it, saying so.
+		echo "Replacing $target: it pointed to the fullrag of another folder."
+		rm "$target"
+		ln -s "$source" "$target"
+		echo "Installed $target"
+	elif [ -e "$target" ] || [ -L "$target" ]; then
+		echo "Refusing to replace $target: it is not a link to a scripts/fullrag." >&2
+		echo "Remove it and run make install-cli again." >&2
+		exit 1
 	else
 		ln -s "$source" "$target"
 		echo "Installed $target"

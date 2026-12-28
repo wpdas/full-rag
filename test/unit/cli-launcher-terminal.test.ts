@@ -1,0 +1,300 @@
+import { spawn } from "node:child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { KeyStore } from "../../src/services/key-store.js";
+import { hasPython, keys, repo, runPty, terminalRestored } from "../helpers/pty.js";
+
+// The real launcher, in a real terminal, with a fake docker that runs the real program the way
+// `docker compose exec` would: only the variables given with -e reach it, plus the TERM=xterm
+// that Docker sets for a terminal. The PATH holds no real docker nor real clipboard tool.
+const launcher = join(repo, "scripts", "fullrag");
+let state: string;
+let bin: string;
+
+beforeEach(() => {
+	state = mkdtempSync(join(tmpdir(), "fullrag-launch-"));
+	bin = join(state, "bin");
+	mkdirSync(join(state, "devshm"), { recursive: true });
+	mkdirSync(bin);
+	// Only what the launcher and the fake docker need, so `command -v pbcopy` finds the fake or
+	// nothing. The fake docker reads the handoff with `sh`, as the container has it.
+	for (const [tool, path] of [
+		["bash", "/bin/bash"],
+		["sh", "/bin/sh"],
+		["dirname", "/usr/bin/dirname"],
+		["basename", "/usr/bin/basename"],
+		["readlink", "/usr/bin/readlink"],
+		["base64", "/usr/bin/base64"],
+		["tr", "/usr/bin/tr"],
+		["cat", "/bin/cat"],
+		["rm", "/bin/rm"],
+		["sleep", "/bin/sleep"],
+		["env", "/usr/bin/env"],
+		["stty", "/bin/stty"],
+	] as const) {
+		if (existsSync(path)) symlinkSync(path, join(bin, tool));
+	}
+	writeTool("docker", FAKE_DOCKER);
+});
+
+afterEach(() => {
+	rmSync(state, { recursive: true, force: true });
+});
+
+const FAKE_DOCKER = `#!/bin/bash
+printf '%s\\0' "$@" >>"$S/docker-args"
+[ "$1" = inspect ] && { printf true; exit 0; }
+shift # compose
+sub="$1"; shift
+[ "$sub" = ps ] && { echo container; exit 0; }
+tty=1
+vars=()
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-T) tty=0; shift ;;
+		-e) vars+=("$2"); shift 2 ;;
+		rag-api) shift; break ;;
+		*) shift ;;
+	esac
+done
+case "$1" in
+	node)
+		shift; shift # node dist/cli/main.js
+		inner=(PATH=/usr/bin:/bin "KEYS_FILE=$S/keys.json")
+		[ "$tty" = 1 ] && inner+=(TERM=xterm)
+		for v in "\${vars[@]}"; do
+			case "$v" in
+				FULLRAG_HANDOFF=*) inner+=("FULLRAG_HANDOFF=$S/devshm/\${v##*/}") ;;
+				*=*) inner+=("$v") ;;
+				*) [ -n "\${!v+x}" ] && inner+=("$v=\${!v}") ;;
+			esac
+		done
+		cd "$REPO" && exec env -i "\${inner[@]}" "$NODE" --import tsx src/cli/main.ts "$@"
+		;;
+	sh)
+		# The launcher reads the handoff with a shell snippet: run it against the fake /dev/shm.
+		shift # sh
+		shift # -c
+		script="$1"; shift
+		shift # $0 of the snippet
+		[ -e "$S/read-fails" ] && exit 1
+		sh -c "$script" sh "$S/devshm/$(basename "\${1:-}")"
+		;;
+	cat) cat "$S/devshm/\${2##*/}" 2>/dev/null ;;
+	rm) rm -f "$S/devshm/\${3##*/}" ;;
+esac
+`;
+
+function writeTool(name: string, content: string): void {
+	writeFileSync(join(bin, name), content);
+	chmodSync(join(bin, name), 0o755);
+}
+
+/** A clipboard tool that keeps the exact bytes and its arguments. */
+const clipboard = (name: string) =>
+	writeTool(name, `#!/bin/bash\nprintf '%s\\n' "$*" >"$S/${name}-args"\ncat >"$S/${name}-clip"\n`);
+
+const env = (extra: Record<string, string> = {}): Record<string, string> => ({
+	PATH: bin,
+	HOME: state,
+	TERM: "xterm-256color",
+	S: state,
+	REPO: repo,
+	NODE: process.execPath,
+	...extra,
+});
+
+const read = (name: string) => readFileSync(join(state, name), "utf8");
+const handoffs = () => readdirSync(join(state, "devshm"));
+const create = ["keys", "create", "--tenant", "tenant-a", "--access", "pair"];
+const store = () => new KeyStore(join(state, "keys.json"));
+
+/** The key of a clipboard or of the screen belongs to the record of that name. */
+async function isKeyOf(value: string, name: string): Promise<boolean> {
+	const { createHash } = await import("node:crypto");
+	const records = await store().load();
+	return records.some(
+		(r) => r.name === name && r.hash === createHash("sha256").update(value).digest("hex"),
+	);
+}
+
+const onePair = [
+	{ expect: "or s to show it: ", send: "\r" },
+	{ expect: "or s to show it: ", send: "\r" },
+];
+
+describe.skipIf(!hasPython)("the launcher in a real terminal, with the real program", () => {
+	it("creates a pair and copies the exact key, never showing it nor passing it as argument", async () => {
+		clipboard("pbcopy");
+		const result = await runPty({
+			argv: ["/bin/bash", launcher, ...create],
+			env: env(),
+			steps: onePair,
+		});
+		expect(result.code).toBe(0);
+		expect(result.output).not.toContain("frag_");
+		expect(read("docker-args")).not.toContain("frag_");
+		expect(read("pbcopy-args")).toBe("\n");
+		const copied = read("pbcopy-clip");
+		expect(copied).toMatch(/^frag_[A-Za-z0-9_-]{43}$/);
+		expect(await isKeyOf(copied, "tenant-a-index")).toBe(true);
+		expect(handoffs()).toEqual([]);
+		expect(terminalRestored(result.stty)).toBe(true);
+	});
+
+	it.each([
+		["wl-copy", { WAYLAND_DISPLAY: "wayland-0" }, ""],
+		["xclip", { DISPLAY: ":0" }, "-selection clipboard"],
+		["xsel", { DISPLAY: ":0" }, "--input --clipboard"],
+	])("copies with %s", async (tool, display, args) => {
+		clipboard(tool);
+		const result = await runPty({
+			argv: ["/bin/bash", launcher, ...create],
+			env: env(display),
+			steps: onePair,
+		});
+		expect(result.code).toBe(0);
+		expect(read(`${tool}-args`)).toBe(`${args}\n`);
+		expect(await isKeyOf(read(`${tool}-clip`), "tenant-a-index")).toBe(true);
+	});
+
+	it.each([
+		["SSH_TTY", { SSH_TTY: "/dev/ttys009" }],
+		["no clipboard tool", {}],
+	])("sends OSC 52 to the terminal with %s", async (label, extra) => {
+		if (label === "SSH_TTY") clipboard("pbcopy");
+		const result = await runPty({
+			argv: ["/bin/bash", launcher, "keys", "create", "--tenant", "a", "--access", "read"],
+			env: env(extra as Record<string, string>),
+			steps: [
+				{ expect: "or s to show it: ", send: "s\r" },
+				{ expect: "or s to show it: ", send: "\r" },
+			],
+		});
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: the OSC 52 sequence.
+		const base64 = /\x1b\]52;c;([A-Za-z0-9+/=]+)\x07/.exec(result.output)?.[1] ?? "";
+		const value = Buffer.from(base64, "base64").toString();
+		expect(await isKeyOf(value, "a-search")).toBe(true);
+		expect(result.output).toContain("Sent to the clipboard of your terminal");
+		// `s` then shows the same key.
+		expect(result.output.split(value)).toHaveLength(2);
+		expect(existsSync(join(state, "pbcopy-clip"))).toBe(false);
+	});
+
+	it("leaves no handoff file when Ctrl+C is pressed at the copy prompt", async () => {
+		clipboard("pbcopy");
+		const result = await runPty({
+			argv: ["/bin/bash", launcher, ...create],
+			env: env(),
+			steps: [{ expect: "or s to show it: ", send: keys.ctrlC }],
+		});
+		expect(result.code).toBe(130);
+		expect(handoffs()).toEqual([]);
+		expect(result.output).not.toContain("frag_");
+		// The key that was never copied is named, with how to replace it.
+		expect(result.output).toContain("Not copied: tenant-a-index");
+		expect(result.output).toContain("fullrag keys revoke");
+		expect(terminalRestored(result.stty)).toBe(true);
+	});
+
+	it("passes the exit code of the program on", async () => {
+		const cases: [string[], number][] = [
+			[["banana"], 2],
+			[["keys", "revoke", "ghost", "--yes"], 1],
+			[["--version"], 0],
+		];
+		for (const [args, code] of cases) {
+			const result = await runPty({ argv: ["/bin/bash", launcher, ...args], env: env() });
+			expect(result.code).toBe(code);
+		}
+	});
+
+	it("leaves the menu with Ctrl+C: exit 130", async () => {
+		const result = await runPty({
+			argv: ["/bin/bash", launcher],
+			env: env(),
+			steps: [{ expect: "Quit", send: keys.ctrlC }],
+		});
+		expect(result.code).toBe(130);
+		expect(terminalRestored(result.stty)).toBe(true);
+	});
+
+	// docker sets TERM=xterm inside the container whatever the terminal of the host is: the
+	// colors of the menu depend on the launcher passing the host's terminal settings on.
+	it.each([
+		["TERM=xterm-256color", {}, "\x1b[38;5;"],
+		["COLORTERM=truecolor", { COLORTERM: "truecolor" }, "\x1b[38;2;"],
+	])("colors the title of the menu with %s on the host", async (_, extra, code) => {
+		const result = await runPty({
+			argv: ["/bin/bash", launcher],
+			env: env(extra as Record<string, string>),
+			steps: [{ expect: "Quit", send: "q" }],
+		});
+		expect(result.output).toContain(code);
+	});
+
+	it("keeps the menu without color with NO_COLOR on the host", async () => {
+		const result = await runPty({
+			argv: ["/bin/bash", launcher],
+			env: env({ NO_COLOR: "1" }),
+			steps: [{ expect: "Quit", send: "q" }],
+		});
+		expect(result.output).not.toContain("\x1b[38");
+	});
+});
+
+describe("the launcher interrupted while the program runs", () => {
+	it("deletes the handoff file", async () => {
+		// The program writes the handoff and stays: the interrupt arrives during it.
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				"shift; shift # node dist/cli/main.js",
+				`for v in "\${vars[@]}"; do case "$v" in FULLRAG_HANDOFF=*) echo "a\tfrag_left" >"$S/devshm/\${v##*/}";; esac; done; : >"$S/started"; sleep 5; exit 0`,
+			),
+		);
+		const child = spawn("/bin/bash", [launcher, "keys", "create", "--show"], {
+			env: env(),
+			detached: true,
+			stdio: "ignore",
+		});
+		const closed = new Promise<number | null>((done) => child.on("close", done));
+		while (!existsSync(join(state, "started"))) await new Promise((r) => setTimeout(r, 50));
+		// As a terminal does: the signal reaches the whole process group.
+		process.kill(-(child.pid as number), "SIGINT");
+		expect(await closed).toBe(130);
+		expect(handoffs()).toEqual([]);
+	});
+
+	it("removes the handoff file when the terminal closes (HUP)", async () => {
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				"shift; shift # node dist/cli/main.js",
+				`for v in "\${vars[@]}"; do case "$v" in FULLRAG_HANDOFF=*) echo "a\tfrag_left" >"$S/devshm/\${v##*/}";; esac; done; : >"$S/started"; sleep 5; exit 0`,
+			),
+		);
+		const child = spawn("/bin/bash", [launcher, "keys", "create", "--show"], {
+			env: env(),
+			detached: true,
+			stdio: "ignore",
+		});
+		const closed = new Promise<number | null>((done) => child.on("close", done));
+		while (!existsSync(join(state, "started"))) await new Promise((r) => setTimeout(r, 50));
+		process.kill(-(child.pid as number), "SIGHUP");
+		expect(await closed).toBe(129);
+		expect(handoffs()).toEqual([]);
+	});
+});

@@ -26,6 +26,8 @@ export interface HarnessOptions {
 	env?: Record<string, string>;
 	/** The stdin lines, one per question or confirmation; empty ends the input. */
 	lines?: string[];
+	/** The whole stdin as text, for the commands that read it at once (`keys import`). */
+	input?: string;
 	/** The keypresses of the menu. */
 	keys?: MenuKey[];
 	interactive?: boolean;
@@ -50,6 +52,12 @@ export async function harness(options: HarnessOptions = {}): Promise<Harness> {
 		tty,
 		columns: options.columns ?? 80,
 		line: async () => (lines.length > 0 ? (lines.shift() as string) : null),
+		readAll: async () => {
+			if (options.input !== undefined) return options.input;
+			// The lines not asked yet, as one input: the import reads all of stdin at once.
+			const rest = lines.splice(0, lines.length);
+			return rest.length > 0 ? `${rest.join("\n")}\n` : "";
+		},
 	};
 	const pending = [...(options.keys ?? [])];
 	let doneCalls = 0;

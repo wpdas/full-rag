@@ -18,8 +18,9 @@ It is two pieces:
 make install-cli        # links ~/.local/bin/fullrag to scripts/fullrag
 ```
 
-`make install-cli` never replaces a file or a link that does not point to `scripts/fullrag`, and it
-never edits your shell profile: if `~/.local/bin` is not in your `PATH`, it prints the line to add.
+`make install-cli` never replaces a file or a link that does not point to a `scripts/fullrag` — a
+link to the launcher of another folder, a moved repository, is replaced, saying so — and it never
+edits your shell profile: if `~/.local/bin` is not in your `PATH`, it prints the line to add.
 Set `BIN_DIR` to choose another folder. `make uninstall-cli` removes only its own link. Both are safe
 to repeat.
 
@@ -35,12 +36,19 @@ A new key is shown only once, so `fullrag` copies it to your clipboard instead o
   came, type s to show it.`
 
 After any copy — or if it failed — the prompt accepts `s` to show that key, so a failed copy never
-loses it. Press Enter to go to the next key when more than one was created.
+loses it. Press Enter for the next key when more than one was created; the last one says
+`Press Enter to finish, or s to show it`. If you interrupt it (Ctrl+C) or the input ends with keys
+not copied yet, the launcher names them and says how to replace them: revoke them and create new
+ones.
 
 The key only ever lives in a shell variable and in pipes: never in an argument, an environment
 variable, a file on the host or a log. Under the hood the launcher passes the program a random
-handoff file in the container's `/dev/shm`; the program writes `name<TAB>key` lines there with mode
-`0600`, and the launcher reads and removes it.
+handoff file in the container's `/dev/shm`; the program claims it before its first change — if it
+cannot be opened, nothing is created — and writes `name<TAB>key` lines there with mode `0600`; the
+launcher reads and removes it. If the write fails after the keys exist, the program takes them back
+(revokes them, or cancels the rotation), and if that fails too it names them and says what to do. If
+the launcher cannot read the file at all, it keeps it and says the key may exist: `fullrag keys list`
+shows its name, and revoking it and creating another replaces it.
 
 `--show` prints the keys as `name<TAB>key` lines on stdout instead of copying them, which is what a
 script wants. **Without a terminal, `create` and `rotate` require `--show`** and refuse before
@@ -59,17 +67,21 @@ exits 1.
 fullrag keys create [--tenant a[,b]] [--access pair|read|write] [--name n] [--show] [--yes]
 ```
 
-Creates one key, or a pair when the access is `pair`. What is missing is asked in a terminal. The
-access choices, in order:
+Creates one key, or a pair when the access is `pair`. What is missing is asked in a terminal: the
+tenant as a line, the access as the arrow menu of the choices, in order:
 
 1. `One key to search, another to index (recommended for applications)` — a pair: `<name>-search`
    reads and `<name>-index` writes.
 2. `Search only` — a single read-only key.
 3. `Search, add, replace and delete` — a single read-write key.
 
+An invalid tenant or name typed at a question explains itself and asks again.
+
 The names: a pair gives `<base>-search` and `<base>-index`; a single key gives `<base>`. The base is
-`--name`, or the first tenant — plus `-search` or `-index` for a single key without `--name`. A taken
-name explains itself and, in a terminal, asks for another one.
+`--name`, or the first tenant — plus `-search` or `-index` for a single key without `--name`. A name
+may have at most 64 characters: one over the limit is checked before anything is created, explains
+the limit, and in a terminal asks for another base name. A taken name explains itself and, in a
+terminal, asks for another one.
 
 ### `keys list`
 
@@ -85,11 +97,13 @@ A table of name, tenants, access, origin and created. The keys of `API_KEYS` app
 ```bash
 fullrag keys rotate <name> [--show] [--yes]
 fullrag keys rotate <name> --finish [--yes]
+fullrag keys rotate <name> --cancel [--yes]
 ```
 
 Creates and copies the new value. The old one still works until the rotation is finished: run
-`fullrag keys rotate <name> --finish` once the application uses the new one. `--finish` asks for
-confirmation. While a rotation is pending, a new one is refused.
+`fullrag keys rotate <name> --finish` once the application uses the new one. `--cancel` is the way
+out when the new value was lost: the new key stops working and the old one goes on alone. Both ask
+for confirmation. While a rotation is pending, a new one is refused.
 
 ### `keys revoke`
 
@@ -107,14 +121,15 @@ removed in `.env`, followed by `make up`.
 fullrag tenants list
 ```
 
-A table of tenant, documents and keys. If Qdrant or the configuration fails, the tenants still show,
-with `?` as the document count and one line on stderr. The `keys` commands never need Qdrant nor the
-rest of the configuration.
+A table of tenant, documents and keys: the keys show by name with their access, `(read)` or
+`(write)`; the keys of `API_KEYS` as `.env entry <n>`. If Qdrant or the configuration fails, the
+tenants still show, with `?` as the document count and one line on stderr. The `keys` commands never
+need Qdrant nor the rest of the configuration.
 
 ### `--yes`
 
-Skips confirmations. Without a terminal, the commands that confirm (`rotate --finish`, `revoke`)
-require it.
+Skips confirmations. Without a terminal, the commands that confirm (`rotate --finish`,
+`rotate --cancel`, `revoke`) require it.
 
 ## Backups and restore
 
@@ -127,9 +142,11 @@ or with the API stopped, it says so and the documents are still backed up.
 `make restore-keys FILE=backups/keys_<date>.json` replaces the API keys. It warns that keys revoked
 after the backup was made may come back, and asks you to type `restore keys`. The program validates
 the file and writes it with the lock and rename of the key store, so an invalid file changes nothing.
-These use the hidden commands `keys export` and `keys import`.
+It runs the program with `docker compose run --rm`, so it works even while the service keeps
+restarting. These use the hidden commands `keys export` and `keys import`.
 
 ## Development
 
-`pnpm cli` runs the program on this machine instead of inside the container. Without the handoff
-file, `create` and `rotate` need `--show`, the same rule as without a terminal.
+`pnpm cli` runs the program on this machine instead of inside the container, reading `.env` when it
+exists. Without the handoff file, `create` and `rotate` need `--show`, the same rule as without a
+terminal.

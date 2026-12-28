@@ -12,10 +12,20 @@ function keysFile(env: NodeJS.ProcessEnv): string {
 	return env.KEYS_FILE === undefined || env.KEYS_FILE === "" ? "data/keys.json" : env.KEYS_FILE;
 }
 
-/** Counts the documents of a tenant through Qdrant, with the settings of the environment. */
-function countDocuments(env: NodeJS.ProcessEnv) {
-	return async (tenant: AuthorizedTenant): Promise<number> => {
-		const store = new VectorStore({
+/**
+ * Counts the documents of a tenant through Qdrant, with the settings of the environment. The
+ * store is built once per command, at the first count: building it per tenant would print the
+ * Qdrant client's warning about the api key over http once per tenant.
+ */
+function buildStore(env: NodeJS.ProcessEnv): VectorStore {
+	// The Qdrant client prints `console.warn` when the api key goes over http, and there is no
+	// option that silences it: the command keeps the warning out of its output by silencing
+	// only the construction, which warns and throws nothing else. A real error is a throw, and
+	// is never hidden.
+	const warn = console.warn;
+	console.warn = () => {};
+	try {
+		return new VectorStore({
 			url: env.QDRANT_URL ?? "http://localhost:6333",
 			...(env.QDRANT_API_KEY !== undefined &&
 				env.QDRANT_API_KEY !== "" && { apiKey: env.QDRANT_API_KEY }),
@@ -23,6 +33,15 @@ function countDocuments(env: NodeJS.ProcessEnv) {
 			embeddingModel: env.EMBEDDING_MODEL ?? "BAAI/bge-m3",
 			dimensions: Number(env.EMBEDDING_DIMENSIONS ?? 1024),
 		});
+	} finally {
+		console.warn = warn;
+	}
+}
+
+function countDocuments(env: NodeJS.ProcessEnv) {
+	let store: VectorStore | undefined;
+	return async (tenant: AuthorizedTenant): Promise<number> => {
+		store ??= buildStore(env);
 		return store.countDocuments(tenant);
 	};
 }

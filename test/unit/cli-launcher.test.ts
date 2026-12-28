@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import {
 	chmodSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -55,7 +56,8 @@ if [ "$cmd" = compose ]; then
         case "$1" in
           -T) shift ;;
           -e)
-            handoff="\${2#FULLRAG_HANDOFF=}"
+            # Only the handoff variable names the file; the terminal settings are ignored here.
+            case "$2" in FULLRAG_HANDOFF=*) handoff="\${2#FULLRAG_HANDOFF=}";; esac
             shift 2
             ;;
           rag-api) shift; break ;;
@@ -73,6 +75,15 @@ if [ "$cmd" = compose ]; then
             (umask 177; cat "$state/keys" >"$mapped")
           fi
           exit "\${FULLRAG_TEST_PROGRAM_EXIT:-0}"
+          ;;
+        sh)
+          # The launcher reads the handoff with a shell snippet: run it against the fake
+          # /dev/shm. With the marker, the read fails, as a broken docker would.
+          [ -e "$state/read-fails" ] && exit 1
+          shift # -c
+          script="\${1:-}"; shift
+          shift # $0 of the snippet
+          sh -c "$script" sh "$state/devshm/$(basename "\${1:-}")"
           ;;
         cat)
           mapped="$state/devshm/$(basename "\${1:-}")"
@@ -295,6 +306,68 @@ describe("the launcher", () => {
 		expect(result.stdout).toContain('Key "app-index" copied');
 		// The last key copied is the second one.
 		expect(readState("clipboard")).toBe("frag_b");
+	});
+
+	it("treats a missing handoff as no keys, and passes the exit code on", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		// No fixture: the program created nothing, so there is no handoff file to read.
+		const result = await runLauncher(["keys", "list"], { stdin: "" });
+		expect(result.code).toBe(0);
+		expect(stateExists("clipboard")).toBe(false);
+	});
+
+	it("says the key could not be read, keeps the handoff and exits 1 when reading fails", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app\tfrag_testkey123\n");
+		touch("read-fails");
+
+		const result = await runLauncher(["keys", "create"], { stdin: "\n" });
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("could not be read");
+		expect(result.stderr).toContain("fullrag keys list");
+		expect(result.stderr).toContain("revoke");
+		expect(result.stderr).toContain("create another");
+		// The handoff file is kept: the key may still be read from it.
+		expect(readdirSync(join(state, "devshm"))).toHaveLength(1);
+	});
+
+	it("prompts for the next key and for the last one differently", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app-search\tfrag_a\napp-index\tfrag_b\n");
+
+		const result = await runLauncher(["keys", "create"], { stdin: "\n\n" });
+		expect(result.code).toBe(0);
+		expect(result.stdout).toContain("Press Enter for the next key, or s to show it");
+		expect(result.stdout).toContain("Press Enter to finish, or s to show it");
+	});
+
+	it("says which keys were not copied when the input ends, and exits 1", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app-search\tfrag_a\napp-index\tfrag_b\n");
+
+		// The input ends at the prompt of the first key: the second was never copied.
+		const result = await runLauncher(["keys", "create"], { stdin: "" });
+		expect(result.code).toBe(1);
+		expect(result.stdout).toContain("Not copied: app-index.");
+		expect(result.stdout).toContain("fullrag keys revoke");
+		expect(result.stdout).toContain("fullrag keys create");
+		// The first key was copied before its prompt.
+		expect(readState("clipboard")).toBe("frag_a");
+	});
+
+	it("uses no here-string or here-document, which bash before 5.1 writes to a file", () => {
+		const script = readFileSync(launcher, "utf8");
+		// The check works: the script is read, and holds the process substitution used instead.
+		expect(script).toContain("< <(printf");
+		expect(script).not.toMatch(/<<<|<<\s*['"]?[A-Za-z_]/);
 	});
 });
 

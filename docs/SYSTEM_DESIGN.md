@@ -171,17 +171,21 @@ a new route cannot be left without a limit.
 **API keys may also live in a file of hashes.** Besides `API_KEYS`, the service reads the keys from a
 JSON file (`KEYS_FILE`, `data/keys.json` by default) that keeps only SHA-256 hashes, never the keys: a
 leak of the file does not leak a key. Unsalted SHA-256 is enough: the keys have 256 random bits. One
-class, the key store, is the only writer of the file: every change takes a lock (`<file>.lock`, retried
-for 5 s, taken over when older than 30 s), reads the file again, writes a temp file with mode 0600,
-fsyncs it and renames it over the file — so concurrent changes lose nothing, a failed write leaves the
-previous file intact and an invalid file is never overwritten. The service notices changes without a
-restart: the identify hook refreshes at most once per second with one `stat`, loading the file when its
-inode, mtime or size changed, and requests that arrive during a refresh wait for the same promise; a
-missing file means no keys, an invalid one keeps the last good keys with one error per change of the
-file, and one that cannot be read is read again at the next refresh, so a revoked key stops as soon as
-the read works. A stored key lists the tenants it may use — never `*` — and may be read-only like an `API_KEYS`
-key; rotating it lets both values work until the rotation is finished, and both share one rate limit
-counter (`stored-<id>`).
+class, the key store, is the only writer of the file: every change takes a lock (`<file>.lock`, a
+random token inside, retried for 5 s, taken over by rename when older than 30 s), reads the file
+again, writes a temp file with mode 0600, fsyncs it and renames it over the file — the rename
+commits only while the lock still holds the change's token, so concurrent changes lose nothing, a
+failed write leaves the previous file intact, an invalid file is never overwritten, and a change
+whose lock was taken over stops instead of overwriting the taker's work. The service notices changes
+without a restart: the identify hook refreshes at most once per second with one `stat`, on a
+monotonic clock so a clock moved back cannot delay a revocation, loading the file when its inode,
+mtime or size changed, and requests that arrive during a refresh wait for the same promise; a missing
+file means no keys, an invalid one keeps the last good keys with one error per change of the file, and
+one that cannot be read is read again at the next refresh, so a revoked key stops as soon as the read
+works. A stored key lists the tenants it may use — never `*` — and may be read-only like an `API_KEYS`
+key; rotating it lets both values work until the rotation is finished (`--finish`) or cancelled
+(`--cancel`, the way out when the new value was lost), and both share one rate limit counter
+(`stored-<id>`).
 
 **The `fullrag` command manages the keys from the machine that runs the service.** It is two pieces:
 a launcher, `scripts/fullrag`, a bash script that works with bash 3.2 and Linux, and the program, in
@@ -189,16 +193,20 @@ TypeScript, that runs inside the rag-api container (`src/cli/`, built to `dist/c
 launcher finds the repository by following its own symlink, checks the service is running, and runs
 the program with `docker compose exec`, so the machine needs only Docker. A new key never appears on
 the screen or in a log: the launcher passes the program a random handoff file in the container's
-`/dev/shm`, the program writes `name<TAB>key` lines there with mode 0600, and the launcher reads and
-removes it with a second `exec -T`. The key only ever lives in a shell variable and in pipes — never
-in an argument, an environment variable, a file on the host or a log — and is copied to the clipboard
+`/dev/shm`, the program claims it before its first change — a failure there creates nothing — and
+writes `name<TAB>key` lines there with mode 0600; if the write fails afterwards the program takes
+the keys back, and the launcher reads and removes the file, keeping it and saying how to replace the
+key when the read itself fails. The key only ever lives in a shell variable and in pipes — never in
+an argument, an environment variable, a file on the host or a log — and is copied to the clipboard
 (`pbcopy`, `wl-copy`, `xclip`, `xsel`, or the OSC 52 sequence over SSH) without being shown; `s` shows
-it if the copy failed. `--show` prints the keys as `name<TAB>key` lines instead, which is required
-when there is no terminal. The keys commands read only the keys file and `API_KEYS`, never Qdrant or
-the rest of the configuration; `tenants list` counts documents through Qdrant and still shows the
-tenants with `?` if it fails. `make backup` also saves the keys file, and `make restore-keys` puts one
-back through the hidden `keys import` / `keys export`, validated and written with the lock and rename
-of the key store. The full reference is in [CLI.md](CLI.md).
+it if the copy failed, and keys interrupted before being copied are named with how to replace them.
+`--show` prints the keys as `name<TAB>key` lines instead, which is required when there is no terminal.
+The keys commands read only the keys file and `API_KEYS`, never Qdrant or the rest of the
+configuration; `tenants list` counts documents through Qdrant and still shows the tenants with `?` if
+it fails. `make backup` also saves the keys file, and `make restore-keys` puts one back through the
+hidden `keys import` / `keys export`, run with `docker compose run` so it works while the service
+restarts, validated and written with the lock and rename of the key store. The full reference is in
+[CLI.md](CLI.md).
 
 **Every /v1 route declares the access it needs.** A key may be read-only: the third part of an
 `API_KEYS` entry, `key:tenants:read`, limits it to searching and listing. Each /v1 route declares what

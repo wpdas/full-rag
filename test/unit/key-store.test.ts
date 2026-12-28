@@ -480,6 +480,16 @@ describe("rotate", () => {
 		await store.rotate("app");
 		await expect(store.rotate("app")).rejects.toMatchObject({ code: "rotation_pending" });
 	});
+
+	it("names --finish and --cancel when one is pending", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await store.rotate("app");
+		const error = await rejection(store.rotate("app"));
+		expect(error).toMatchObject({ code: "rotation_pending" });
+		expect(String(error)).toContain("--finish");
+		expect(String(error)).toContain("--cancel");
+	});
 });
 
 describe("finishRotation", () => {
@@ -500,6 +510,25 @@ describe("finishRotation", () => {
 	});
 });
 
+describe("cancelRotation", () => {
+	it("puts the old hash back: the new value stops working, the old one goes on", async () => {
+		const store = new KeyStore(file());
+		const [first] = await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await store.rotate("app");
+		await store.cancelRotation("app");
+		const [record] = await new KeyStore(file()).load();
+		expect(record).toMatchObject({ hash: hashKey(first?.key ?? "") });
+		expect(record).not.toHaveProperty("previous_hash");
+		expect((await store.list())[0]).toMatchObject({ rotating: false });
+	});
+
+	it("refuses a key with no rotation pending", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await expect(store.cancelRotation("app")).rejects.toMatchObject({ code: "not_rotating" });
+	});
+});
+
 describe("revoke", () => {
 	it("removes the record and keeps the others", async () => {
 		const store = new KeyStore(file());
@@ -513,10 +542,11 @@ describe("revoke", () => {
 });
 
 describe("unknown names", () => {
-	it("refuses rotate, finishRotation and revoke of a name the store does not know", async () => {
+	it("refuses rotate, finishRotation, cancelRotation and revoke of a name the store does not know", async () => {
 		const store = new KeyStore(file());
 		await expect(store.rotate("ghost")).rejects.toMatchObject({ code: "not_found" });
 		await expect(store.finishRotation("ghost")).rejects.toMatchObject({ code: "not_found" });
+		await expect(store.cancelRotation("ghost")).rejects.toMatchObject({ code: "not_found" });
 		await expect(store.revoke("ghost")).rejects.toMatchObject({ code: "not_found" });
 	});
 });
@@ -614,6 +644,81 @@ describe("the lock", () => {
 		state.failNextUnlink = true;
 		const error = await rejection(store.revoke("ghost"));
 		expect(error).toMatchObject({ code: "not_found" });
+	});
+});
+
+describe("the lock token", () => {
+	it("holds a random token, different on every change", async () => {
+		const store = new KeyStore(file());
+		const lock = `${file()}.lock`;
+		const seen: string[] = [];
+		// The token is read while the change holds the lock: the load peeks at it.
+		const realLoad = store.load.bind(store);
+		store.load = async () => {
+			seen.push(await readFile(lock, "utf8"));
+			return realLoad();
+		};
+		await store.create([{ name: "one", tenants: ["tenant-a"], access: "write" }]);
+		await store.create([{ name: "two", tenants: ["tenant-b"], access: "write" }]);
+		expect(seen).toHaveLength(2);
+		for (const token of seen) expect(token.trim()).toMatch(/^[0-9a-f]{16}$/);
+		expect(seen[0]).not.toBe(seen[1]);
+	});
+
+	it("keeps the file and the lock of the taker when the lock was taken over during the change", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "one", tenants: ["tenant-a"], access: "write" }]);
+		const before = await readFile(file(), "utf8");
+		const lock = `${file()}.lock`;
+		// The change holds the lock: while it runs, someone takes it over and writes their
+		// own token. The change must stop before the rename — it would lose the taker's
+		// work — and must not remove the taker's lock.
+		const realLoad = store.load.bind(store);
+		store.load = async () => {
+			const records = await realLoad();
+			await writeFile(lock, "another-change-token");
+			return records;
+		};
+		const error = await rejection(store.revoke("one"));
+		expect(error).toMatchObject({ code: "locked" });
+		expect(await readFile(file(), "utf8")).toBe(before);
+		expect(await readFile(lock, "utf8")).toBe("another-change-token");
+		await unlink(lock);
+	});
+
+	it("leaves no stale lock file behind after taking one over", async () => {
+		const lock = `${file()}.lock`;
+		await writeFile(lock, "a-stale-token");
+		const past = new Date(Date.now() - 31_000);
+		await utimes(lock, past, past);
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		expect((await store.list()).map((view) => view.name)).toEqual(["app"]);
+		const leftovers = (await readdir(dir)).filter((name) => name.includes("lock"));
+		expect(leftovers).toEqual([]);
+	});
+});
+
+describe("the once-per-second check", () => {
+	it("refreshes even when the clock moved back, so a revocation is not delayed", async () => {
+		const store = new KeyStore(file());
+		const log = { error: () => {} };
+		await store.create([{ name: "one", tenants: ["tenant-a"], access: "write" }]);
+		const cache = new KeyFileCache(store, log);
+		await cache.refresh();
+		expect(cache.keys.map((record) => record.name)).toEqual(["one"]);
+		// More than a second passes — the check is due — and the clock moves back an hour:
+		// a check on the clock would skip the refresh, and the key below would stay valid.
+		await sleep(1_100);
+		const real = Date.now();
+		vi.spyOn(Date, "now").mockReturnValue(real - 3_600_000);
+		try {
+			await store.create([{ name: "two", tenants: ["tenant-b"], access: "write" }]);
+			await cache.refresh();
+			expect(cache.keys.map((record) => record.name)).toEqual(["one", "two"]);
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 });
 

@@ -1,33 +1,18 @@
 /**
- * The title of the menu: FULL RAG in block letters, five lines tall, as the logo does it. The
- * letters are composed with two spaces between them and four between the words.
+ * The title of the menu: FULL RAG in block letters, six lines of 62 columns, as the logo does
+ * it. The letters are the FIGlet "standard" faces of F, U, L, L, R, A, G.
  */
 
-/** Each letter: five lines, built from full blocks. */
-const LETTERS: Record<string, readonly string[]> = {
-	F: ["████", "█   ", "███ ", "█   ", "█   "],
-	U: ["█   █", "█   █", "█   █", "█   █", "█████"],
-	L: ["█   ", "█   ", "█   ", "█   ", "████"],
-	R: ["████ ", "█  █ ", "████ ", "█ █  ", "█  █ "],
-	A: [" ██ ", "█  █", "████", "█  █", "█  █"],
-	G: [" ██ ", "█   ", "█ ██", "█  █", " ██ "],
-};
-
-const WORDS = [
-	["F", "U", "L", "L"],
-	["R", "A", "G"],
+const TITLE_LINES = [
+	"███████╗██╗   ██╗██╗     ██╗         ██████╗  █████╗  ██████╗",
+	"██╔════╝██║   ██║██║     ██║         ██╔══██╗██╔══██╗██╔════╝",
+	"█████╗  ██║   ██║██║     ██║         ██████╔╝███████║██║  ███╗",
+	"██╔══╝  ██║   ██║██║     ██║         ██╔══██╗██╔══██║██║   ██║",
+	"██║     ╚██████╔╝███████╗███████╗    ██║  ██║██║  ██║╚██████╔╝",
+	"╚═╝      ╚═════╝ ╚══════╝╚══════╝    ╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝",
 ] as const;
 
-/** The title in ASCII art: five lines, trimmed at the right. */
+/** The title in ASCII art: six lines, trimmed at the right. */
 export function titleLines(): string[] {
-	const lines = ["", "", "", "", ""];
-	WORDS.forEach((letters, wordIndex) => {
-		const blocks = letters.map((letter) => LETTERS[letter] ?? []);
-		for (let row = 0; row < 5; row++) {
-			const piece = blocks.map((block) => block[row] ?? "").join("  ");
-			const gap = wordIndex === 0 ? "" : "    ";
-			lines[row] = `${lines[row] ?? ""}${gap}${piece}`;
-		}
-	});
-	return lines.map((line) => line.replace(/\s+$/, ""));
+	return TITLE_LINES.map((line) => line.replace(/\s+$/, ""));
 }

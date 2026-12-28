@@ -168,12 +168,55 @@ describe("keys create", () => {
 		// Interactive but not a tty: the questions go to stderr and stdout stays only the keys.
 		const code = await run(["keys", "create", "--show"], {
 			interactive: true,
-			lines: ["tenant-x", "1"],
+			lines: ["tenant-x"],
+			// The access is the arrow menu: Enter chooses the first, the recommended pair.
+			keys: [key.enter],
 		});
 		expect(code).toBe(0);
 		// The pair question was asked.
 		expect(h?.stderr()).toContain("What should the key do?");
 		expect(keyNames(h?.stdout() ?? "")).toEqual(["tenant-x-search", "tenant-x-index"]);
+	});
+
+	it("explains an invalid tenant typed at the question and asks again", async () => {
+		const code = await run(["keys", "create", "--show"], {
+			interactive: true,
+			lines: ["Bad Tenant", "tenant-x"],
+			keys: [key.enter],
+		});
+		expect(code).toBe(0);
+		expect(h?.stderr()).toContain("Invalid tenant id");
+		expect(keyNames(h?.stdout() ?? "")).toEqual(["tenant-x-search", "tenant-x-index"]);
+	});
+
+	it("checks the name limit before creating, and asks again in a terminal", async () => {
+		// A tenant of 60 characters gives names of 67 with the suffixes: over the limit.
+		const code = await run(
+			["keys", "create", "--tenant", "t".repeat(60), "--access", "pair", "--show"],
+			{
+				interactive: true,
+				lines: ["short"],
+			},
+		);
+		expect(code).toBe(0);
+		expect(h?.stderr()).toContain("at most 64 characters");
+		expect(keyNames(h?.stdout() ?? "")).toEqual(["short-search", "short-index"]);
+	});
+
+	it("explains the name limit without a terminal, and creates nothing", async () => {
+		const code = await run([
+			"keys",
+			"create",
+			"--tenant",
+			"t".repeat(60),
+			"--access",
+			"pair",
+			"--show",
+		]);
+		expect(code).toBe(1);
+		expect(h?.stderr()).toContain("name");
+		expect(h?.stderr()).toContain("64");
+		expect(await h?.store.list()).toEqual([]);
 	});
 
 	it("explains a taken name and asks for another one in a terminal", async () => {
@@ -284,6 +327,56 @@ describe("keys rotate", () => {
 		expect(h?.stdout()).toContain("Cancelled");
 		expect((await h.store.list())[0]?.rotating).toBe(true);
 	});
+
+	it("names --finish and --cancel when a rotation is already pending", async () => {
+		h = await harness();
+		await h.store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await h.store.rotate("app");
+		const code = await runCli(["keys", "rotate", "app", "--show"], h.deps);
+		expect(code).toBe(1);
+		expect(h?.stderr()).toContain("--finish");
+		expect(h?.stderr()).toContain("--cancel");
+	});
+
+	it("cancels a pending rotation with --yes: the old hash goes back", async () => {
+		h = await harness();
+		const [first] = await h.store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await h.store.rotate("app");
+		const code = await runCli(["keys", "rotate", "app", "--cancel", "--yes"], h.deps);
+		expect(code).toBe(0);
+		const [record] = await h.store.load();
+		// The old key works again, alone: the new value stops.
+		expect(record?.hash).toBe(hashKey(first?.key ?? ""));
+		expect(record).not.toHaveProperty("previous_hash");
+		expect((await h.store.list())[0]?.rotating).toBe(false);
+	});
+
+	it("refuses --finish and --cancel together", async () => {
+		const code = await run(["keys", "rotate", "app", "--finish", "--cancel", "--yes"]);
+		expect(code).toBe(2);
+		expect(h?.stderr()).toContain("exclusive");
+	});
+
+	it("refuses --cancel without confirmation when there is no terminal", async () => {
+		h = await harness();
+		await h.store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await h.store.rotate("app");
+		const code = await runCli(["keys", "rotate", "app", "--cancel"], h.deps);
+		expect(code).toBe(1);
+		expect(h?.stderr()).toContain("--yes");
+		// The rotation is still pending.
+		expect((await h.store.list())[0]?.rotating).toBe(true);
+	});
+
+	it("asks for confirmation to cancel and keeps the rotation on no", async () => {
+		h = await harness({ interactive: true, tty: true, lines: ["n"] });
+		await h.store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await h.store.rotate("app");
+		const code = await runCli(["keys", "rotate", "app", "--cancel"], h.deps);
+		expect(code).toBe(0);
+		expect(h?.stdout()).toContain("Cancelled");
+		expect((await h.store.list())[0]?.rotating).toBe(true);
+	});
 });
 
 describe("keys revoke", () => {
@@ -324,7 +417,7 @@ describe("keys revoke", () => {
 });
 
 describe("tenants list", () => {
-	it("lists the tenants with their documents and keys", async () => {
+	it("lists the tenants with their documents and the names of their keys", async () => {
 		h = await harness({ env: { API_KEYS: "key-of-the-env-00000:tenant-env" } });
 		await h.store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
 		const code = await runCli(["tenants", "list"], h.deps);
@@ -332,6 +425,10 @@ describe("tenants list", () => {
 		const out = h?.stdout() ?? "";
 		expect(out).toContain("tenant-a");
 		expect(out).toContain("tenant-env");
+		// The keys show by name and access, not only by how many there are; the keys of
+		// API_KEYS as `.env entry <n>`. A key without ":read" in API_KEYS writes.
+		expect(out).toContain("app (write)");
+		expect(out).toContain(".env entry 1 (write)");
 		expect(h.counts.asked).toEqual(["tenant-a", "tenant-env"]);
 	});
 
@@ -372,7 +469,7 @@ describe("the menu", () => {
 		// Down to "List keys", then Enter: the list runs and says there are no keys.
 		const code = await run([], { interactive: true, tty: true, keys: [key.down, key.enter] });
 		expect(code).toBe(0);
-		expect(h?.stdout()).toContain("> List keys");
+		expect(h?.stdout()).toContain("❯ List keys");
 		expect(h?.stdout()).toContain("No keys");
 	});
 
@@ -403,12 +500,12 @@ describe("the menu", () => {
 		expect(value).toMatch(/^frag_/);
 	});
 
-	it("shows one plain line of title under 60 columns", async () => {
+	it("shows one plain line of title under 64 columns", async () => {
 		const code = await run([], { interactive: true, keys: [key.char("q")], columns: 40 });
 		expect(code).toBe(0);
 		const out = h?.stdout() ?? "";
 		expect(out).toContain("FULL RAG");
-		// No ASCII art block characters under 60 columns.
+		// No ASCII art block characters under 64 columns.
 		expect(out).not.toContain("█");
 	});
 
@@ -455,6 +552,39 @@ describe("keys import and export", () => {
 		expect(code).toBe(0);
 		expect((await h.store.list()).map((view) => view.name)).toEqual(["imported"]);
 		expect(await readdir(h.dir)).toContain("keys.json");
+	});
+
+	it("imports a whole file that arrives as one chunk of many lines", async () => {
+		const text = `${JSON.stringify(
+			{
+				version: 1,
+				keys: [
+					{
+						id: randomUUID(),
+						name: "imported",
+						hash: hashKey("imported-key"),
+						tenants: ["tenant-a"],
+						access: "write",
+						created_at: new Date().toISOString(),
+					},
+				],
+			},
+			null,
+			"\t",
+		)}\n`;
+		h = await harness({ input: text });
+		const code = await runCli(["keys", "import"], h.deps);
+		expect(code).toBe(0);
+		expect((await h.store.list()).map((view) => view.name)).toEqual(["imported"]);
+	});
+
+	it("fails, and writes nothing, when the import input is empty", async () => {
+		h = await harness({ input: "  \n" });
+		const code = await runCli(["keys", "import"], h.deps);
+		expect(code).toBe(1);
+		expect(h?.stderr()).toContain("empty");
+		expect(await h.store.list()).toEqual([]);
+		expect(await readdir(h.dir)).not.toContain("keys.json");
 	});
 
 	it("refuses an invalid file and changes nothing", async () => {
