@@ -21,7 +21,9 @@ flowchart LR
     web["Public web"]
     provider["Embedding provider<br/>(OpenAI-compatible)"]
     qdrant[("Qdrant")]
+    keys[("Keys file<br/>(hashes)")]
 
+    keys -.->|"rereads, at most 1/s"| auth
     client -->|"HTTP + x-api-key"| auth
     operator -->|"HTTP + session cookie"| admin
     operator -->|"GET /admin"| pages
@@ -164,6 +166,20 @@ before the body is read. Unknown keys share one counter (`invalid`) so they cann
 use up the budget of a valid key. The hooks are added to the whole `/v1` scope, not to each route, so
 a new route cannot be left without a limit.
 
+**API keys may also live in a file of hashes.** Besides `API_KEYS`, the service reads the keys from a
+JSON file (`KEYS_FILE`, `data/keys.json` by default) that keeps only SHA-256 hashes, never the keys: a
+leak of the file does not leak a key. Unsalted SHA-256 is enough: the keys have 256 random bits. One
+class, the key store, is the only writer of the file: every change takes a lock (`<file>.lock`, retried
+for 5 s, taken over when older than 30 s), reads the file again, writes a temp file with mode 0600,
+fsyncs it and renames it over the file — so concurrent changes lose nothing, a failed write leaves the
+previous file intact and an invalid file is never overwritten. The service notices changes without a
+restart: the identify hook refreshes at most once per second with one `stat`, loading the file when its
+inode, mtime or size changed, and requests that arrive during a refresh wait for the same promise; a
+missing file means no keys, and an invalid one keeps the last good keys with one error per change of the
+file. A stored key lists the tenants it may use — never `*` — and may be read-only like an `API_KEYS`
+key; rotating it lets both values work until the rotation is finished, and both share one rate limit
+counter (`stored-<id>`).
+
 **Every /v1 route declares the access it needs.** A key may be read-only: the third part of an
 `API_KEYS` entry, `key:tenants:read`, limits it to searching and listing. Each /v1 route declares what
 it needs in its Fastify `config` (`{ access: "read" }` or `{ access: "write" }`), never by HTTP method —
@@ -211,9 +227,11 @@ it works from `src/` and from `dist/` alike. When it is missing the service stil
 answers 503 `panel_not_built`, with a warning at the start. A single file that cannot be read is
 left out the same way, with a warning naming it, and the rest of the panel is still served.
 
-**The tenant list comes from `API_KEYS`, not from Qdrant.** Reading the tenants from the collection
-would need a query without a tenant, which the collection refuses on purpose. The names in the
-configuration are the ones the operator set up; each count is still its own read of one tenant.
+**The tenant list comes from `API_KEYS` and the keys file, not from Qdrant.** Reading the tenants from
+the collection would need a query without a tenant, which the collection refuses on purpose. The names
+in the configuration and in the stored keys are the ones the operator set up; the list is evaluated
+per request, after a refresh, so a new key shows without a restart; each count is still its own read
+of one tenant.
 
 **Chunk pages are a range, not a cursor.** An ordered scroll of Qdrant returns no page cursor, and
 the `chunk_index` of a document are consecutive, so `[from, from + limit)` is exactly one page. The
@@ -221,10 +239,13 @@ points come back unordered, so the page is sorted in the store.
 
 ## Security
 
-- API keys come from the environment, are compared in constant time and are limited to tenants. A key
-  with `*` reaches all of them and is meant for administration. A key may be read-only
-  (`key:tenants:read`): it may search and list, and every write is refused with `read_only_key` before
-  the body is read.
+- API keys come from the environment or from a file of hashes (`KEYS_FILE`), are compared in constant
+  time and are limited to tenants. The file keeps only SHA-256 hashes, never keys, and is written with
+  mode 0600; a leak of it does not leak a key. A key with `*` reaches all of them and is meant for
+  administration — the file never lists `*`. A key may be read-only (`key:tenants:read` in `API_KEYS`,
+  `access: "read"` in the file): it may search and list, and every write is refused with
+  `read_only_key` before the body is read. Rotating a key lets the old value work until the rotation
+  is finished.
 - The panel is off by default, and it does not keep `/admin` out of the public proxies and tunnels:
   whoever runs the service must publish only `/v1`, `/health` and, if they wish, `/llms.txt` —
   optional and safe to publish; to offer it publicly, add it to the paths the proxy or tunnel
@@ -260,3 +281,6 @@ points come back unordered, so the page is sorted in the store.
   instances, each has its own counter; the limit is not shared.
 - **Admin sessions are in memory.** A restart ends every session, and with several instances each
   one has its own: a session created on one instance is not valid on another.
+- **Keys change within a second.** The service rereads the keys file at most once per second, so a key
+  created, rotated or revoked takes up to one second to take effect. The lock of the file is on the
+  local filesystem: sharing the file between machines would need a lock that is shared.

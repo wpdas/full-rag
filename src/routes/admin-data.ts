@@ -45,7 +45,8 @@ export const adminDataRoutes: FastifyPluginAsyncZod<{
 	ingestion: IngestionService;
 	retrieval: RetrievalService;
 	store: VectorStore;
-	tenantNames: string[];
+	/** The tenants to list, evaluated per request: the configuration and the stored keys. */
+	tenantNames: () => Promise<string[]>;
 }> = async (app, { ingestion, retrieval, store, tenantNames }) => {
 	app.decorateRequest("upload", null);
 
@@ -53,18 +54,19 @@ export const adminDataRoutes: FastifyPluginAsyncZod<{
 		"/tenants",
 		{
 			schema: {
-				summary: "List the tenants named in the configuration, with their document count",
+				summary: "List the tenants the service knows, with their document count",
 				response: { 200: tenantsResponse, ...errors(401, 503) },
 			},
 		},
 		async (request) => {
-			// The names come from the configuration, not from Qdrant: reading them from the
-			// collection would need a query without a tenant, which the collection refuses on
-			// purpose. "*" opens every tenant and is not a name. Each count is its own read of
-			// one tenant, authorized as such.
+			// The names come from the configuration and the stored keys, not from Qdrant: reading
+			// them from the collection would need a query without a tenant, which the collection
+			// refuses on purpose. "*" opens every tenant and is not a name. Each count is its own
+			// read of one tenant, authorized as such.
+			const names = await tenantNames();
 			return {
 				tenants: await Promise.all(
-					[...tenantNames].sort().map(async (name) => ({
+					names.sort().map(async (name) => ({
 						tenant_id: name,
 						document_count: await store.countDocuments(authorizeAdminTenant(request, name)),
 					})),

@@ -30,7 +30,8 @@ export const adminRoutes: FastifyPluginAsyncZod<{
 	ingestion: IngestionService;
 	retrieval: RetrievalService;
 	store: VectorStore;
-	tenantNames: string[];
+	/** The tenants to list, evaluated per request: the configuration and the stored keys. */
+	tenantNames: () => Promise<string[]>;
 }> = async (app, { sessions, ingestion, retrieval, store, tenantNames }) => {
 	app.decorateRequest("adminSession", false);
 	// Hide every panel route from the OpenAPI document at once, before any is registered:

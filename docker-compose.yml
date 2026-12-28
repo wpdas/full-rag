@@ -8,6 +8,9 @@ services:
       HOST: 0.0.0.0
       PORT: 3333
       QDRANT_URL: http://qdrant:6333
+      KEYS_FILE: /app/data/keys.json
+    volumes:
+      - rag_keys:/app/data
     ports:
       - "${API_BIND:-127.0.0.1}:${PORT:-3333}:3333"
     depends_on:
@@ -55,3 +58,6 @@ services:
 
 volumes:
   qdrant_data:
+  # The keys file of the service, kept apart from the collection: a backup of the documents
+  # never touches it, and vice versa.
+  rag_keys:

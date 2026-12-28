@@ -84,14 +84,24 @@ const envSchema = z
 			.default("info"),
 		ENABLE_API_DOCS: flag(true),
 
-		API_KEYS: z.string().transform((raw, ctx) => {
-			try {
-				return parseApiKeys(raw);
-			} catch (error) {
-				ctx.addIssue({ code: "custom", message: (error as Error).message });
-				return z.NEVER;
-			}
-		}),
+		// Optional: missing or empty gives no keys, and the keys may come from the file below.
+		// Text with no valid entry still stops the boot.
+		API_KEYS: z
+			.string()
+			.optional()
+			.transform((raw, ctx) => {
+				if (raw === undefined || raw === "") return [];
+				try {
+					return parseApiKeys(raw);
+				} catch (error) {
+					ctx.addIssue({ code: "custom", message: (error as Error).message });
+					return z.NEVER;
+				}
+			}),
+
+		// Where the keys kept as hashes live, relative to the working directory. The service
+		// rereads it without a restart; the `fullrag` command manages it.
+		KEYS_FILE: z.string().default("data/keys.json"),
 
 		QDRANT_URL: z.url().default("http://localhost:6333"),
 		QDRANT_API_KEY: z.string().optional(),

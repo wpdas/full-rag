@@ -31,6 +31,7 @@ import { healthRoutes } from "./routes/health.js";
 import { llmsRoutes } from "./routes/llms.js";
 import { retrieveRoutes } from "./routes/retrieve.js";
 import { IngestionService } from "./services/ingestion.js";
+import { KeyFileCache, type KeyStore } from "./services/key-store.js";
 import { RetrievalService } from "./services/retrieval.js";
 import type { VectorStore } from "./services/vector-store.js";
 import { safeFetch } from "./utils/safe-fetch.js";
@@ -40,6 +41,10 @@ export interface AppDependencies {
 	config: Config;
 	store: VectorStore;
 	embeddings: EmbeddingProvider;
+	/**
+	 * The keys kept in a file of hashes. Without it, only the API_KEYS of the environment count.
+	 */
+	keysStore?: KeyStore;
 	/**
 	 * Where the built panel lives. Defaults to `dist/admin-panel` resolved from the code, so the
 	 * default works from src/ and from dist/ alike; tests pass a folder of their own.
@@ -99,6 +104,7 @@ export async function buildApp({
 	config,
 	store,
 	embeddings,
+	keysStore,
 	panelDir,
 }: AppDependencies): Promise<FastifyInstance> {
 	const maxBytes = Math.floor(config.MAX_UPLOAD_MB * 1024 * 1024);
@@ -116,6 +122,12 @@ export async function buildApp({
 	app.setValidatorCompiler(validatorCompiler);
 	app.setSerializerCompiler(serializerCompiler);
 	registerErrorHandler(app);
+
+	// The boot loads the key file: an invalid one stops the start with a clear message, like a
+	// bad setting does. From here the cache keeps the keys in step with the file, without restart.
+	const storedKeys = keysStore
+		? new KeyFileCache(keysStore, app.log, await keysStore.load())
+		: undefined;
 
 	// HTML parsing runs in worker threads. The pool belongs to this app: it ends only the
 	// workers of this app, never those of another one built in the same process.
@@ -189,7 +201,7 @@ export async function buildApp({
 			v1.decorateRequest("keyAccess", null);
 			v1.decorateRequest("rateLimitId", "invalid");
 			v1.addHook("onRoute", createAccessDeclarationHook());
-			v1.addHook("onRequest", createIdentifyHook(config.API_KEYS));
+			v1.addHook("onRequest", createIdentifyHook(config.API_KEYS, storedKeys));
 			if (config.RATE_LIMIT_PER_MINUTE !== 0) {
 				await v1.register(rateLimit, rateLimitOptions(config.RATE_LIMIT_PER_MINUTE));
 				v1.addHook("onRequest", v1.rateLimit());
@@ -206,11 +218,18 @@ export async function buildApp({
 	// ADMIN_KEY when it is on, so the check below only narrows the type. The services are the
 	// same instances /v1 uses, so its lock covers the panel's writes too.
 	if (config.ENABLE_ADMIN && config.ADMIN_KEY !== undefined) {
-		// The tenants the panel lists are the ones named in API_KEYS. "*" opens every tenant
-		// and is not a name; a tenant reached only through "*" is not listed, but opens by name.
-		const tenantNames = [
-			...new Set(config.API_KEYS.flatMap(({ tenants }) => (tenants === "*" ? [] : [...tenants]))),
-		];
+		// The tenants the panel lists: the ones named in API_KEYS plus the ones of the stored
+		// keys, unique. Evaluated per request, after a refresh, so a new key shows without a
+		// restart. "*" opens every tenant and is not a name; a tenant reached only through "*"
+		// is not listed, but opens by name.
+		const tenantNames = async (): Promise<string[]> => {
+			await storedKeys?.refresh();
+			const names = [
+				...config.API_KEYS.flatMap(({ tenants }) => (tenants === "*" ? [] : [...tenants])),
+				...(storedKeys?.keys.flatMap(({ tenants }) => tenants) ?? []),
+			];
+			return [...new Set(names)];
+		};
 		await app.register(adminRoutes, {
 			prefix: "/admin/api",
 			sessions: new AdminSessions(config.ADMIN_KEY),
@@ -222,6 +241,14 @@ export async function buildApp({
 		// The pages of the panel, from the built files. The folder is read once at the start;
 		// when it is missing the service still starts, and /admin answers 503.
 		await app.register(adminPagesRoutes, { prefix: "/admin", panelDir });
+	}
+
+	// No key in either place: the service starts, and every /v1 call gets the usual 401. One
+	// warning, at the boot, says how to create one.
+	if (config.API_KEYS.length === 0 && (storedKeys?.keys.length ?? 0) === 0) {
+		app.log.warn(
+			"No API key is set: every /v1 call is answered with 401. Create one with `fullrag keys create`.",
+		);
 	}
 	return app;
 }

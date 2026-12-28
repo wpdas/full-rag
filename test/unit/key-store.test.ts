@@ -1,0 +1,456 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+	chmod,
+	mkdtemp,
+	open,
+	readdir,
+	readFile,
+	rm,
+	stat,
+	unlink,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hashKey, KeyStore, KeyStoreError, newKey } from "../../src/services/key-store.js";
+
+// The failed-write test makes one rename fail, through a flag the test sets: no other test is
+// affected, and a test that fails before the rename cannot leak the failure.
+const state = vi.hoisted(() => ({ failNextRename: false }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...actual,
+		rename: vi.fn(async (...args: Parameters<typeof actual.rename>) => {
+			if (state.failNextRename) {
+				state.failNextRename = false;
+				throw new Error("no space left on device");
+			}
+			return actual.rename(...args);
+		}),
+	};
+});
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The error a promise rejects with; fails the test if it resolves. */
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+	try {
+		await promise;
+	} catch (error) {
+		return error;
+	}
+	throw new Error("the call resolved, but it should have failed");
+}
+
+let dir: string;
+const file = () => join(dir, "keys.json");
+
+beforeEach(async () => {
+	dir = await mkdtemp(join(tmpdir(), "fullrag-keys-"));
+});
+afterEach(async () => {
+	state.failNextRename = false;
+	await rm(dir, { recursive: true, force: true });
+});
+
+describe("newKey and hashKey", () => {
+	it("makes a key of frag_ plus 32 random bytes in base64url", () => {
+		const key = newKey();
+		// 32 bytes in base64url are 43 characters, without padding.
+		expect(key).toMatch(/^frag_[A-Za-z0-9_-]{43}$/);
+		expect(newKey()).not.toBe(key);
+	});
+	it("hashes a key with SHA-256 in hex", () => {
+		expect(hashKey("abc")).toBe(createHash("sha256").update("abc").digest("hex"));
+		expect(hashKey(newKey())).toMatch(/^[0-9a-f]{64}$/);
+	});
+});
+
+describe("load", () => {
+	it("reads a missing file as no keys", async () => {
+		expect(await new KeyStore(file()).load()).toEqual([]);
+	});
+
+	it("reads back what the store wrote", async () => {
+		const store = new KeyStore(file());
+		const [created] = await store.create([
+			{ name: "app", tenants: ["tenant-a", "tenant-b"], access: "read" },
+		]);
+		expect(created).toBeDefined();
+		const [record] = await new KeyStore(file()).load();
+		expect(record).toBeDefined();
+		expect(record).toMatchObject({
+			name: "app",
+			hash: hashKey(created?.key ?? ""),
+			tenants: ["tenant-a", "tenant-b"],
+			access: "read",
+		});
+		expect(record?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+		expect(Date.parse(record?.created_at ?? "")).not.toBeNaN();
+	});
+
+	/** One entry of the file, with the fields a test may override. */
+	const entry = (overrides: Record<string, unknown> = {}) => ({
+		id: randomUUID(),
+		name: "app",
+		hash: hashKey("a-key-of-tenant-a"),
+		tenants: ["tenant-a"],
+		access: "write",
+		created_at: new Date().toISOString(),
+		...overrides,
+	});
+
+	const duplicatedId = randomUUID();
+	const invalid: Array<[string, unknown, string]> = [
+		["another version", { version: 2, keys: [] }, "version"],
+		["keys that are not a list", { version: 1, keys: {} }, "keys"],
+		["an entry that is not an object", { version: 1, keys: ["app"] }, "entry 1"],
+		["a missing field", { version: 1, keys: [{ ...entry(), tenants: undefined }] }, "entry 1"],
+		["an extra field", { version: 1, keys: [{ ...entry(), extra: 1 }] }, "entry 1"],
+		[
+			"a duplicated name",
+			{ version: 1, keys: [entry(), entry({ hash: hashKey("another-key") })] },
+			"entry 2",
+		],
+		[
+			"a duplicated id",
+			{
+				version: 1,
+				keys: [
+					entry({ id: duplicatedId }),
+					entry({ id: duplicatedId, name: "other", hash: hashKey("another-key") }),
+				],
+			},
+			"entry 2",
+		],
+		[
+			"a duplicated hash",
+			{ version: 1, keys: [entry(), { ...entry(), name: "other", id: randomUUID() }] },
+			"entry 2",
+		],
+		[
+			"a hash that is the previous hash of another entry",
+			{
+				version: 1,
+				keys: [
+					entry({ previous_hash: hashKey("old-key") }),
+					{ ...entry(), name: "other", id: randomUUID(), hash: hashKey("old-key") },
+				],
+			},
+			"entry 2",
+		],
+		["no tenants", { version: 1, keys: [entry({ tenants: [] })] }, "entry 1"],
+		["the wildcard tenant", { version: 1, keys: [entry({ tenants: ["*"] })] }, "entry 1"],
+		["an invalid tenant id", { version: 1, keys: [entry({ tenants: ["Bad Tenant"] })] }, "entry 1"],
+		["an invalid name", { version: 1, keys: [entry({ name: "Bad Name" })] }, "entry 1"],
+		["an unknown access", { version: 1, keys: [entry({ access: "banana" })] }, "entry 1"],
+		["a hash that is not hex", { version: 1, keys: [entry({ hash: "zz".repeat(32) })] }, "entry 1"],
+		[
+			"a date that is not ISO",
+			{ version: 1, keys: [entry({ created_at: "yesterday" })] },
+			"entry 1",
+		],
+	];
+
+	it.each(invalid)(
+		"refuses %s, naming the file and the position, never a hash",
+		async (_name, content, where) => {
+			const text = JSON.stringify(content);
+			await writeFile(file(), text);
+			const error = await rejection(new KeyStore(file()).load());
+			expect(error).toBeInstanceOf(KeyStoreError);
+			const storeError = error as KeyStoreError;
+			expect(storeError.code).toBe("invalid_file");
+			expect(storeError.message).toContain(file());
+			expect(storeError.message).toContain(where);
+			// Never a hash: no 64-character hex run of the file is in the message.
+			for (const run of text.match(/[0-9a-f]{64}/g) ?? []) {
+				expect(storeError.message).not.toContain(run);
+			}
+		},
+	);
+
+	it("refuses a file that is not valid JSON, without showing a piece of it", async () => {
+		// Truncated on purpose: the message of JSON.parse shows a piece of the file, and this
+		// piece holds a hash.
+		const text = `{"version":1,"keys":[{"hash":"${"a".repeat(64)}"`;
+		await writeFile(file(), text);
+		const error = await rejection(new KeyStore(file()).load());
+		expect(error).toBeInstanceOf(KeyStoreError);
+		expect((error as KeyStoreError).code).toBe("invalid_file");
+		expect((error as KeyStoreError).message).toContain(file());
+		expect((error as KeyStoreError).message).not.toContain("a".repeat(64));
+	});
+
+	it.skipIf(process.getuid?.() === 0)("refuses a file it cannot read", async () => {
+		await writeFile(file(), "{}");
+		await chmod(file(), 0o000);
+		const error = await rejection(new KeyStore(file()).load());
+		expect((error as KeyStoreError).code).toBe("invalid_file");
+		expect((error as KeyStoreError).message).toContain("cannot be read");
+	});
+});
+
+describe("list", () => {
+	it("lists records without the hashes", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const views = await store.list();
+		expect(views).toHaveLength(1);
+		expect(views[0]).toMatchObject({
+			name: "app",
+			tenants: ["tenant-a"],
+			access: "write",
+			rotating: false,
+		});
+		expect(views[0]).not.toHaveProperty("hash");
+		expect(views[0]).not.toHaveProperty("previous_hash");
+	});
+});
+
+describe("create", () => {
+	it("creates all or none: a taken name stops the whole batch", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "taken", tenants: ["tenant-a"], access: "write" }]);
+		const error = await rejection(
+			store.create([
+				{ name: "fresh", tenants: ["tenant-b"], access: "write" },
+				{ name: "taken", tenants: ["tenant-c"], access: "read" },
+			]),
+		);
+		expect(error).toMatchObject({ code: "name_taken" });
+		expect((await new KeyStore(file()).list()).map((view) => view.name)).toEqual(["taken"]);
+	});
+
+	it("refuses a name repeated inside the batch", async () => {
+		const store = new KeyStore(file());
+		await expect(
+			store.create([
+				{ name: "same", tenants: ["tenant-a"], access: "write" },
+				{ name: "same", tenants: ["tenant-b"], access: "write" },
+			]),
+		).rejects.toMatchObject({ code: "name_taken" });
+		expect(await new KeyStore(file()).list()).toEqual([]);
+	});
+
+	it("returns the keys in clear, and the file keeps only their hashes", async () => {
+		const store = new KeyStore(file());
+		const created = await store.create([
+			{ name: "app", tenants: ["tenant-a"], access: "write" },
+			{ name: "search", tenants: ["tenant-a"], access: "read" },
+		]);
+		expect(created.map(({ name }) => name)).toEqual(["app", "search"]);
+		const text = await readFile(file(), "utf8");
+		for (const { key } of created) {
+			expect(key).toMatch(/^frag_/);
+			expect(text).not.toContain(key);
+		}
+		expect(text).toContain(hashKey(created[0]?.key ?? ""));
+		expect(text).toContain(hashKey(created[1]?.key ?? ""));
+	});
+
+	it("refuses an invalid name, tenant or access before writing", async () => {
+		const store = new KeyStore(file());
+		await expect(
+			store.create([{ name: "Bad Name", tenants: ["tenant-a"], access: "write" }]),
+		).rejects.toThrow();
+		await expect(store.create([{ name: "app", tenants: [], access: "write" }])).rejects.toThrow();
+		await expect(
+			store.create([{ name: "app", tenants: ["*"], access: "write" }]),
+		).rejects.toThrow();
+		expect(await new KeyStore(file()).list()).toEqual([]);
+	});
+
+	it("makes the folder of a new file", async () => {
+		const nested = new KeyStore(join(dir, "deep", "keys.json"));
+		await nested.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		expect(await nested.list()).toHaveLength(1);
+	});
+
+	it("never overwrites an invalid file", async () => {
+		await writeFile(file(), "{ not json");
+		const store = new KeyStore(file());
+		await expect(
+			store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]),
+		).rejects.toMatchObject({ code: "invalid_file" });
+		expect(await readFile(file(), "utf8")).toBe("{ not json");
+	});
+});
+
+describe("the file", () => {
+	it("is written with mode 0600, on every write", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		expect((await stat(file())).mode & 0o777).toBe(0o600);
+		// Every write puts the mode back: a file the operator loosened is tightened again.
+		await chmod(file(), 0o644);
+		expect((await stat(file())).mode & 0o777).toBe(0o644);
+		await store.rotate("app");
+		expect((await stat(file())).mode & 0o777).toBe(0o600);
+	});
+});
+
+describe("rotate", () => {
+	it("moves the old hash to previous_hash, which keeps working", async () => {
+		const store = new KeyStore(file());
+		const [first] = await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const rotated = await store.rotate("app");
+		expect(rotated.name).toBe("app");
+		expect(rotated.key).toMatch(/^frag_/);
+		const [record] = await new KeyStore(file()).load();
+		expect(record).toMatchObject({
+			hash: hashKey(rotated.key),
+			previous_hash: hashKey(first?.key ?? ""),
+		});
+		expect((await store.list())[0]).toMatchObject({ name: "app", rotating: true });
+	});
+
+	it("refuses a second rotation while one is pending", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await store.rotate("app");
+		await expect(store.rotate("app")).rejects.toMatchObject({ code: "rotation_pending" });
+	});
+});
+
+describe("finishRotation", () => {
+	it("drops the previous hash: the old key stops working", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await store.rotate("app");
+		await store.finishRotation("app");
+		const [record] = await new KeyStore(file()).load();
+		expect(record).not.toHaveProperty("previous_hash");
+		expect((await store.list())[0]).toMatchObject({ rotating: false });
+	});
+
+	it("refuses a key with no rotation pending", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await expect(store.finishRotation("app")).rejects.toMatchObject({ code: "not_rotating" });
+	});
+});
+
+describe("revoke", () => {
+	it("removes the record and keeps the others", async () => {
+		const store = new KeyStore(file());
+		await store.create([
+			{ name: "app", tenants: ["tenant-a"], access: "write" },
+			{ name: "search", tenants: ["tenant-b"], access: "read" },
+		]);
+		await store.revoke("app");
+		expect((await store.list()).map((view) => view.name)).toEqual(["search"]);
+	});
+});
+
+describe("unknown names", () => {
+	it("refuses rotate, finishRotation and revoke of a name the store does not know", async () => {
+		const store = new KeyStore(file());
+		await expect(store.rotate("ghost")).rejects.toMatchObject({ code: "not_found" });
+		await expect(store.finishRotation("ghost")).rejects.toMatchObject({ code: "not_found" });
+		await expect(store.revoke("ghost")).rejects.toMatchObject({ code: "not_found" });
+	});
+});
+
+describe("the lock", () => {
+	it("keeps every key of concurrent creates from several instances", async () => {
+		const instances = Array.from({ length: 5 }, () => new KeyStore(file()));
+		const results = await Promise.all(
+			instances.map((store, index) =>
+				store.create([{ name: `key-${index}`, tenants: [`tenant-${index}`], access: "write" }]),
+			),
+		);
+		// Every instance got its key back: none lost, none duplicated.
+		expect(
+			results
+				.flat()
+				.map(({ name }) => name)
+				.sort(),
+		).toEqual(["key-0", "key-1", "key-2", "key-3", "key-4"]);
+		const records = await new KeyStore(file()).load();
+		expect(records).toHaveLength(5);
+		expect(new Set(records.map((record) => record.hash)).size).toBe(5);
+	}, 20_000);
+
+	it("waits for a lock held by another change", async () => {
+		const lock = `${file()}.lock`;
+		const handle = await open(lock, "wx");
+		await handle.close();
+		const store = new KeyStore(file());
+		const pending = store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		let done = false;
+		void pending.then(() => {
+			done = true;
+		});
+		// While the lock is held the change waits: it does not write over it.
+		await sleep(300);
+		expect(done).toBe(false);
+		await unlink(lock);
+		await pending;
+		expect(done).toBe(true);
+		expect(await store.list()).toHaveLength(1);
+	});
+
+	it("gives up after 5 s on a lock held the whole time", async () => {
+		const lock = `${file()}.lock`;
+		const handle = await open(lock, "wx");
+		await handle.close();
+		const store = new KeyStore(file());
+		const started = Date.now();
+		const error = await rejection(
+			store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]),
+		);
+		expect(error).toMatchObject({ code: "locked" });
+		expect(Date.now() - started).toBeGreaterThanOrEqual(4_500);
+	}, 20_000);
+
+	it("takes over a lock older than 30 s at once", async () => {
+		const lock = `${file()}.lock`;
+		const handle = await open(lock, "wx");
+		await handle.close();
+		const past = new Date(Date.now() - 31_000);
+		await utimes(lock, past, past);
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		expect(await store.list()).toHaveLength(1);
+	}, 15_000);
+
+	it("waits for a lock younger than 30 s, and takes it over when it turns stale", async () => {
+		const lock = `${file()}.lock`;
+		const handle = await open(lock, "wx");
+		await handle.close();
+		const young = new Date(Date.now() - 29_000);
+		await utimes(lock, young, young);
+		const store = new KeyStore(file());
+		const started = Date.now();
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		// It succeeded: the young lock was waited for, and taken over once it turned stale.
+		expect(Date.now() - started).toBeGreaterThanOrEqual(500);
+		expect(await store.list()).toHaveLength(1);
+	}, 15_000);
+});
+
+describe("a failed write", () => {
+	it("leaves the previous file intact and no temp file behind", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "before", tenants: ["tenant-a"], access: "write" }]);
+		const before = await readFile(file(), "utf8");
+
+		state.failNextRename = true;
+		const error = await rejection(
+			store.create([{ name: "after", tenants: ["tenant-b"], access: "write" }]),
+		);
+		expect(String(error)).toContain("no space left on device");
+
+		expect(await readFile(file(), "utf8")).toBe(before);
+		const leftovers = (await readdir(dir)).filter((name) => name.endsWith(".tmp"));
+		expect(leftovers).toEqual([]);
+		// The next change works: the failure was one rename, not a stuck store or lock.
+		await store.create([{ name: "after", tenants: ["tenant-b"], access: "write" }]);
+		expect((await store.list()).map((view) => view.name)).toEqual(["before", "after"]);
+	});
+});

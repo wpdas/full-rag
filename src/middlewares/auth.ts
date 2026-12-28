@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { FastifyRequest, onRequestHookHandler, onRouteHookHandler } from "fastify";
 import type { ApiKey, KeyAccess, TenantGrant } from "../config.js";
+import type { KeyFileCache } from "../services/key-store.js";
 import { AppError } from "../utils/errors.js";
 import type { AuthorizedTenant } from "../utils/tenant.js";
 
@@ -24,13 +25,19 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
  * First of the onRequest hooks of /v1: identifies the key without rejecting anything.
  *
  * Every unknown key shares one counter (`invalid`), so a random key cannot create counters and
- * cannot use up the budget of a valid key. The id of a valid key is its position in `API_KEYS`, so
- * the key itself never reaches the counters or the logs.
+ * cannot use up the budget of a valid key. The id of a valid env key is its position in
+ * `API_KEYS`; the id of a stored key is `stored-` plus the id of its record, and the two values
+ * of a rotating key share it, so the key itself never reaches the counters or the logs.
  */
-export function createIdentifyHook(apiKeys: ApiKey[]): onRequestHookHandler {
+export function createIdentifyHook(
+	apiKeys: ApiKey[],
+	storedKeys?: KeyFileCache,
+): onRequestHookHandler {
 	const known = apiKeys.map(({ key, tenants, access }) => ({ hash: digest(key), tenants, access }));
 
 	return async (request) => {
+		// The stored keys are read from the file, at most once per second, before comparing.
+		await storedKeys?.refresh();
 		const header = request.headers["x-api-key"];
 		const candidate = digest(typeof header === "string" ? header : "");
 		// Hashes have the same length and all are compared, so the time tells nothing about the keys.
@@ -42,6 +49,17 @@ export function createIdentifyHook(apiKeys: ApiKey[]): onRequestHookHandler {
 				grant = tenants;
 				access = keyAccess;
 				id = `key-${index}`;
+			}
+		}
+		for (const record of storedKeys?.keys ?? []) {
+			const same = (value: string) => timingSafeEqual(Buffer.from(value, "hex"), candidate);
+			// Both values of a rotating key are compared, and they share the id of the record.
+			const current = same(record.hash);
+			const pending = record.previous_hash === undefined ? false : same(record.previous_hash);
+			if (current || pending) {
+				grant = new Set(record.tenants);
+				access = record.access;
+				id = `stored-${record.id}`;
 			}
 		}
 		request.tenantGrant = grant;

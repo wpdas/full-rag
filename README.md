@@ -86,9 +86,10 @@ version and writes better notes. It needs the [GitHub CLI](https://cli.github.co
 `make restore FILE=backups/<name>.snapshot` puts it back. They only cover the collection in use.
 
 **Production.** Each API key may make 300 requests per minute; change it with `RATE_LIMIT_PER_MINUTE`, and
-make bulk scripts wait when they get a 429. The documents live in Qdrant, but see [the limits of running
-several instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS in front of it, set `QDRANT_API_KEY`, and
-turn off `ENABLE_API_DOCS` if the reference should not be public.
+make bulk scripts wait when they get a 429. API keys are set in `API_KEYS`, or kept as hashes in a file —
+`KEYS_FILE`, `data/keys.json` by default — that the service rereads without a restart. The documents live
+in Qdrant, but see [the limits of running several instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS
+in front of it, set `QDRANT_API_KEY`, and turn off `ENABLE_API_DOCS` if the reference should not be public.
 
 ## Documentation
 

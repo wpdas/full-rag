@@ -1,0 +1,467 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { type FileHandle, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { dirname } from "node:path";
+import { z } from "zod";
+import type { KeyAccess } from "../config.js";
+import { TENANT_ID_PATTERN } from "../utils/tenant.js";
+
+/** One record of the file: a key, kept only as hashes. */
+export interface StoredKeyRecord {
+	id: string;
+	name: string;
+	hash: string;
+	/** While a rotation is pending, the hash of the key it replaces. */
+	previous_hash?: string;
+	tenants: string[];
+	access: KeyAccess;
+	created_at: string;
+}
+
+/** A record for listing: no hashes, and whether a rotation is pending. */
+export interface KeyRecordView {
+	id: string;
+	name: string;
+	tenants: string[];
+	access: KeyAccess;
+	created_at: string;
+	rotating: boolean;
+}
+
+/** What a create is asked for; the id, the hashes and the date the store makes itself. */
+export interface NewKeyRequest {
+	name: string;
+	tenants: string[];
+	access: KeyAccess;
+}
+
+export type KeyStoreErrorCode =
+	"name_taken" | "not_found" | "rotation_pending" | "not_rotating" | "locked" | "invalid_file";
+
+/** The failures the store expects, with a code; anything else is a bug. */
+export class KeyStoreError extends Error {
+	constructor(
+		readonly code: KeyStoreErrorCode,
+		message: string,
+	) {
+		super(message);
+		this.name = "KeyStoreError";
+	}
+}
+
+const notFound = (name: string) => new KeyStoreError("not_found", `No key named "${name}".`);
+
+/**
+ * A new key: `frag_` plus 32 random bytes in base64url. Unsalted SHA-256 is enough to keep it:
+ * the key has 256 random bits, so a lookup would have to try 2^256 keys.
+ */
+export function newKey(): string {
+	return `frag_${randomBytes(32).toString("base64url")}`;
+}
+
+/** The SHA-256 of a key in hex: what the file keeps, never the key itself. */
+export function hashKey(key: string): string {
+	return createHash("sha256").update(key).digest("hex");
+}
+
+const tenant = z.string().regex(TENANT_ID_PATTERN, "must be a valid tenant id");
+const hash = z.string().regex(/^[0-9a-f]{64}$/, "must be a SHA-256 hex digest");
+
+const keyEntry = z.strictObject({
+	id: z.uuid("must be a UUID"),
+	name: tenant,
+	hash,
+	previous_hash: hash.optional(),
+	tenants: z.array(tenant).min(1, "must list at least one tenant"),
+	access: z.enum(["read", "write"], 'must be "read" or "write"'),
+	created_at: z.iso.datetime("must be an ISO 8601 date"),
+});
+
+const keysFile = z
+	.strictObject({
+		version: z.literal(1, "must be 1"),
+		keys: z.array(keyEntry),
+	})
+	.superRefine((file, ctx) => {
+		// Duplicated names, ids or hashes are invalid: they would make a key ambiguous. The
+		// previous hashes count too, so no rotation can point at another key's hash.
+		const seen = new Map<string, { what: string; at: number }>();
+		const note = (value: string, what: string, index: number) => {
+			const first = seen.get(value);
+			if (first !== undefined) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["keys", index],
+					message: `repeats the ${first.what} of entry ${first.at + 1}`,
+				});
+				return;
+			}
+			seen.set(value, { what, at: index });
+		};
+		file.keys.forEach((entry, index) => {
+			note(entry.name, "name", index);
+			note(entry.id, "id", index);
+			note(entry.hash, "hash", index);
+			if (entry.previous_hash !== undefined) note(entry.previous_hash, "previous hash", index);
+		});
+	});
+
+/**
+ * The detail of a validation error: the position of the entry, never a value, because the
+ * messages end up in logs. Zod custom messages name the rule, not what was read.
+ */
+function zodDetail(error: z.ZodError): string {
+	return error.issues
+		.map((issue) => {
+			const [root, index] = issue.path;
+			if (root === "keys" && typeof index === "number") {
+				const field = issue.path.length > 2 ? ` (${issue.path.slice(2).join(".")})` : "";
+				return `entry ${index + 1}${field}: ${issue.message}`;
+			}
+			return `${issue.path.length === 0 ? "file" : issue.path.join(".")}: ${issue.message}`;
+		})
+		.join("; ");
+}
+
+const isErrno = (error: unknown, code: string): boolean =>
+	typeof error === "object" && error !== null && (error as NodeJS.ErrnoException).code === code;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** How long a change waits for the lock before giving up, and when a held lock is stale. */
+const LOCK_RETRY_MS = 5_000;
+const LOCK_STALE_MS = 30_000;
+const LOCK_POLL_MS = 50;
+
+/** How long the cache waits between two checks of the file. */
+const REFRESH_MS = 1_000;
+
+/**
+ * The API keys kept as hashes in a file, and the only writer of it. The service reads them
+ * through `KeyFileCache`; the command changes them. Every change takes a lock, reads the file
+ * again and writes a temp file renamed over the file, so concurrent changes lose nothing, a
+ * failed write leaves the previous file intact and an invalid file is never overwritten.
+ */
+export class KeyStore {
+	constructor(readonly file: string) {}
+
+	/**
+	 * Reads and validates the file. A missing file means no keys; anything else wrong throws a
+	 * `KeyStoreError` that names the file and the position of the entry, never a hash.
+	 */
+	async load(): Promise<StoredKeyRecord[]> {
+		let text: string;
+		try {
+			text = await readFile(this.file, "utf8");
+		} catch (error) {
+			if (isErrno(error, "ENOENT")) return [];
+			throw new KeyStoreError("invalid_file", `The keys file ${this.file} cannot be read.`);
+		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(text);
+		} catch {
+			// The message of JSON.parse shows a piece of the file, and a piece may hold a hash.
+			throw new KeyStoreError("invalid_file", `Invalid keys file ${this.file}: not valid JSON.`);
+		}
+		const result = keysFile.safeParse(parsed);
+		if (!result.success) {
+			throw new KeyStoreError(
+				"invalid_file",
+				`Invalid keys file ${this.file}: ${zodDetail(result.error)}`,
+			);
+		}
+		return result.data.keys;
+	}
+
+	/** The records for listing: no hashes, and whether a rotation is pending. */
+	async list(): Promise<KeyRecordView[]> {
+		const records = await this.load();
+		return records.map((record) => ({
+			id: record.id,
+			name: record.name,
+			tenants: record.tenants,
+			access: record.access,
+			created_at: record.created_at,
+			rotating: record.previous_hash !== undefined,
+		}));
+	}
+
+	/**
+	 * Creates all or none in one write, and returns the keys in clear, once: the file keeps
+	 * only their hashes.
+	 */
+	async create(requests: NewKeyRequest[]): Promise<Array<{ name: string; key: string }>> {
+		return this.change((records) => {
+			const names = new Set(records.map((record) => record.name));
+			const added: StoredKeyRecord[] = [];
+			const created: Array<{ name: string; key: string }> = [];
+			for (const request of requests) {
+				const key = newKey();
+				const entry = parseNewEntry(request, key);
+				if (names.has(entry.name)) {
+					throw new KeyStoreError("name_taken", `The name "${entry.name}" is already taken.`);
+				}
+				names.add(entry.name);
+				added.push(entry);
+				created.push({ name: entry.name, key });
+			}
+			return { records: [...records, ...added], value: created };
+		});
+	}
+
+	/**
+	 * Rotates a key: the new hash takes the place of the old, which becomes `previous_hash`
+	 * and keeps working until the rotation is finished. Refuses while one is pending.
+	 */
+	async rotate(name: string): Promise<{ name: string; key: string }> {
+		return this.change((records) => {
+			const record = records.find((candidate) => candidate.name === name);
+			if (record === undefined) throw notFound(name);
+			if (record.previous_hash !== undefined) {
+				throw new KeyStoreError(
+					"rotation_pending",
+					`The key "${name}" already has a rotation pending; finish or revoke it first.`,
+				);
+			}
+			const key = newKey();
+			const next = records.map((candidate) =>
+				candidate === record
+					? { ...candidate, previous_hash: candidate.hash, hash: hashKey(key) }
+					: candidate,
+			);
+			return { records: next, value: { name, key } };
+		});
+	}
+
+	/** Ends a rotation: the old hash stops working. */
+	async finishRotation(name: string): Promise<void> {
+		await this.change((records) => {
+			const record = records.find((candidate) => candidate.name === name);
+			if (record === undefined) throw notFound(name);
+			if (record.previous_hash === undefined) {
+				throw new KeyStoreError("not_rotating", `The key "${name}" has no rotation pending.`);
+			}
+			const next = records.map((candidate) => {
+				if (candidate !== record) return candidate;
+				const finished: StoredKeyRecord = {
+					id: candidate.id,
+					name: candidate.name,
+					hash: candidate.hash,
+					tenants: candidate.tenants,
+					access: candidate.access,
+					created_at: candidate.created_at,
+				};
+				return finished;
+			});
+			return { records: next, value: undefined };
+		});
+	}
+
+	/** Removes the record: the key stops working. */
+	async revoke(name: string): Promise<void> {
+		await this.change((records) => {
+			const record = records.find((candidate) => candidate.name === name);
+			if (record === undefined) throw notFound(name);
+			return {
+				records: records.filter((candidate) => candidate !== record),
+				value: undefined,
+			};
+		});
+	}
+
+	/**
+	 * Every change takes the lock, reads the file again — an invalid file is never overwritten —
+	 * changes it and writes it.
+	 */
+	private async change<T>(
+		action: (records: StoredKeyRecord[]) => { records: StoredKeyRecord[]; value: T },
+	): Promise<T> {
+		return this.withLock(async () => {
+			const records = await this.load();
+			const { records: next, value } = action(records);
+			await this.write(next);
+			return value;
+		});
+	}
+
+	/**
+	 * Writes the file as a temp file with mode 0600, fsyncs it and renames it over the file: a
+	 * reader never sees half a file, and a failed write leaves the previous file intact.
+	 */
+	private async write(records: StoredKeyRecord[]): Promise<void> {
+		const content = `${JSON.stringify({ version: 1, keys: records }, null, "\t")}\n`;
+		const tmp = `${this.file}.${randomBytes(8).toString("hex")}.tmp`;
+		try {
+			const handle = await open(tmp, "wx", 0o600);
+			try {
+				await handle.writeFile(content, "utf8");
+				// The rename is only safe once the bytes are on disk.
+				await handle.sync();
+			} finally {
+				await handle.close();
+			}
+			await rename(tmp, this.file);
+		} catch (error) {
+			await unlink(tmp).catch(() => {});
+			throw error;
+		}
+	}
+
+	/**
+	 * Runs the action holding the lock of the file, created with the flag `wx` and retried for
+	 * up to 5 s; a lock older than 30 s belongs to a change that died holding it, and may be
+	 * taken over. Released in `finally`, so a failed change cannot lock the file.
+	 */
+	private async withLock<T>(action: () => Promise<T>): Promise<T> {
+		const lock = `${this.file}.lock`;
+		// The folder may not exist yet (the default is data/keys.json); the file is made below.
+		await mkdir(dirname(this.file), { recursive: true });
+		const deadline = Date.now() + LOCK_RETRY_MS;
+		for (;;) {
+			let handle: FileHandle;
+			try {
+				handle = await open(lock, "wx");
+			} catch (error) {
+				if (!isErrno(error, "EEXIST")) throw error;
+				const age = await lockAge(lock);
+				if (age !== null && age > LOCK_STALE_MS) {
+					await unlink(lock).catch(() => {});
+					continue;
+				}
+				if (Date.now() >= deadline) {
+					throw new KeyStoreError(
+						"locked",
+						`The keys file ${this.file} is locked by another change.`,
+					);
+				}
+				await sleep(LOCK_POLL_MS);
+				continue;
+			}
+			try {
+				return await action();
+			} finally {
+				await handle.close();
+				await unlink(lock);
+			}
+		}
+	}
+}
+
+/** How long the lock file has existed, or null if it is already gone. */
+async function lockAge(lock: string): Promise<number | null> {
+	try {
+		const info = await stat(lock);
+		return Date.now() - info.mtimeMs;
+	} catch {
+		return null;
+	}
+}
+
+/** The record of a new key; the input is validated the same way the file is. */
+function parseNewEntry(request: NewKeyRequest, key: string): StoredKeyRecord {
+	const result = keyEntry.safeParse({
+		id: randomUUID(),
+		name: request.name,
+		hash: hashKey(key),
+		tenants: request.tenants,
+		access: request.access,
+		created_at: new Date().toISOString(),
+	});
+	if (!result.success) {
+		// The caller gave a bad name, tenant or access: a plain error, like the config gives.
+		throw new Error(`The new key is not valid: ${zodDetail(result.error)}`);
+	}
+	return result.data;
+}
+
+/** What the cache needs of the service's logger: one error per change of the file. */
+export interface KeyStoreLog {
+	error(objects: object, message: string): void;
+}
+
+interface FileStamp {
+	inode: number;
+	mtimeMs: number;
+	size: number;
+}
+
+const sameStamp = (a: FileStamp | null, b: FileStamp | null): boolean =>
+	a !== null && b !== null && a.inode === b.inode && a.mtimeMs === b.mtimeMs && a.size === b.size;
+
+/**
+ * The stored keys in memory, kept in step with the file without a restart. The identify hook
+ * calls `refresh()` before every comparison: at most one `stat` per second, and a load when the
+ * file changed. Requests that arrive while a refresh runs wait for the same promise. A file
+ * that disappeared means no keys; an invalid or unreadable one keeps the last good keys and
+ * logs one error per change of the file, never one per request. No timers and no fs.watch.
+ */
+export class KeyFileCache {
+	private records: StoredKeyRecord[];
+	/** The stamp of the file the records came from, or the last one an error was reported for. */
+	private processed: FileStamp | null = null;
+	private lastCheck = 0;
+	private pending: Promise<void> | null = null;
+	private statFailed = false;
+
+	constructor(
+		private readonly store: KeyStore,
+		private readonly log: KeyStoreLog,
+		initial: StoredKeyRecord[] = [],
+	) {
+		this.records = initial;
+	}
+
+	/** The keys as of the last refresh. */
+	get keys(): readonly StoredKeyRecord[] {
+		return this.records;
+	}
+
+	async refresh(): Promise<void> {
+		// A refresh already running answers every request that arrives while it runs.
+		if (this.pending !== null) return this.pending;
+		if (Date.now() - this.lastCheck < REFRESH_MS) return;
+		this.lastCheck = Date.now();
+		this.pending = this.update().finally(() => {
+			this.pending = null;
+		});
+		return this.pending;
+	}
+
+	private async update(): Promise<void> {
+		let stamp: FileStamp;
+		try {
+			const info = await stat(this.store.file);
+			stamp = { inode: Number(info.ino), mtimeMs: info.mtimeMs, size: info.size };
+			this.statFailed = false;
+		} catch (error) {
+			if (isErrno(error, "ENOENT")) {
+				// The file disappeared: there are no stored keys.
+				this.records = [];
+				this.processed = null;
+				return;
+			}
+			// Unreadable: the last good keys stay, and one error per change, not per request.
+			if (!this.statFailed) {
+				this.statFailed = true;
+				this.log.error(
+					{ file: this.store.file },
+					"The keys file could not be read; the service keeps the keys it has.",
+				);
+			}
+			return;
+		}
+		if (sameStamp(this.processed, stamp)) return;
+		try {
+			this.records = await this.store.load();
+			this.processed = stamp;
+		} catch {
+			// Invalid: the last good keys stay. The stamp counts as processed, so the error is
+			// logged once per change of the file, not once per request.
+			this.processed = stamp;
+			this.log.error(
+				{ file: this.store.file },
+				"The keys file is invalid; the service keeps the last good keys.",
+			);
+		}
+	}
+}
