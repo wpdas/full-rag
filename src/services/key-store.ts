@@ -35,7 +35,13 @@ export interface NewKeyRequest {
 }
 
 export type KeyStoreErrorCode =
-	"name_taken" | "not_found" | "rotation_pending" | "not_rotating" | "locked" | "invalid_file";
+	| "name_taken"
+	| "not_found"
+	| "rotation_pending"
+	| "not_rotating"
+	| "locked"
+	| "invalid_file"
+	| "unreadable_file";
 
 /** The failures the store expects, with a code; anything else is a bug. */
 export class KeyStoreError extends Error {
@@ -82,10 +88,19 @@ const keysFile = z
 		keys: z.array(keyEntry),
 	})
 	.superRefine((file, ctx) => {
-		// Duplicated names, ids or hashes are invalid: they would make a key ambiguous. The
-		// previous hashes count too, so no rotation can point at another key's hash.
-		const seen = new Map<string, { what: string; at: number }>();
-		const note = (value: string, what: string, index: number) => {
+		// Duplicated names, ids or hashes are invalid: they would make a key ambiguous. Each
+		// kind is compared with its own kind — a name equal to another key's id is fine — and
+		// the hashes are compared together, current and previous, so no rotation can point at
+		// another key's hash.
+		const seenNames = new Map<string, { what: string; at: number }>();
+		const seenIds = new Map<string, { what: string; at: number }>();
+		const seenHashes = new Map<string, { what: string; at: number }>();
+		const note = (
+			seen: Map<string, { what: string; at: number }>,
+			value: string,
+			what: string,
+			index: number,
+		) => {
 			const first = seen.get(value);
 			if (first !== undefined) {
 				ctx.addIssue({
@@ -98,10 +113,11 @@ const keysFile = z
 			seen.set(value, { what, at: index });
 		};
 		file.keys.forEach((entry, index) => {
-			note(entry.name, "name", index);
-			note(entry.id, "id", index);
-			note(entry.hash, "hash", index);
-			if (entry.previous_hash !== undefined) note(entry.previous_hash, "previous hash", index);
+			note(seenNames, entry.name, "name", index);
+			note(seenIds, entry.id, "id", index);
+			note(seenHashes, entry.hash, "hash", index);
+			if (entry.previous_hash !== undefined)
+				note(seenHashes, entry.previous_hash, "previous hash", index);
 		});
 	});
 
@@ -154,7 +170,10 @@ export class KeyStore {
 			text = await readFile(this.file, "utf8");
 		} catch (error) {
 			if (isErrno(error, "ENOENT")) return [];
-			throw new KeyStoreError("invalid_file", `The keys file ${this.file} cannot be read.`);
+			// A read failure (EMFILE, EIO, a permission) is not an invalid file: the file may
+			// be perfectly valid, and a revoked key must stop as soon as the read works again.
+			// The code tells the two apart.
+			throw new KeyStoreError("unreadable_file", `The keys file ${this.file} cannot be read.`);
 		}
 		let parsed: unknown;
 		try {
@@ -289,6 +308,13 @@ export class KeyStore {
 	 * reader never sees half a file, and a failed write leaves the previous file intact.
 	 */
 	private async write(records: StoredKeyRecord[]): Promise<void> {
+		// The whole content is validated before writing: the store must never write a file it
+		// would refuse to read, like one with a duplicated name, id or hash. The callers
+		// check most of it already; this is the last gate, and it is the same rules.
+		const check = keysFile.safeParse({ version: 1, keys: records });
+		if (!check.success) {
+			throw new Error(`The keys to write are not valid: ${zodDetail(check.error)}`);
+		}
 		const content = `${JSON.stringify({ version: 1, keys: records }, null, "\t")}\n`;
 		const tmp = `${this.file}.${randomBytes(8).toString("hex")}.tmp`;
 		try {
@@ -340,8 +366,11 @@ export class KeyStore {
 			try {
 				return await action();
 			} finally {
-				await handle.close();
-				await unlink(lock);
+				// A failure to close or to remove the lock must not replace the result of the
+				// action: the change was saved, and the caller must get it, not an error about
+				// the lock. The lock may also be gone already, taken over as stale.
+				await handle.close().catch(() => {});
+				await unlink(lock).catch(() => {});
 			}
 		}
 	}
@@ -392,8 +421,10 @@ const sameStamp = (a: FileStamp | null, b: FileStamp | null): boolean =>
  * The stored keys in memory, kept in step with the file without a restart. The identify hook
  * calls `refresh()` before every comparison: at most one `stat` per second, and a load when the
  * file changed. Requests that arrive while a refresh runs wait for the same promise. A file
- * that disappeared means no keys; an invalid or unreadable one keeps the last good keys and
- * logs one error per change of the file, never one per request. No timers and no fs.watch.
+ * that disappeared means no keys; an invalid one keeps the last good keys until the file
+ * changes, and one that cannot be read is read again at the next refresh, so a revoked key
+ * stops as soon as the read works. Each failure is logged once, never one per request. No
+ * timers and no fs.watch.
  */
 export class KeyFileCache {
 	private records: StoredKeyRecord[];
@@ -402,6 +433,8 @@ export class KeyFileCache {
 	private lastCheck = 0;
 	private pending: Promise<void> | null = null;
 	private statFailed = false;
+	/** True while the file cannot be read, so the error is logged once per run of failures. */
+	private loadFailed = false;
 
 	constructor(
 		private readonly store: KeyStore,
@@ -454,10 +487,25 @@ export class KeyFileCache {
 		try {
 			this.records = await this.store.load();
 			this.processed = stamp;
-		} catch {
+			this.loadFailed = false;
+		} catch (error) {
+			if (error instanceof KeyStoreError && error.code === "unreadable_file") {
+				// A read failure is not an invalid file: the stamp is NOT processed, so the
+				// next refresh reads again — a revoked key must stop as soon as the read
+				// works. One error per run of failures, not one per request.
+				if (!this.loadFailed) {
+					this.loadFailed = true;
+					this.log.error(
+						{ file: this.store.file },
+						"The keys file could not be read; the service keeps the keys it has.",
+					);
+				}
+				return;
+			}
 			// Invalid: the last good keys stay. The stamp counts as processed, so the error is
 			// logged once per change of the file, not once per request.
 			this.processed = stamp;
+			this.loadFailed = false;
 			this.log.error(
 				{ file: this.store.file },
 				"The keys file is invalid; the service keeps the last good keys.",

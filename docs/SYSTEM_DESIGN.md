@@ -175,8 +175,9 @@ fsyncs it and renames it over the file — so concurrent changes lose nothing, a
 previous file intact and an invalid file is never overwritten. The service notices changes without a
 restart: the identify hook refreshes at most once per second with one `stat`, loading the file when its
 inode, mtime or size changed, and requests that arrive during a refresh wait for the same promise; a
-missing file means no keys, and an invalid one keeps the last good keys with one error per change of the
-file. A stored key lists the tenants it may use — never `*` — and may be read-only like an `API_KEYS`
+missing file means no keys, an invalid one keeps the last good keys with one error per change of the
+file, and one that cannot be read is read again at the next refresh, so a revoked key stops as soon as
+the read works. A stored key lists the tenants it may use — never `*` — and may be read-only like an `API_KEYS`
 key; rotating it lets both values work until the rotation is finished, and both share one rate limit
 counter (`stored-<id>`).
 

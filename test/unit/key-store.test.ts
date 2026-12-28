@@ -14,11 +14,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hashKey, KeyStore, KeyStoreError, newKey } from "../../src/services/key-store.js";
+import {
+	hashKey,
+	KeyFileCache,
+	KeyStore,
+	KeyStoreError,
+	newKey,
+} from "../../src/services/key-store.js";
 
-// The failed-write test makes one rename fail, through a flag the test sets: no other test is
-// affected, and a test that fails before the rename cannot leak the failure.
-const state = vi.hoisted(() => ({ failNextRename: false }));
+// The failed-write test makes one rename fail, and the failed-lock test makes one unlink fail,
+// through flags the test sets: no other test is affected, and a test that fails before the call
+// cannot leak the failure.
+const state = vi.hoisted(() => ({ failNextRename: false, failNextUnlink: false }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -30,6 +37,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 				throw new Error("no space left on device");
 			}
 			return actual.rename(...args);
+		}),
+		unlink: vi.fn(async (...args: Parameters<typeof actual.unlink>) => {
+			if (state.failNextUnlink) {
+				state.failNextUnlink = false;
+				throw Object.assign(new Error("no such file or directory"), { code: "ENOENT" });
+			}
+			return actual.unlink(...args);
 		}),
 	};
 });
@@ -54,6 +68,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	state.failNextRename = false;
+	state.failNextUnlink = false;
 	await rm(dir, { recursive: true, force: true });
 });
 
@@ -186,13 +201,163 @@ describe("load", () => {
 		expect((error as KeyStoreError).message).not.toContain("a".repeat(64));
 	});
 
-	it.skipIf(process.getuid?.() === 0)("refuses a file it cannot read", async () => {
-		await writeFile(file(), "{}");
-		await chmod(file(), 0o000);
+	it.skipIf(process.getuid?.() === 0)(
+		"refuses a file it cannot read, as unreadable, not invalid",
+		async () => {
+			await writeFile(file(), "{}");
+			await chmod(file(), 0o000);
+			const error = await rejection(new KeyStore(file()).load());
+			// A read failure is not an invalid file: the cache retries, and a revoked key stops
+			// as soon as the read works again.
+			expect((error as KeyStoreError).code).toBe("unreadable_file");
+			expect((error as KeyStoreError).message).toContain("cannot be read");
+		},
+	);
+});
+
+describe("duplicates of different kinds", () => {
+	/** One entry of the file, with the fields a test may override. */
+	const entry = (overrides: Record<string, unknown> = {}) => ({
+		id: randomUUID(),
+		name: "app",
+		hash: hashKey("a-key-of-tenant-a"),
+		tenants: ["tenant-a"],
+		access: "write",
+		created_at: new Date().toISOString(),
+		...overrides,
+	});
+
+	const id = randomUUID();
+	const otherHash = hashKey("another-key");
+	const oldHash = hashKey("some-old-key");
+
+	// A UUID and a 64-character hex digest are valid names too (TENANT_ID_PATTERN allows
+	// them), so the two kinds can collide in a file without anything being wrong.
+	it("accepts a name equal to the id of another entry", async () => {
+		await writeFile(
+			file(),
+			JSON.stringify({
+				version: 1,
+				keys: [entry({ name: id }), entry({ id, name: "other", hash: otherHash })],
+			}),
+		);
+		expect(await new KeyStore(file()).load()).toHaveLength(2);
+	});
+
+	it("accepts an id equal to the name of another entry", async () => {
+		await writeFile(
+			file(),
+			JSON.stringify({
+				version: 1,
+				keys: [entry({ id, name: "first" }), entry({ name: id, hash: otherHash })],
+			}),
+		);
+		expect(await new KeyStore(file()).load()).toHaveLength(2);
+	});
+
+	it("accepts a name equal to the hash of another entry", async () => {
+		await writeFile(
+			file(),
+			JSON.stringify({
+				version: 1,
+				keys: [entry({ name: otherHash }), entry({ name: "other", hash: otherHash })],
+			}),
+		);
+		expect(await new KeyStore(file()).load()).toHaveLength(2);
+	});
+
+	it("accepts a previous hash equal to the name of another entry", async () => {
+		await writeFile(
+			file(),
+			JSON.stringify({
+				version: 1,
+				keys: [entry({ previous_hash: oldHash }), entry({ name: oldHash, hash: otherHash })],
+			}),
+		);
+		expect(await new KeyStore(file()).load()).toHaveLength(2);
+	});
+
+	it("still refuses the same previous hash twice: hashes are compared together", async () => {
+		await writeFile(
+			file(),
+			JSON.stringify({
+				version: 1,
+				keys: [
+					entry({ previous_hash: oldHash }),
+					entry({ previous_hash: oldHash, name: "other", hash: otherHash }),
+				],
+			}),
+		);
 		const error = await rejection(new KeyStore(file()).load());
 		expect((error as KeyStoreError).code).toBe("invalid_file");
-		expect((error as KeyStoreError).message).toContain("cannot be read");
+		expect((error as KeyStoreError).message).toContain("entry 2");
 	});
+});
+
+describe("the write gate", () => {
+	it("refuses to write a file it would refuse to read, and writes nothing", async () => {
+		const store = new KeyStore(file());
+		const base = {
+			id: randomUUID(),
+			name: "app",
+			hash: hashKey("a-key-of-tenant-a"),
+			tenants: ["tenant-a"],
+			access: "write",
+			created_at: new Date().toISOString(),
+		};
+		// A duplicated name: `create` would refuse it before writing, but `write` does not
+		// trust its callers — the store must never write a file it would refuse to read.
+		const write = (
+			store as unknown as {
+				write(records: unknown[]): Promise<void>;
+			}
+		).write.bind(store);
+		await expect(write([base, { ...base, id: randomUUID() }])).rejects.toThrow(/not valid/);
+		await expect(readFile(file(), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+	});
+});
+
+describe("the cache of the service", () => {
+	/** A log that counts the messages, so the tests can ask what the logs hold. */
+	function countingLog() {
+		const messages: string[] = [];
+		return {
+			messages,
+			error: (_objects: object, message: string) => {
+				messages.push(message);
+			},
+		};
+	}
+
+	it("reads again after a failed read, instead of treating the file as invalid", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const log = countingLog();
+		const cache = new KeyFileCache(store, log, await store.load());
+		// The operator revokes the key in the file: the stamp changes, the cache must reload.
+		await new KeyStore(file()).revoke("app");
+		// The read fails once, as EMFILE or EIO would.
+		const load = vi.spyOn(store, "load");
+		load.mockRejectedValueOnce(new KeyStoreError("unreadable_file", "read failed"));
+		await cache.refresh();
+		// One error, the last good keys stay, and the stamp is not processed: the file
+		// changed, so the next refresh reads again.
+		expect(log.messages).toHaveLength(1);
+		expect(log.messages[0]).toContain("could not be read");
+		expect(cache.keys.map((record) => record.name)).toEqual(["app"]);
+		expect(load).toHaveBeenCalledTimes(1);
+		// The read fails again: it tries again, but logs one error only, not one per request.
+		await sleep(1_100);
+		load.mockRejectedValueOnce(new KeyStoreError("unreadable_file", "read failed"));
+		await cache.refresh();
+		expect(load).toHaveBeenCalledTimes(2);
+		expect(log.messages).toHaveLength(1);
+		// The read works again: the revoked key is gone, without the file changing again.
+		await sleep(1_100);
+		load.mockRestore();
+		await cache.refresh();
+		expect(cache.keys).toEqual([]);
+	}, 15_000);
 });
 
 describe("list", () => {
@@ -432,6 +597,24 @@ describe("the lock", () => {
 		expect(Date.now() - started).toBeGreaterThanOrEqual(500);
 		expect(await store.list()).toHaveLength(1);
 	}, 15_000);
+
+	it("keeps the result when removing the lock fails", async () => {
+		const store = new KeyStore(file());
+		// The lock is gone before the change can remove it, taken over as stale: the unlink
+		// fails with ENOENT. The change was saved, so the caller must get the new key, which
+		// is shown only once.
+		state.failNextUnlink = true;
+		const created = await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		expect(created[0]?.key).toMatch(/^frag_/);
+		expect((await store.list()).map((view) => view.name)).toEqual(["app"]);
+	});
+
+	it("keeps the error of the action when removing the lock fails too", async () => {
+		const store = new KeyStore(file());
+		state.failNextUnlink = true;
+		const error = await rejection(store.revoke("ghost"));
+		expect(error).toMatchObject({ code: "not_found" });
+	});
 });
 
 describe("a failed write", () => {
