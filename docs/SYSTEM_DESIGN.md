@@ -122,9 +122,11 @@ search, so `top_k` counts only results of the tenant.
 
 **Isolation in three layers.** Forgetting a filter is the typical flaw of a shared collection:
 
-1. Services accept only the `AuthorizedTenant` type, and only two functions produce it, one per kind
-   of caller: `authorizeTenant` for the API keys of `/v1` and `authorizeAdminTenant` for the sessions
-   of the panel. A route that skips the check does not compile.
+1. Services accept only the `AuthorizedTenant` type, and only three functions produce it, one per kind
+   of caller: `authorizeTenant` for the API keys of `/v1`, `authorizeAdminTenant` for the sessions of
+   the panel, and `authorizeOperator` for the `fullrag` command, which runs on the machine that runs
+   the service and is no HTTP route. A route that skips the check does not compile, and no route in
+   `src/routes` or `src/app.ts` imports `authorizeOperator` — a test checks that.
 2. One function builds all the filters, and the tenant is not optional in it.
 3. The collection uses Qdrant's strict mode with `require_tenant_filter`, so the database refuses
    searches and listings without a tenant. It does not cover writes or reads by point id; the service
@@ -180,6 +182,23 @@ file, and one that cannot be read is read again at the next refresh, so a revoke
 the read works. A stored key lists the tenants it may use — never `*` — and may be read-only like an `API_KEYS`
 key; rotating it lets both values work until the rotation is finished, and both share one rate limit
 counter (`stored-<id>`).
+
+**The `fullrag` command manages the keys from the machine that runs the service.** It is two pieces:
+a launcher, `scripts/fullrag`, a bash script that works with bash 3.2 and Linux, and the program, in
+TypeScript, that runs inside the rag-api container (`src/cli/`, built to `dist/cli/main.js`). The
+launcher finds the repository by following its own symlink, checks the service is running, and runs
+the program with `docker compose exec`, so the machine needs only Docker. A new key never appears on
+the screen or in a log: the launcher passes the program a random handoff file in the container's
+`/dev/shm`, the program writes `name<TAB>key` lines there with mode 0600, and the launcher reads and
+removes it with a second `exec -T`. The key only ever lives in a shell variable and in pipes — never
+in an argument, an environment variable, a file on the host or a log — and is copied to the clipboard
+(`pbcopy`, `wl-copy`, `xclip`, `xsel`, or the OSC 52 sequence over SSH) without being shown; `s` shows
+it if the copy failed. `--show` prints the keys as `name<TAB>key` lines instead, which is required
+when there is no terminal. The keys commands read only the keys file and `API_KEYS`, never Qdrant or
+the rest of the configuration; `tenants list` counts documents through Qdrant and still shows the
+tenants with `?` if it fails. `make backup` also saves the keys file, and `make restore-keys` puts one
+back through the hidden `keys import` / `keys export`, validated and written with the lock and rename
+of the key store. The full reference is in [CLI.md](CLI.md).
 
 **Every /v1 route declares the access it needs.** A key may be read-only: the third part of an
 `API_KEYS` entry, `key:tenants:read`, limits it to searching and listing. Each /v1 route declares what

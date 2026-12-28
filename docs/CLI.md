@@ -1,0 +1,135 @@
+# The `fullrag` command
+
+`fullrag` manages the API keys of the service from the machine that runs it. It is the safe way to
+create, list, rotate and revoke keys, and to see the tenants: no editing of `.env`, no restart, and a
+new key is never shown on the screen or written to a log.
+
+It is two pieces:
+
+- the **launcher**, `scripts/fullrag`, a bash script that works with bash 3.2 (macOS) and Linux. It
+  finds the repository by following its own symlink, checks the service is running, and runs the
+  program inside the `rag-api` container with `docker compose exec`. The machine needs only Docker.
+- the **program**, in TypeScript (`src/cli/`, built to `dist/cli/main.js`), which runs inside the
+  container and talks to the keys file.
+
+## Install
+
+```bash
+make install-cli        # links ~/.local/bin/fullrag to scripts/fullrag
+```
+
+`make install-cli` never replaces a file or a link that does not point to `scripts/fullrag`, and it
+never edits your shell profile: if `~/.local/bin` is not in your `PATH`, it prints the line to add.
+Set `BIN_DIR` to choose another folder. `make uninstall-cli` removes only its own link. Both are safe
+to repeat.
+
+## How a new key reaches you
+
+A new key is shown only once, so `fullrag` copies it to your clipboard instead of printing it:
+
+- **Not over SSH**: the first available of `pbcopy`, `wl-copy` (when `WAYLAND_DISPLAY` is set),
+  `xclip` or `xsel` (when `DISPLAY` is set). You get `Key "x" copied to the clipboard. It cannot be
+  shown again: paste it now.`
+- **Over SSH, or without those tools**: the OSC 52 sequence to your terminal. It cannot know whether
+  the terminal took it, so it says `Sent to the clipboard of your terminal. Paste it now. If nothing
+  came, type s to show it.`
+
+After any copy — or if it failed — the prompt accepts `s` to show that key, so a failed copy never
+loses it. Press Enter to go to the next key when more than one was created.
+
+The key only ever lives in a shell variable and in pipes: never in an argument, an environment
+variable, a file on the host or a log. Under the hood the launcher passes the program a random
+handoff file in the container's `/dev/shm`; the program writes `name<TAB>key` lines there with mode
+`0600`, and the launcher reads and removes it.
+
+`--show` prints the keys as `name<TAB>key` lines on stdout instead of copying them, which is what a
+script wants. **Without a terminal, `create` and `rotate` require `--show`** and refuse before
+changing anything; the same rule applies without the handoff file (for example `pnpm cli` in
+development).
+
+## Commands
+
+Run `fullrag` alone in a terminal for a menu; `fullrag help`, `--help` and `-h` print the help, and
+`--version` the version. An unknown command or option exits 2; an expected failure is one line and
+exits 1.
+
+### `keys create`
+
+```bash
+fullrag keys create [--tenant a[,b]] [--access pair|read|write] [--name n] [--show] [--yes]
+```
+
+Creates one key, or a pair when the access is `pair`. What is missing is asked in a terminal. The
+access choices, in order:
+
+1. `One key to search, another to index (recommended for applications)` — a pair: `<name>-search`
+   reads and `<name>-index` writes.
+2. `Search only` — a single read-only key.
+3. `Search, add, replace and delete` — a single read-write key.
+
+The names: a pair gives `<base>-search` and `<base>-index`; a single key gives `<base>`. The base is
+`--name`, or the first tenant — plus `-search` or `-index` for a single key without `--name`. A taken
+name explains itself and, in a terminal, asks for another one.
+
+### `keys list`
+
+```bash
+fullrag keys list
+```
+
+A table of name, tenants, access, origin and created. The keys of `API_KEYS` appear as
+`.env entry <n>`, origin `.env`, without a date. A pending rotation is marked `(rotating)`.
+
+### `keys rotate`
+
+```bash
+fullrag keys rotate <name> [--show] [--yes]
+fullrag keys rotate <name> --finish [--yes]
+```
+
+Creates and copies the new value. The old one still works until the rotation is finished: run
+`fullrag keys rotate <name> --finish` once the application uses the new one. `--finish` asks for
+confirmation. While a rotation is pending, a new one is refused.
+
+### `keys revoke`
+
+```bash
+fullrag keys revoke <name> [--yes]
+```
+
+Shows the tenants and the access, and asks for confirmation (the default is no). The keys of
+`API_KEYS` are not in the file: for a name such as `.env entry 1`, it explains that the key is
+removed in `.env`, followed by `make up`.
+
+### `tenants list`
+
+```bash
+fullrag tenants list
+```
+
+A table of tenant, documents and keys. If Qdrant or the configuration fails, the tenants still show,
+with `?` as the document count and one line on stderr. The `keys` commands never need Qdrant nor the
+rest of the configuration.
+
+### `--yes`
+
+Skips confirmations. Without a terminal, the commands that confirm (`rotate --finish`, `revoke`)
+require it.
+
+## Backups and restore
+
+`make backup` saves a snapshot of the collection and, beside it, the keys file as
+`backups/keys_<date>.json` with mode `0600`, read through the running container. Without a keys file,
+or with the API stopped, it says so and the documents are still backed up.
+
+`make restore FILE=backups/<name>.snapshot` replaces the collection and does not touch the keys.
+
+`make restore-keys FILE=backups/keys_<date>.json` replaces the API keys. It warns that keys revoked
+after the backup was made may come back, and asks you to type `restore keys`. The program validates
+the file and writes it with the lock and rename of the key store, so an invalid file changes nothing.
+These use the hidden commands `keys export` and `keys import`.
+
+## Development
+
+`pnpm cli` runs the program on this machine instead of inside the container. Without the handoff
+file, `create` and `rotate` need `--show`, the same rule as without a terminal.

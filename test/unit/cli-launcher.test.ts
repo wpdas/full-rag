@@ -1,0 +1,303 @@
+import { spawn } from "node:child_process";
+import {
+	chmodSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+// The launcher tests run the real `scripts/fullrag` with fake `docker`, `pbcopy` and friends on a
+// temporary PATH. The repository is found by the launcher itself; the tests point it at the real
+// one and drive the fake docker through a state folder.
+const repo = realpathSync(resolve(__dirname, "..", ".."));
+const launcher = join(repo, "scripts", "fullrag");
+
+let state: string;
+
+beforeEach(() => {
+	state = join(tmpdir(), `fullrag-launcher-${Date.now()}-${Math.floor(Math.random() * 1e6)}`);
+	mkdirSync(join(state, "bin"), { recursive: true });
+});
+
+afterEach(() => {
+	rmSync(state, { recursive: true, force: true });
+});
+
+/** The fake docker: it simulates only what the launcher calls, and logs every call. */
+const FAKE_DOCKER = `#!/usr/bin/env bash
+set -uo pipefail
+state="\${FULLRAG_TEST_STATE:?}"
+mkdir -p "$state"
+printf '%s\\n' "$PWD" >"$state/cwd"
+printf '%s\\0' "$@" >>"$state/docker-args"
+
+cmd="\${1:-}"
+[ "$#" -gt 0 ] && shift
+
+if [ "$cmd" = compose ]; then
+  sub="\${1:-}"
+  [ "$#" -gt 0 ] && shift
+  case "$sub" in
+    ps)
+      # \`ps -q rag-api\`: the container id only when the service is running.
+      if [ -e "$state/running" ]; then printf 'fakecontainer\\n'; fi
+      exit 0
+      ;;
+    exec)
+      handoff=""
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -T) shift ;;
+          -e)
+            handoff="\${2#FULLRAG_HANDOFF=}"
+            shift 2
+            ;;
+          rag-api) shift; break ;;
+          *) shift ;;
+        esac
+      done
+      prog="\${1:-}"
+      [ "$#" -gt 0 ] && shift
+      case "$prog" in
+        node)
+          # The program: it writes the fixture keys to the handoff file, mode 0600.
+          if [ -n "$handoff" ] && [ -f "$state/keys" ]; then
+            mkdir -p "$state/devshm"
+            mapped="$state/devshm/$(basename "$handoff")"
+            (umask 177; cat "$state/keys" >"$mapped")
+          fi
+          exit "\${FULLRAG_TEST_PROGRAM_EXIT:-0}"
+          ;;
+        cat)
+          mapped="$state/devshm/$(basename "\${1:-}")"
+          [ -f "$mapped" ] || exit 1
+          cat "$mapped"
+          ;;
+        rm)
+          [ "\${1:-}" = "-f" ] && shift
+          mapped="$state/devshm/$(basename "\${1:-}")"
+          rm -f "$mapped"
+          ;;
+      esac
+      exit 0
+      ;;
+  esac
+fi
+
+if [ "$cmd" = inspect ]; then
+  printf 'true'
+  exit 0
+fi
+
+echo "fake docker: unexpected call: $cmd" >&2
+exit 1
+`;
+
+/** A fake clipboard tool that captures stdin, or fails when `FULLRAG_TEST_TOOL_FAILS` is set. */
+const fakeClipboard = (capture: string) => `#!/usr/bin/env bash
+set -uo pipefail
+state="\${FULLRAG_TEST_STATE:?}"
+if [ -e "$state/tool-fails" ]; then exit 1; fi
+cat >"$state/${capture}"
+`;
+
+interface RunOptions {
+	env?: Record<string, string>;
+	stdin?: string;
+	cwd?: string;
+	/** The launcher path to run: the real one, or a symlink to it. */
+	script?: string;
+}
+
+interface RunResult {
+	code: number;
+	stdout: string;
+	stderr: string;
+}
+
+/** Runs the launcher with bash, the fake tools on PATH, and the given stdin. */
+function runLauncher(args: string[], options: RunOptions = {}): Promise<RunResult> {
+	const bin = join(state, "bin");
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		PATH: `${bin}:${process.env.PATH ?? ""}`,
+		FULLRAG_TEST_STATE: state,
+		...options.env,
+	};
+	return new Promise((resolveRun, rejectRun) => {
+		const child = spawn("/bin/bash", [options.script ?? launcher, ...args], {
+			cwd: options.cwd ?? repo,
+			env,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+		child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+		child.on("error", rejectRun);
+		child.on("close", (code) => resolveRun({ code: code ?? -1, stdout, stderr }));
+		if (options.stdin !== undefined) child.stdin.end(options.stdin);
+		else child.stdin.end();
+	});
+}
+
+/** Writes a fake tool into the temporary bin and makes it executable. */
+function writeTool(name: string, content: string): void {
+	const path = join(state, "bin", name);
+	writeFileSync(path, content);
+	chmodSync(path, 0o755);
+}
+
+const readState = (name: string): string => readFileSync(join(state, name), "utf8");
+const stateExists = (name: string): boolean => {
+	try {
+		readFileSync(join(state, name));
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+describe("the launcher", () => {
+	it("runs the program in the container and copies the exact key, without a newline", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app\tfrag_testkey123\n");
+
+		const result = await runLauncher(["keys", "create"], { stdin: "\n" });
+		expect(result.code).toBe(0);
+		// The key reached the clipboard exactly, with no trailing newline.
+		expect(readState("clipboard")).toBe("frag_testkey123");
+		// The message is there; the key is not shown.
+		expect(result.stdout).toContain('Key "app" copied to the clipboard');
+		expect(result.stdout).not.toContain("frag_testkey123");
+	});
+
+	it("passes arguments with spaces through to the program", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		touch("running");
+		await runLauncher(["keys", "revoke", "a name with spaces"], { stdin: "" });
+		// The argument with spaces is one token in the logged docker calls.
+		const logged = readState("docker-args");
+		expect(logged).toContain("a name with spaces\0");
+	});
+
+	it("keeps the key out of every argument", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app\tfrag_secretkey999\n");
+		await runLauncher(["keys", "create"], { stdin: "\n" });
+		const logged = readState("docker-args");
+		expect(logged).not.toContain("frag_secretkey999");
+		// The clipboard tool got it through a pipe, not an argument: it is in the file, and the
+		// docker log holds no trace of it.
+		expect(readState("clipboard")).toBe("frag_secretkey999");
+	});
+
+	it("works through a symlink and from another folder", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app\tfrag_key\n");
+		// A symlink to the launcher, in the temporary bin, run from a different folder.
+		const link = join(state, "bin", "fullrag-link");
+		symlinkSync(launcher, link);
+		const elsewhere = join(state, "elsewhere");
+		mkdirSync(elsewhere, { recursive: true });
+
+		const result = await runLauncher(["keys", "create"], {
+			stdin: "\n",
+			cwd: elsewhere,
+			script: link,
+		});
+		expect(result.code).toBe(0);
+		expect(readState("clipboard")).toBe("frag_key");
+		// The launcher found the repository by following the symlink and ran there.
+		expect(readState("cwd").trim()).toBe(repo);
+	});
+
+	it("says so and exits 1 when the service is not running", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		// No "running" marker: the service is stopped.
+		const result = await runLauncher(["keys", "list"]);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("The service is not running");
+		expect(result.stderr).toContain("make up");
+	});
+
+	it("sends the key to the terminal over SSH, and does not call the clipboard tools", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app\tfrag_sshkey456\n");
+		const osc = join(state, "osc52");
+
+		const result = await runLauncher(["keys", "create"], {
+			stdin: "\n",
+			env: { SSH_CONNECTION: "1.2.3.4 5 1.2.3.4 22", FULLRAG_TTY: osc },
+		});
+		expect(result.code).toBe(0);
+		expect(result.stdout).toContain("Sent to the clipboard of your terminal");
+		// pbcopy was never called.
+		expect(stateExists("clipboard")).toBe(false);
+		// The OSC 52 sequence went to the terminal device, holding the base64 of the key.
+		const sequence = readFileSync(osc, "utf8");
+		expect(sequence).toContain("\x1b]52;c;");
+		expect(sequence).toContain(Buffer.from("frag_sshkey456").toString("base64"));
+	});
+
+	it("shows the key when s is typed, so a copy never loses it", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app\tfrag_shownkey789\n");
+
+		const result = await runLauncher(["keys", "create"], { stdin: "s\n\n" });
+		expect(result.code).toBe(0);
+		// After `s`, the key is shown on the terminal.
+		expect(result.stdout).toContain("frag_shownkey789");
+	});
+
+	it("does not lose the key when the clipboard tool fails", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		touch("tool-fails");
+		writeFileSync(join(state, "keys"), "app\tfrag_failkey321\n");
+		const osc = join(state, "osc52");
+
+		// pbcopy fails, so the launcher falls back to OSC 52; `s` can still show the key.
+		const result = await runLauncher(["keys", "create"], {
+			stdin: "s\n\n",
+			env: { FULLRAG_TTY: osc },
+		});
+		expect(result.code).toBe(0);
+		expect(result.stdout).toContain("frag_failkey321");
+	});
+
+	it("delivers a pair one key at a time", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app-search\tfrag_a\napp-index\tfrag_b\n");
+
+		const result = await runLauncher(["keys", "create"], { stdin: "\n\n" });
+		expect(result.code).toBe(0);
+		expect(result.stdout).toContain('Key "app-search" copied');
+		expect(result.stdout).toContain('Key "app-index" copied');
+		// The last key copied is the second one.
+		expect(readState("clipboard")).toBe("frag_b");
+	});
+});
+
+function touch(name: string): void {
+	writeFileSync(join(state, name), "");
+}

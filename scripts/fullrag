@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# The `fullrag` command: manages the API keys of the service from any folder, on the machine that
+# runs the service. It is the launcher; the program is in TypeScript and runs inside the container.
+#
+#   fullrag keys create
+#   fullrag keys list
+#   ...
+#
+# The launcher finds the repository by following its own symlink (no `readlink -f`, so it works
+# with bash 3.2 on macOS), runs the program in the rag-api container, and copies a new key to the
+# clipboard without showing it: the key only ever lives in a shell variable and in pipes, never in
+# an argument, an environment variable, a file on the host or a log. `printf` is a builtin, so it
+# does not show in the process list.
+set -euo pipefail
+
+# --- Find the repository, following the symlink that points here -----------------------------
+self="$0"
+while [ -L "$self" ]; do
+	dir="$(cd -P "$(dirname "$self")" && pwd)"
+	target="$(readlink "$self")"
+	case "$target" in
+		/*) self="$target" ;;
+		*) self="$dir/$target" ;;
+	esac
+done
+repo="$(cd -P "$(dirname "$self")/.." && pwd)"
+cd "$repo"
+
+# --- The service must be running -------------------------------------------------------------
+container="$(docker compose ps -q rag-api 2>/dev/null || true)"
+running=false
+if [ -n "$container" ]; then
+	state="$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || true)"
+	[ "$state" = "true" ] && running=true
+fi
+if [ "$running" != true ]; then
+	echo "The service is not running. Run 'make up' in $repo and try again." >&2
+	exit 1
+fi
+
+# --- The handoff file: the program writes the new keys there, inside the container ------------
+handoff="/dev/shm/fullrag-${RANDOM}-${RANDOM}"
+cleanup() { docker compose exec -T rag-api rm -f "$handoff" 2>/dev/null || true; }
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+# --- Run the program in the container ---------------------------------------------------------
+# `-T` when stdin or stdout is not a terminal, so the program sees a TTY only when it should.
+exec_args=(exec)
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+	exec_args+=(-T)
+fi
+exec_args+=(-e "FULLRAG_HANDOFF=$handoff")
+exec_args+=(rag-api node dist/cli/main.js "$@")
+status=0
+docker compose "${exec_args[@]}" || status=$?
+
+# --- Read the handoff the program wrote, then remove it --------------------------------------
+keys="$(docker compose exec -T rag-api cat "$handoff" 2>/dev/null || true)"
+cleanup
+
+# --- Copy each new key to the clipboard, one at a time, without showing it -------------------
+# The terminal for the OSC 52 sequence: overridable for the tests, since /dev/tty cannot be
+# captured. It is a path, never the key.
+tty_device="${FULLRAG_TTY:-/dev/tty}"
+
+copy_with_tool() { # $1 = the tool, $2 = the key: the key goes in through a pipe, never an argument
+	case "$1" in
+		pbcopy) printf '%s' "$2" | pbcopy ;;
+		wl-copy) printf '%s' "$2" | wl-copy ;;
+		xclip) printf '%s' "$2" | xclip -selection clipboard ;;
+		xsel) printf '%s' "$2" | xsel --input --clipboard ;;
+	esac
+}
+
+send_osc52() { # $1 = the key: the sequence goes to the terminal, through a pipe
+	local b64
+	b64="$(printf '%s' "$1" | base64 | tr -d '\n')"
+	printf '\033]52;c;%s\a' "$b64" >"$tty_device"
+}
+
+copy_key() { # $1 = the name, $2 = the key
+	local name="$1" key="$2" tool=""
+	if [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ]; then
+		# Not over SSH: the first available clipboard tool.
+		if command -v pbcopy >/dev/null 2>&1; then
+			tool=pbcopy
+		elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then
+			tool=wl-copy
+		elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then
+			tool=xclip
+		elif [ -n "${DISPLAY:-}" ] && command -v xsel >/dev/null 2>&1; then
+			tool=xsel
+		fi
+	fi
+	if [ -n "$tool" ] && copy_with_tool "$tool" "$key"; then
+		printf 'Key "%s" copied to the clipboard. It cannot be shown again: paste it now.\n' "$name"
+		return 0
+	fi
+	# Over SSH, without those tools, or the tool failed: the OSC 52 sequence to the terminal.
+	if send_osc52 "$key"; then
+		printf 'Sent to the clipboard of your terminal. Paste it now. If nothing came, type s to show it.\n'
+	else
+		printf 'Could not copy the key. It is not lost: type s to show it.\n'
+	fi
+}
+
+deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
+	local keys="$1"
+	[ -n "$keys" ] || return 0
+	local names key_list name key i count answer
+	names=()
+	key_list=()
+	while IFS=$'\t' read -r name key; do
+		[ -n "$name" ] || continue
+		names+=("$name")
+		key_list+=("$key")
+	done <<<"$keys"
+	count=${#names[@]}
+	i=0
+	while [ "$i" -lt "$count" ]; do
+		name="${names[$i]}"
+		key="${key_list[$i]}"
+		copy_key "$name" "$key"
+		# Enter goes to the next key; `s` shows this one. A failed copy never loses it.
+		while :; do
+			printf 'Press Enter for the next key, or s to show it: '
+			read -r answer || break
+			case "$answer" in
+				s | S) printf '%s\n' "$key" ;;
+				*) break ;;
+			esac
+		done
+		i=$((i + 1))
+	done
+}
+
+deliver_keys "$keys"
+exit "$status"

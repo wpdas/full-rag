@@ -1,11 +1,11 @@
 .DEFAULT_GOAL := help
-.PHONY: help up down restart build logs ps db-only dev dev-admin check typecheck lint test test-integration backup restore release release-notes
+.PHONY: help up down restart build logs ps db-only dev dev-admin check typecheck lint test test-integration backup restore restore-keys install-cli uninstall-cli release release-notes
 
 help: ## Show this list
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 .env:
-	@echo "Missing .env. Run: cp .env.example .env, then set API_KEYS and EMBEDDING_BASE_URL."
+	@echo "Missing .env. Run: cp .env.example .env, then set EMBEDDING_BASE_URL."
 	@exit 1
 
 ##@ Service
@@ -65,8 +65,19 @@ release-notes: ## Show the notes that would be generated from the commits
 
 ##@ Data
 
-backup: ## Save a snapshot of the collection to backups/
+backup: ## Save a snapshot of the collection, and the keys file, to backups/
 	@scripts/snapshot.sh backup
 
-restore: ## Replace the collection with a snapshot: make restore FILE=backups/<name>
+restore: ## Replace the collection with a snapshot (the keys are not changed): make restore FILE=backups/<name>
 	@scripts/snapshot.sh restore "$(FILE)"
+
+restore-keys: ## Replace the API keys with a backup: make restore-keys FILE=backups/keys_<date>.json
+	@scripts/snapshot.sh restore-keys "$(FILE)"
+
+##@ Command
+
+install-cli: ## Link the fullrag command into ~/.local/bin (BIN_DIR to choose the folder)
+	@scripts/install-cli.sh install
+
+uninstall-cli: ## Remove the fullrag link
+	@scripts/install-cli.sh uninstall

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Backs up and restores the Qdrant collection through its snapshot API, which is consistent while
-# the service is running. Copying the storage folder of a live database is not.
+# the service is running. Copying the storage folder of a live database is not. It also backs up
+# the keys file, and can restore the keys from a backup.
 #
 #   scripts/snapshot.sh backup
 #   scripts/snapshot.sh restore <file>
+#   scripts/snapshot.sh restore-keys <file>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,7 +26,8 @@ request() { curl --fail --silent --show-error --config <(printf 'header = "api-k
 backup() {
 	mkdir -p backups
 	# Not local: the trap runs after the function has returned.
-	file="backups/qdrant_$(date +%Y%m%d_%H%M%S).snapshot"
+	stamp="$(date +%Y%m%d_%H%M%S)"
+	file="backups/qdrant_${stamp}.snapshot"
 	name="$(request -X POST "$endpoint?wait=true" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
 	[ -n "$name" ] || { echo "Qdrant did not return a snapshot." >&2; exit 1; }
 
@@ -33,6 +36,32 @@ backup() {
 	request --output "$file.part" "$endpoint/$name"
 	mv "$file.part" "$file"
 	echo "Saved $file"
+	backup_keys "backups/keys_${stamp}.json"
+}
+
+# The keys file is read through the program, inside the running container, and saved beside the
+# snapshot with the same date. Without the API, or without a keys file, it says so; the documents
+# are still backed up.
+backup_keys() {
+	local out="$1" rc=0
+	docker compose exec -T rag-api node dist/cli/main.js keys export >"$out.part" 2>/dev/null || rc=$?
+	case "$rc" in
+		0)
+			if [ ! -s "$out.part" ]; then
+				rm -f "$out.part"
+				echo "There is no keys file: the keys were not backed up." >&2
+			else
+				chmod 600 "$out.part"
+				mv "$out.part" "$out"
+				echo "Saved $out"
+			fi
+			;;
+		*)
+			rm -f "$out.part"
+			echo "The keys were not backed up: the API is not running, or the keys file could not be read." >&2
+			;;
+	esac
+	return 0
 }
 
 restore() {
@@ -47,10 +76,25 @@ restore() {
 	# `priority=snapshot` makes the snapshot win over what is stored now.
 	request -X POST "$endpoint/upload?priority=snapshot&wait=true" -F "snapshot=@$file" >/dev/null
 	echo "Restored $file"
+	echo "The API keys are not changed by restore."
+}
+
+# Replaces the API keys with a backup. The program validates the file from stdin and writes it
+# with the lock and rename of the key store, so an invalid file changes nothing.
+restore_keys() {
+	local file="${1:-}" answer
+	[ -f "$file" ] || { echo "Usage: make restore-keys FILE=backups/keys_<date>.json" >&2; exit 1; }
+	echo "This replaces the API keys with $file."
+	echo "Keys revoked after the backup was made may come back."
+	read -r -p 'Type "restore keys" to continue: ' answer
+	[ "$answer" = "restore keys" ] || { echo "Cancelled."; exit 1; }
+	cat "$file" | docker compose exec -T rag-api node dist/cli/main.js keys import
+	echo "Restored the keys from $file"
 }
 
 case "${1:-}" in
 	backup) backup ;;
 	restore) restore "${2:-}" ;;
-	*) echo "Usage: $0 backup | restore <file>" >&2; exit 1 ;;
+	restore-keys) restore_keys "${2:-}" ;;
+	*) echo "Usage: $0 backup | restore <file> | restore-keys <file>" >&2; exit 1 ;;
 esac

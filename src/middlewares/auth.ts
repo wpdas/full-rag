@@ -122,8 +122,9 @@ export function createAccessHook(): onRequestHookHandler {
 }
 
 /**
- * Authorization of /v1: may this API key use this tenant? One of the two functions that produce
- * an `AuthorizedTenant`, one per kind of caller; the other is `authorizeAdminTenant`.
+ * Authorization of /v1: may this API key use this tenant? One of the three functions that
+ * produce an `AuthorizedTenant`, one per kind of caller; the others are `authorizeAdminTenant`
+ * and `authorizeOperator`.
  */
 export function authorizeTenant(request: FastifyRequest, tenantId: string): AuthorizedTenant {
 	const grant = request.tenantGrant;
@@ -134,13 +135,23 @@ export function authorizeTenant(request: FastifyRequest, tenantId: string): Auth
 }
 
 /**
- * Authorization of the admin panel: may this session use this tenant? The second of the two
- * functions that produce an `AuthorizedTenant`, one per kind of caller: the API keys of /v1 and
- * the sessions of /admin.
+ * Authorization of the admin panel: may this session use this tenant? One of the three
+ * functions that produce an `AuthorizedTenant`, one per kind of caller: the API keys of /v1,
+ * the sessions of /admin, and the `fullrag` command (`authorizeOperator`).
  */
 export function authorizeAdminTenant(request: FastifyRequest, tenantId: string): AuthorizedTenant {
 	if (request.adminSession !== true) {
 		throw new AppError(401, "unauthorized", "Sign in to the admin panel.");
 	}
+	return tenantId as AuthorizedTenant;
+}
+
+/**
+ * Authorization of the `fullrag` command: it runs on the machine that runs the service, with
+ * the keys file and the data of the service, so every tenant is the operator's to see. The
+ * third function that produces an `AuthorizedTenant`, and the only one that is not an HTTP
+ * route: no route in src/routes or src/app.ts may import it, and a test checks that.
+ */
+export function authorizeOperator(tenantId: string): AuthorizedTenant {
 	return tenantId as AuthorizedTenant;
 }

@@ -289,6 +289,34 @@ export class KeyStore {
 	}
 
 	/**
+	 * Replaces the whole file with content validated like a load — the `keys import` of a
+	 * backup. Unlike every change it does not read the file it replaces: restoring a backup is
+	 * the way to fix a file the store would refuse to read. It writes with the lock and the
+	 * rename of every change, so the replacement is atomic, and returns how many keys it holds.
+	 */
+	async importText(text: string): Promise<number> {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(text);
+		} catch {
+			// The message of JSON.parse shows a piece of the file, and a piece may hold a hash.
+			throw new KeyStoreError("invalid_file", "The keys to import are not valid JSON.");
+		}
+		const result = keysFile.safeParse(parsed);
+		if (!result.success) {
+			throw new KeyStoreError(
+				"invalid_file",
+				`The keys to import are not valid: ${zodDetail(result.error)}`,
+			);
+		}
+		const keys = result.data.keys;
+		await this.withLock(async () => {
+			await this.write(keys);
+		});
+		return keys.length;
+	}
+
+	/**
 	 * Every change takes the lock, reads the file again — an invalid file is never overwritten —
 	 * changes it and writes it.
 	 */

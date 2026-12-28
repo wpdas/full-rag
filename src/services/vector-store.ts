@@ -36,7 +36,7 @@ const UPSERT_BATCH_SIZE = 128;
  *
  * All tenants share one collection, which is what Qdrant recommends for many small tenants. The
  * isolation has three layers:
- *  1. every method takes an `AuthorizedTenant`, which the two access checks produce, one per
+ *  1. every method takes an `AuthorizedTenant`, which the three access checks produce, one per
  *     kind of caller (middlewares/auth.ts);
  *  2. every filter is built by `tenantFilter`, so none can leave the tenant out;
  *  3. the collection itself refuses reads without a tenant (`require_tenant_filter`).

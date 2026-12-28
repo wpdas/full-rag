@@ -35,17 +35,20 @@ Other servers and models are in [docs/MODELS.md](docs/MODELS.md). Then:
 
 ```bash
 cp .env.example .env
-# Set API_KEYS (for example my-long-random-key:app-financeiro) and EMBEDDING_BASE_URL.
-# If the model runs on this same machine, use http://host.docker.internal:8081/v1 for `make up`
-# and http://localhost:8081/v1 for `make dev`.
-make up
+# Set EMBEDDING_BASE_URL. If the model runs on this same machine, use
+# http://host.docker.internal:8081/v1 for `make up` and http://localhost:8081/v1 for `make dev`.
+make up            # the API and Qdrant in the background
+make install-cli   # link the `fullrag` command into ~/.local/bin
+fullrag keys create
 ```
 
+`fullrag keys create` asks for a tenant and copies a new key to your clipboard, without showing it.
 The API is at `http://localhost:3333`, its interactive reference at `http://localhost:3333/docs`, and
-a short integration guide for people and coding agents at `http://localhost:3333/llms.txt`.
+a short integration guide for people and coding agents at `http://localhost:3333/llms.txt`. With the
+key it copied, for the tenant you chose:
 
 ```bash
-export API_KEY=my-long-random-key
+export API_KEY=<paste the key>
 
 curl -s localhost:3333/v1/documents -H "x-api-key: $API_KEY" -H 'content-type: application/json' \
   -d '{"tenant_id":"app-financeiro","title":"Tarifas","content":"O saque internacional custa R$ 25,00."}'
@@ -54,9 +57,11 @@ curl -s localhost:3333/v1/retrieve -H "x-api-key: $API_KEY" -H 'content-type: ap
   -d '{"tenant_id":"app-financeiro","query":"quanto custa sacar no exterior?"}'
 ```
 
-**Connecting an application.** Give its developer, or coding agent, the address of `/llms.txt`, a tenant id
-and a key. For an application that only searches, make the key read-only by adding `:read` to its entry in
-`API_KEYS`, as in `my-other-random-key:app-financeiro:read`. Keep keys on the application's server.
+**Connecting an application.** Give its developer, or coding agent, the address of `/llms.txt`, a
+tenant id and a key. Create the key with `fullrag keys create` — for an application that only
+searches, choose `Search only`, which makes it read-only. Keep keys on the application's server.
+`API_KEYS` in `.env` remains an alternative for setting keys by hand. See the
+[command reference](docs/CLI.md).
 
 ## Admin panel
 
@@ -83,13 +88,16 @@ release on GitHub, with notes made from the commits. With Claude Code, `/release
 version and writes better notes. It needs the [GitHub CLI](https://cli.github.com).
 
 **Backups.** `make backup` saves a consistent snapshot in `backups/` without stopping the service, and
-`make restore FILE=backups/<name>.snapshot` puts it back. They only cover the collection in use.
+the keys file beside it; `make restore FILE=backups/<name>.snapshot` puts the collection back and
+`make restore-keys FILE=backups/keys_<date>.json` puts the keys back. The documents and the keys are
+backed up and restored apart.
 
 **Production.** Each API key may make 300 requests per minute; change it with `RATE_LIMIT_PER_MINUTE`, and
-make bulk scripts wait when they get a 429. API keys are set in `API_KEYS`, or kept as hashes in a file —
-`KEYS_FILE`, `data/keys.json` by default — that the service rereads without a restart. The documents live
-in Qdrant, but see [the limits of running several instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS
-in front of it, set `QDRANT_API_KEY`, and turn off `ENABLE_API_DOCS` if the reference should not be public.
+make bulk scripts wait when they get a 429. The `fullrag` command manages the API keys kept as hashes
+in a file — `KEYS_FILE`, `data/keys.json` by default — that the service rereads without a restart;
+`API_KEYS` remains an alternative. The documents live in Qdrant, but see [the limits of running several
+instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS in front of it, set `QDRANT_API_KEY`, and turn
+off `ENABLE_API_DOCS` if the reference should not be public.
 
 ## Documentation
 
@@ -97,6 +105,7 @@ in front of it, set `QDRANT_API_KEY`, and turn off `ENABLE_API_DOCS` if the refe
 | --- | --- |
 | [System design](docs/SYSTEM_DESIGN.md) | Components, flows and decisions |
 | [API reference](docs/API_REFERENCE.md) | Endpoints, schemas, errors and `curl` examples |
+| [CLI](docs/CLI.md) | The `fullrag` command: keys, tenants and backups |
 | [Models](docs/MODELS.md) | Embedding models and how to change them |
 | [Extractors](docs/EXTRACTORS.md) | File formats and how to add one |
 | [Roadmap](ROADMAP.md) | What comes next |
