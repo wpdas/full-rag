@@ -66,6 +66,11 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
   rate limit and the admin panel, so that it covers them. The repository is public: report a hole in
   private and fix it before describing it in an issue
 
+## Next: command line
+
+- [ ] **`fullrag` command** ([#17](https://github.com/wpdas/full-rag/issues/17)): create, list, rotate and revoke API keys, and list the tenants, on the
+  machine that runs the service. No editing of `.env` and no restart; the keys are stored as hashes
+
 ## Next: admin panel
 
 A panel for whoever runs the service to feed and check the knowledge base without `curl`. It signs in
@@ -82,7 +87,10 @@ It is not a product for end users: no accounts and no chat.
   and delete with confirmation
 - [x] **Search test**: ask a question and see the passages with their scores, to choose `score_threshold`
   and `top_k` with real questions
-- [ ] **Create and revoke API keys in the panel**: needs its own storage, with hashed keys
+- [ ] **Help page and list of keys** ([#18](https://github.com/wpdas/full-rag/issues/18)): what a tenant and each kind of key are, how to use the
+  command below, and how to connect an application. The keys are listed for reference only
+- [ ] Optional: create and revoke API keys in the panel. The command below covers it with less risk, because a
+  stolen session of the panel cannot create a key that outlives it
 
 ## Future
 
@@ -91,6 +99,9 @@ It is not a product for end users: no accounts and no chat.
 - [ ] **Observability**: metrics, traces, and a set of questions to measure retrieval quality
 - [ ] Background ingestion with a queue, for large documents
 - [ ] Quotas per key and per day
+- [ ] To evaluate: **organizations and users**, with email and password to sign in to the panel and a list of who may
+  open each organization. It only makes sense when more than one person runs the service: it needs a
+  database, password recovery and permissions. Applications would go on using API keys
 - [ ] More extractors: DOCX, CSV, Notion, and OCR for scanned PDFs
 - [ ] **Optional rendering of JavaScript pages**, once real pages that come out empty today justify it.
   Crawl4AI is the candidate: off by default and asked for per document, in its own container with no
