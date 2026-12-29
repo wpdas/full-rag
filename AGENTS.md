@@ -47,8 +47,9 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 
 1. **Tenant isolation.** Every read and write is limited to one `tenant_id`.
    - Three functions produce an `AuthorizedTenant`, one per kind of caller: `authorizeTenant` in
-     every `/v1` handler, `authorizeAdminTenant` in every `/admin/api` handler, and `authorizeOperator`
-     for the `fullrag` command, which runs on the machine that runs the service. No HTTP route may use
+     every `/v1` handler, `authorizeAdminTenant` in every `/admin/api` handler that touches the data
+     of a tenant (the others need only the session of the panel), and `authorizeOperator` for the
+     `fullrag` command, which runs on the machine that runs the service. No HTTP route may use
      `authorizeOperator`; a test checks that nothing in `src/routes` or `src/app.ts` imports it. Never
      cast a string to `AuthorizedTenant`.
    - Build Qdrant filters only with `tenantFilter`, and never call Qdrant outside `vector-store.ts`.
