@@ -1,4 +1,4 @@
-import { type FileHandle, open } from "node:fs/promises";
+import { type FileHandle, open, rm } from "node:fs/promises";
 import { type ApiKey, apiKeyEntryName, type KeyAccess, parseApiKeys, readFlag } from "../config.js";
 import { authorizeOperator } from "../middlewares/auth.js";
 import { hashKey, type KeyStore, KeyStoreError, type UndoOutcome } from "../services/key-store.js";
@@ -259,6 +259,17 @@ async function claimHandoff(path: string): Promise<FileHandle> {
 }
 
 /**
+ * Removes the claim of the handoff file: the command ends with no key of this call stored — a
+ * cancelled question, a refused name, a store that failed — and the launcher must know nothing
+ * was created, so it does not warn of a key. The removal is best effort: a claim that cannot be
+ * removed leaves the launcher to warn, which is the safe side.
+ */
+async function releaseClaim(handle: FileHandle, path: string): Promise<void> {
+	await handle.close().catch(() => {});
+	await rm(path, { force: true }).catch(() => {});
+}
+
+/**
  * Writes the claimed handoff file and closes it. If the write fails, `undo` takes back what
  * this call created — the records it made and no others — and the operator is told what
  * happened, naming the keys, and the command exits 1. Answers undefined when the keys
@@ -267,8 +278,12 @@ async function claimHandoff(path: string): Promise<FileHandle> {
 async function handoffOutcome(
 	io: CliIo,
 	handle: FileHandle,
+	path: string,
 	created: ReadonlyArray<{ name: string; key: string }>,
 	undo: () => Promise<UndoOutcome>,
+	/** Whether, after a successful undo, a key of this call still exists: a finished rotation
+	 * left alone keeps the new value, and the launcher must be warned of it. */
+	stillExists: (outcome: UndoOutcome) => boolean,
 	messages: {
 		undone: (created: ReadonlyArray<{ name: string; key: string }>, outcome: UndoOutcome) => string;
 		lost: (names: string) => string;
@@ -290,6 +305,10 @@ async function handoffOutcome(
 	try {
 		const outcome = await undo();
 		say(io, `${messages.undone(created, outcome)}\n`);
+		// Nothing of this call remains — the claim goes away, so the launcher knows nothing
+		// was created and does not warn of keys that no longer exist. When a key still
+		// exists, the claim stays, and the launcher warns of it.
+		if (!stillExists(outcome)) await rm(path, { force: true }).catch(() => {});
 	} catch {
 		say(io, `${messages.lost(names)}\n`);
 	}
@@ -343,70 +362,98 @@ async function keysCreate(args: readonly string[], deps: CliDeps): Promise<numbe
 	// The names are checked against the limit before anything is created.
 	base = await resolveBaseName(base, access, deps);
 
-	// The handoff file is claimed before the first change: if it cannot be opened, nothing
-	// changes, and if the write fails once the keys exist, this call takes them back.
-	const claimed = handoff !== undefined ? await claimHandoff(handoff) : undefined;
-	for (;;) {
-		const requests =
-			access === "pair"
-				? [
-						{ name: `${base}-search`, tenants, access: "read" as KeyAccess },
-						{ name: `${base}-index`, tenants, access: "write" as KeyAccess },
-					]
-				: [{ name: base, tenants, access }];
-		try {
-			const created = await deps.store.create(requests);
-			const names = created.map(({ name }) => name).join(", ");
-			const plural = created.length === 1 ? "key" : "keys";
-			if (claimed !== undefined) {
-				const failure = await handoffOutcome(
-					deps.io,
-					claimed,
-					created,
-					// The undo acts on what this call created: the hash of each key says it,
-					// inside the program only — a hash is never printed.
-					() =>
-						deps.store.revokeCreated(
-							created.map(({ name, key }) => ({ name, hash: hashKey(key) })),
-						),
-					{
-						undone: (_made, outcome) => {
-							const revoked = outcome.done;
-							const left = outcome.leftAlone;
-							const revokedText =
-								revoked.length > 0
-									? `the new ${revoked.length === 1 ? "key" : "keys"} ${revoked.join(", ")} ${revoked.length === 1 ? "was" : "were"} revoked`
-									: "";
-							const leftText =
-								left.length > 0
-									? `the ${left.length === 1 ? "key" : "keys"} ${left.join(", ")} ${left.length === 1 ? "is" : "are"} no longer ${left.length === 1 ? "the one" : "the ones"} created, and ${left.length === 1 ? "was" : "were"} left alone`
-									: "";
-							const undone =
-								revokedText.length > 0 && leftText.length > 0
-									? `${revokedText}; ${leftText}`
-									: revokedText || leftText;
-							const again =
-								revoked.length > 0 ? ` Create ${revoked.length === 1 ? "it" : "them"} again.` : "";
-							return `The handoff file could not be written: ${undone}.${again}`;
+	// The handoff file is claimed right before the change: if it cannot be opened, nothing
+	// changes, and if the write fails once the keys exist, this call takes them back. It is
+	// never held during a question: Ctrl+C there ends the program at once, and the claim left
+	// behind would make the launcher warn of a key that was never created.
+	let claimed: FileHandle | undefined;
+	// Whether the keys reached the handoff file: after that, the claim stays whatever
+	// happens — the keys are in the file, for the launcher to read.
+	let written = false;
+	try {
+		for (;;) {
+			const requests =
+				access === "pair"
+					? [
+							{ name: `${base}-search`, tenants, access: "read" as KeyAccess },
+							{ name: `${base}-index`, tenants, access: "write" as KeyAccess },
+						]
+					: [{ name: base, tenants, access }];
+			if (handoff !== undefined) claimed = await claimHandoff(handoff);
+			try {
+				const created = await deps.store.create(requests);
+				const names = created.map(({ name }) => name).join(", ");
+				const plural = created.length === 1 ? "key" : "keys";
+				// The claim exists only with the handoff: both are checked, for the types.
+				if (claimed !== undefined && handoff !== undefined) {
+					const failure = await handoffOutcome(
+						deps.io,
+						claimed,
+						handoff,
+						created,
+						// The undo acts on what this call created: the hash of each key says it,
+						// inside the program only — a hash is never printed.
+						() =>
+							deps.store.revokeCreated(
+								created.map(({ name, key }) => ({ name, hash: hashKey(key) })),
+							),
+						// The undo of a create leaves nothing of this call: a record left alone
+						// is no longer the one created — the claim goes away with it.
+						() => false,
+						{
+							undone: (_made, outcome) => {
+								const revoked = outcome.done;
+								const left = outcome.leftAlone;
+								const revokedText =
+									revoked.length > 0
+										? `the new ${revoked.length === 1 ? "key" : "keys"} ${revoked.join(", ")} ${revoked.length === 1 ? "was" : "were"} revoked`
+										: "";
+								const leftText =
+									left.length > 0
+										? `the ${left.length === 1 ? "key" : "keys"} ${left.join(", ")} ${left.length === 1 ? "is" : "are"} no longer ${left.length === 1 ? "the one" : "the ones"} created, and ${left.length === 1 ? "was" : "were"} left alone`
+										: "";
+								const undone =
+									revokedText.length > 0 && leftText.length > 0
+										? `${revokedText}; ${leftText}`
+										: revokedText || leftText;
+								const again =
+									revoked.length > 0
+										? ` Create ${revoked.length === 1 ? "it" : "them"} again.`
+										: "";
+								return `The handoff file could not be written: ${undone}.${again}`;
+							},
+							lost: (taken) =>
+								`The handoff file could not be written, and revoking ${taken} failed too. The ${plural} exist: revoke ${taken} with \`fullrag keys revoke\` and create new ones.`,
 						},
-						lost: (taken) =>
-							`The handoff file could not be written, and revoking ${taken} failed too. The ${plural} exist: revoke ${taken} with \`fullrag keys revoke\` and create new ones.`,
-					},
-				);
-				if (failure !== undefined) return failure;
+					);
+					if (failure !== undefined) return failure;
+					written = true;
+				}
+				return await deliver(deps, created, show, `Created ${created.length} ${plural}: ${names}.`);
+			} catch (error) {
+				// A taken name explains itself and, in a terminal, asks for another one.
+				if (error instanceof KeyStoreError && error.code === "name_taken" && deps.io.interactive) {
+					say(deps.io, `${error.message}\n`);
+					if (claimed !== undefined && handoff !== undefined) {
+						await releaseClaim(claimed, handoff);
+						claimed = undefined;
+					}
+					// The new base goes through the same check of the limit: one over it explains
+					// itself and asks again, instead of failing the create.
+					base = await resolveBaseName(await askName(deps), access, deps);
+					continue;
+				}
+				throw error;
 			}
-			return await deliver(deps, created, show, `Created ${created.length} ${plural}: ${names}.`);
-		} catch (error) {
-			// A taken name explains itself and, in a terminal, asks for another one.
-			if (error instanceof KeyStoreError && error.code === "name_taken" && deps.io.interactive) {
-				say(deps.io, `${error.message}\n`);
-				// The new base goes through the same check of the limit: one over it explains
-				// itself and asks again, instead of failing the create.
-				base = await resolveBaseName(await askName(deps), access, deps);
-				continue;
-			}
-			throw error;
 		}
+	} catch (error) {
+		// The loop leaves through a failure of the store or a cancelled question — before any
+		// key was created: the claim goes away, so the launcher knows nothing was created.
+		// After the keys reached the file, the claim stays: the launcher reads the keys.
+		if (claimed !== undefined && handoff !== undefined && !written) {
+			await releaseClaim(claimed, handoff);
+		}
+		throw error;
 	}
 }
 
@@ -599,15 +646,28 @@ async function keysRotate(args: readonly string[], deps: CliDeps): Promise<numbe
 	// The handoff file is claimed before the rotation: if it cannot be opened, nothing changes,
 	// and if the write fails once the new value exists, the rotation is cancelled back.
 	const claimed = handoff !== undefined ? await claimHandoff(handoff) : undefined;
-	const rotated = await deps.store.rotate(name);
-	if (claimed !== undefined) {
+	let rotated: { name: string; key: string };
+	try {
+		rotated = await deps.store.rotate(name);
+	} catch (error) {
+		// The rotation did not happen — the store refused: no new value exists, and the claim
+		// goes away, so the launcher knows nothing was created.
+		if (claimed !== undefined && handoff !== undefined) await releaseClaim(claimed, handoff);
+		throw error;
+	}
+	// The claim exists only with the handoff: both are checked, for the types.
+	if (claimed !== undefined && handoff !== undefined) {
 		const failure = await handoffOutcome(
 			deps.io,
 			claimed,
+			handoff,
 			[rotated],
 			// The undo acts on what this call created: the new hash says it, inside the
 			// program only — a hash is never printed.
 			() => deps.store.undoRotation(name, hashKey(rotated.key)),
+			// A rotation left alone may keep the new value — a finished rotation is the one
+			// case: the claim stays, and the launcher warns of the key.
+			(outcome) => outcome.done.length === 0,
 			{
 				undone: (_made, outcome) =>
 					outcome.done.length > 0

@@ -726,6 +726,92 @@ describe("the round opens the address the menu showed", () => {
 		expect(stdout).not.toContain("may exist");
 		expect(stdout).not.toContain("Not copied");
 	}, 15_000);
+
+	// The round reads the panel addresses and the update cache before the menu appears — and
+	// before the program runs. An interrupt there creates no key either: no warning.
+	const roundInterruptedWhile = async (marker: string) => {
+		const child = spawn("/bin/bash", [launcher], {
+			cwd: repo,
+			env: {
+				PATH: bin,
+				HOME: state,
+				TERM: "xterm-256color",
+				FULLRAG_TEST_STATE: state,
+				// The update check is off: the round goes straight to the addresses.
+				UPDATE_CHECK: "false",
+				FULLRAG_SESSION: "1",
+			},
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		let stdout = "";
+		child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+		child.stdin.end();
+		const closed = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
+		while (!existsSync(join(state, marker))) {
+			await new Promise((done) => setTimeout(done, 25));
+		}
+		child.kill("SIGINT");
+		expect(await closed).toBe(130);
+		return stdout;
+	};
+
+	it("says nothing of keys when Ctrl+C comes while the panel addresses are read", async () => {
+		touch("running");
+		// The round reads the container's binding with one `docker port`: the fake says when it
+		// starts and sleeps, so the interrupt arrives while the addresses are read.
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				'cat "$state/binding"',
+				'printf \'started\\n\' >"$state/port-started"\nsleep 2\ncat "$state/binding"',
+			),
+		);
+		const stdout = await roundInterruptedWhile("port-started");
+		expect(stdout).not.toContain("may exist");
+		expect(stdout).not.toContain("Not copied");
+	}, 15_000);
+
+	it("says nothing of keys when Ctrl+C comes while the update cache is read", async () => {
+		touch("running");
+		// The round reads the update cache with one `git rev-parse`: the fake git says when it
+		// starts and sleeps, so the interrupt arrives before the menu appears. The check is on,
+		// and the real git never runs.
+		writeTool(
+			"git",
+			`#!/usr/bin/env bash
+if [ "\${1:-}" = rev-parse ] && [ "\${2:-}" = --git-path ]; then
+	printf 'started\\n' >"$FULLRAG_TEST_STATE/git-path-started"
+	sleep 2
+fi
+exit 1
+`,
+		);
+		const child = spawn("/bin/bash", [launcher], {
+			cwd: repo,
+			env: {
+				PATH: bin,
+				HOME: state,
+				TERM: "xterm-256color",
+				FULLRAG_TEST_STATE: state,
+				// The check on: the round reads the cache — the fake git holds it.
+				UPDATE_CHECK: "true",
+				FULLRAG_SESSION: "1",
+			},
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		let stdout = "";
+		child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+		child.stdin.end();
+		const closed = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
+		while (!existsSync(join(state, "git-path-started"))) {
+			await new Promise((done) => setTimeout(done, 25));
+		}
+		child.kill("SIGINT");
+		expect(await closed).toBe(130);
+		expect(stdout).not.toContain("may exist");
+		expect(stdout).not.toContain("Not copied");
+	}, 15_000);
 });
 
 function touch(name: string): void {

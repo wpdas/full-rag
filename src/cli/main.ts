@@ -54,6 +54,21 @@ const deps: CliDeps = {
 	countDocuments: countDocuments(process.env),
 };
 
+// A signal that ends the program: the menu hides the cursor while it moves, and the program
+// can end before the menu shows it again — the cursor is shown here, when the process receives
+// the signal, so the terminal is not left with it hidden. Only on a terminal: a pipe holds no
+// cursor. The code is the one of the signal, as a shell reports it.
+for (const [signal, code] of [
+	["SIGINT", 130],
+	["SIGTERM", 143],
+	["SIGHUP", 129],
+] as const) {
+	process.on(signal, () => {
+		if (process.stdout.isTTY === true) process.stdout.write("\x1b[?25h");
+		process.exit(code);
+	});
+}
+
 runCli(process.argv.slice(2), deps).then(
 	(code) => {
 		process.exitCode = code;

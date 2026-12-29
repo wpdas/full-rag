@@ -30,14 +30,28 @@ describe("cleanText on real text", () => {
 	});
 
 	it("stays fast on many runs at and around the cap", () => {
+		// Growth, not an absolute limit: the same work twice must take less than three times —
+		// a cost that grows faster than the input would show (the quadratic normalizing this
+		// replaced took about four). The two sizes are measured in interleaved rounds and the
+		// best of several kept, so the noise of the machine — a busy one included — does not
+		// decide.
 		for (const marks of [29, 30, 31]) {
 			const run = `a${"\u0316\u0301".repeat(16).slice(0, marks)}`;
 			const text = run.repeat(Math.ceil(500_000 / run.length));
-			const started = performance.now();
-			cleanText(text);
-			expect(performance.now() - started, `${marks} marks`).toBeLessThan(2_000);
+			const doubled = `${text}${text}`;
+			let once = Number.POSITIVE_INFINITY;
+			let twice = Number.POSITIVE_INFINITY;
+			for (let round = 0; round < 5; round++) {
+				const atOnce = performance.now();
+				cleanText(text);
+				once = Math.min(once, performance.now() - atOnce);
+				const atTwice = performance.now();
+				cleanText(doubled);
+				twice = Math.min(twice, performance.now() - atTwice);
+			}
+			expect(twice, `${marks} marks`).toBeLessThan(once * 3);
 		}
-	});
+	}, 30_000);
 });
 
 describe("the title of a page", () => {

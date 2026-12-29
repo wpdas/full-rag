@@ -33,6 +33,7 @@ marker=""
 update_log=""
 old_sha=""
 up_started=false
+build_started=false
 old_image_id=""
 old_image_name=""
 saved_image=false
@@ -403,9 +404,10 @@ rollback() { # $1 = what failed, $2 = the exit code: goes back to the old versio
 	# The service back on the old image, without the registry: the old image kept its second
 	# name through the build. Whatever up_started is — the build may have moved the name
 	# already — with a saved image the name goes back through it. The second name and the
-	# marker go away only when that worked; when the tag fails and up had not begun, say so
-	# and keep both. Without the saved image, or when the name could not be put back, straight
-	# to a build: the bad image is never brought up again first.
+	# marker go away only when that worked, or when the build put the name back itself; when
+	# the tag fails and up had not begun, say so and keep both. Without the saved image, or
+	# when the name could not be put back, straight to a build: the bad image is never brought
+	# up again first.
 	local name_back=false
 	if [ "$saved_image" = true ]; then
 		if run_detached "$update_log" docker tag "$saved_image_name" "$old_image_name"; then
@@ -419,7 +421,12 @@ rollback() { # $1 = what failed, $2 = the exit code: goes back to the old versio
 			up_ok=true
 		fi
 		if [ "$up_ok" != true ]; then
-			run_detached "$update_log" docker compose up -d --build --wait --wait-timeout 180 && up_ok=true
+			if run_detached "$update_log" docker compose up -d --build --wait --wait-timeout 180; then
+				up_ok=true
+				# The build brought the old code up under the name: count the name as back,
+				# so the marker goes away — the way back ended well.
+				name_back=true
+			fi
 		fi
 		if [ "$up_ok" != true ]; then
 			printf 'update: %s. The code is back, but the service is not up. Do it by hand:\n' "$what" >&2
@@ -428,9 +435,19 @@ rollback() { # $1 = what failed, $2 = the exit code: goes back to the old versio
 			exit "$code"
 		fi
 	elif [ "$saved_image" = true ] && [ "$name_back" != true ]; then
-		printf 'update: %s. The old image could not be put back under its name. The marker and the second name stay.\n' "$what" >&2
+		printf 'update: %s. The code is back, but the old image could not be put back under its name. Do it by hand:\n' "$what" >&2
+		by_hand ""
 		print_backup
 		exit "$code"
+	elif [ "$saved_image" != true ] && [ "$build_started" = true ]; then
+		# The build began and the up had not, and no image was kept: the failed build may have
+		# left the name half-written. Rebuild the old code's image; if it fails, the state is
+		# unknown — the marker stays, and the next run prints the way out.
+		if ! run_detached "$update_log" docker compose build; then
+			printf 'update: %s. The code is back, but the old image could not be rebuilt. The marker stays: %s\n' "$what" "$marker" >&2
+			print_backup
+			exit "$code"
+		fi
 	fi
 	# The way back ended well — HEAD, clean tree, the service up when it had to be. The marker
 	# goes away when there was no saved image or its name was put back; the old image no
@@ -558,6 +575,9 @@ main() {
 		exit 1
 	fi
 
+	# The build has begun: a way back from here, before the up, rebuilds the old code's image
+	# when no image was kept — the failed build may have left the name half-written.
+	build_started=true
 	docker compose build || rollback "the build failed" 1
 
 	up_started=true

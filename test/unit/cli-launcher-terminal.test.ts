@@ -226,6 +226,30 @@ describe.skipIf(!hasPython)("the launcher in a real terminal, with the real prog
 	});
 
 	it.each([
+		["wl-copy", { WAYLAND_DISPLAY: "wayland-0" }, "wl-copy"],
+		["xclip", { DISPLAY: ":0" }, "xclip -selection clipboard"],
+	])(
+		"runs %s in a session of its own, so Ctrl+C at the last prompt leaves the key",
+		async (tool, display, command) => {
+			clipboard(tool);
+			writeFileSync(
+				join(bin, "setsid"),
+				`#!/bin/bash\nprintf '%s\\n' "$*" >>"${join(state, "setsid-args")}"\nexec "$@"\n`,
+				{ mode: 0o755 },
+			);
+			const result = await runPty({
+				argv: ["/bin/bash", launcher, ...create],
+				env: env(display),
+				steps: onePair,
+			});
+			expect(result.code).toBe(0);
+			// One call per key of the pair; the key itself is never an argument.
+			expect(read("setsid-args")).toBe(`${command}\n${command}\n`);
+			expect(await isKeyOf(read(`${tool}-clip`), "tenant-a-index")).toBe(true);
+		},
+	);
+
+	it.each([
 		["SSH_TTY", { SSH_TTY: "/dev/ttys009" }],
 		["no clipboard tool", {}],
 	])("sends OSC 52 to the terminal with %s", async (label, extra) => {
@@ -424,16 +448,26 @@ describe("the launcher interrupted while the program runs", () => {
 		expect(handoffs()).toEqual([]);
 	});
 
-	it("says a key may exist when the interrupt comes before the handoff is read", async () => {
-		writeTool(
-			"docker",
-			FAKE_DOCKER.replace(
-				"shift; shift # node dist/cli/main.js",
-				`for v in "\${vars[@]}"; do case "$v" in FULLRAG_HANDOFF=*) echo "a\tfrag_left" >"$S/devshm/\${v##*/}";; esac; done; : >"$S/started"; sleep 5; exit 0`,
-			),
+	// The interrupt tests share the shape: the fake program writes the handoff and stays, so
+	// the interrupt arrives while it runs — the handoff was not read yet.
+	const stayingProgram = (writeHandoff: boolean) =>
+		FAKE_DOCKER.replace(
+			"shift; shift # node dist/cli/main.js",
+			`${
+				writeHandoff
+					? `for v in "\${vars[@]}"; do case "$v" in FULLRAG_HANDOFF=*) echo "a\tfrag_left" >"$S/devshm/\${v##*/}";; esac; done; `
+					: ""
+			}: >"$S/started"; sleep 5; exit 0`,
 		);
-		const child = spawn("/bin/bash", [launcher, "keys", "create", "--show"], {
-			env: env(),
+	// The interrupt arrives while the fake program runs, and the child leaves with the code of
+	// the signal; the stdout is whole once it has gone.
+	const interruptDuring = async (
+		args: string[],
+		signal: NodeJS.Signals = "SIGINT",
+		extra: Record<string, string> = {},
+	) => {
+		const child = spawn("/bin/bash", [launcher, ...args], {
+			env: env(extra),
 			detached: true,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
@@ -441,16 +475,128 @@ describe("the launcher interrupted while the program runs", () => {
 		child.stdout.on("data", (chunk) => (stdout += String(chunk)));
 		const closed = new Promise<number | null>((done) => child.on("close", done));
 		while (!existsSync(join(state, "started"))) await new Promise((r) => setTimeout(r, 50));
-		// The interrupt arrives while the program runs: the handoff was not read yet, so the
-		// names are unknown.
-		process.kill(-(child.pid as number), "SIGINT");
-		expect(await closed).toBe(130);
+		process.kill(-(child.pid as number), signal);
+		const code = await closed;
+		return { code, stdout };
+	};
+
+	it("says a key may exist when the interrupt comes before the handoff is read", async () => {
+		writeTool("docker", stayingProgram(true));
+		// `keys create` creates a key, and no `--show`: the interrupt warns of the key.
+		const { code, stdout } = await interruptDuring(["keys", "create"]);
+		expect(code).toBe(130);
 		expect(handoffs()).toEqual([]);
 		// The guide is the general one: it points to the list of keys and to the two cases.
 		expect(stdout).toContain("fullrag keys list");
 		expect(stdout).toContain("fullrag keys revoke");
 		expect(stdout).toContain("fullrag keys rotate");
 		expect(stdout).toContain("the old key still works");
+	});
+
+	it("says nothing of keys when the command creates none, interrupted before the handoff is read", async () => {
+		writeTool("docker", stayingProgram(false));
+		// `keys list` creates no key: an interrupt says nothing of them.
+		const { code, stdout } = await interruptDuring(["keys", "list"]);
+		expect(code).toBe(130);
+		expect(stdout).not.toContain("may exist");
+		expect(stdout).not.toContain("Not copied");
+	});
+
+	it("says nothing of keys when --show was given, interrupted before the handoff is read", async () => {
+		writeTool("docker", stayingProgram(true));
+		// With `--show` the program prints the keys instead of the handoff: no key is ever in
+		// it, and the interrupt says nothing of them.
+		const { code, stdout } = await interruptDuring(["keys", "create", "--show"]);
+		expect(code).toBe(130);
+		expect(handoffs()).toEqual([]);
+		expect(stdout).not.toContain("may exist");
+		expect(stdout).not.toContain("Not copied");
+	});
+
+	it.each(["--finish", "--cancel"])(
+		"says nothing of keys when `keys rotate %s` is interrupted",
+		async (flag) => {
+			writeTool("docker", stayingProgram(false));
+			const { code, stdout } = await interruptDuring(["keys", "rotate", "app", flag]);
+			expect(code).toBe(130);
+			expect(stdout).not.toContain("may exist");
+		},
+	);
+
+	it.each([
+		["keys rotate", ["keys", "rotate", "app"], {}],
+		["a menu round", [], { FULLRAG_SESSION: "1" }],
+	])("warns when %s, which can create a key, is interrupted", async (_, args, extra) => {
+		writeTool("docker", stayingProgram(false));
+		const { code, stdout } = await interruptDuring(args, "SIGINT", extra);
+		expect(code).toBe(130);
+		expect(stdout).toContain("A new key may exist");
+	});
+
+	it("writes no cursor sequence on TERM when stdout is not a terminal", async () => {
+		writeTool("docker", stayingProgram(false));
+		const { code, stdout } = await interruptDuring(["keys", "list"], "SIGTERM");
+		expect(code).toBe(143);
+		expect(stdout).not.toContain("\x1b");
+	});
+});
+
+// The real program shows the cursor by itself when it is signalled, which hides whether the
+// launcher does. This fake one hides the cursor and never shows it again, so only the launcher can.
+describe.skipIf(!hasPython)("the cursor the program left hidden", () => {
+	const hidingProgram = (then: string) =>
+		FAKE_DOCKER.replace(
+			"shift; shift # node dist/cli/main.js",
+			// A function: in a replacement string, `$$` would become a single `$`.
+			() => `printf '%s\\n' "$$" "$PPID" >"$S/pids"; printf '\\033[?25lHIDDEN'; ${then}`,
+		);
+	const pids = async (): Promise<number[]> => {
+		const deadline = Date.now() + 10_000;
+		while (!existsSync(join(state, "pids")) || read("pids").split("\n").length < 3) {
+			if (Date.now() > deadline) throw new Error("the program never ran");
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		return read("pids").split("\n").filter(Boolean).map(Number);
+	};
+	const shownLast = (output: string) =>
+		output.lastIndexOf("\x1b[?25h") > output.lastIndexOf("\x1b[?25l");
+
+	it.each([
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] as const)("is shown by the launcher on %s, exit %i", async (signal, code) => {
+		writeTool("docker", hidingProgram("exec sleep 30"));
+		const running = runPty({
+			argv: ["/bin/bash", launcher, "keys", "list"],
+			env: env(),
+			steps: [{ expect: "HIDDEN", send: "" }],
+		});
+		const [program, launcherPid] = await pids();
+		await new Promise((r) => setTimeout(r, 500)); // the program is `sleep` now
+		process.kill(launcherPid as number, signal);
+		process.kill(program as number, signal);
+		const result = await running;
+		expect(result.code).toBe(code);
+		expect(shownLast(result.output)).toBe(true);
+	});
+
+	it.each([
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] as const)("is shown by the session on %s to it alone, exit %i", async (signal, code) => {
+		writeTool("docker", hidingProgram('while [ ! -e "$S/finish" ]; do sleep 0.05; done; exit 0'));
+		const running = runPty({
+			argv: ["/bin/bash", "-c", `echo $$ >"$S/session-pid"; exec /bin/bash "$0"`, launcher],
+			env: env(),
+			steps: [{ expect: "HIDDEN", send: "" }],
+		});
+		await pids();
+		process.kill(Number(read("session-pid")), signal);
+		await new Promise((r) => setTimeout(r, 500));
+		writeFileSync(join(state, "finish"), "");
+		const result = await running;
+		expect(result.code).toBe(code);
+		expect(shownLast(result.output)).toBe(true);
 	});
 });
 
@@ -937,14 +1083,47 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 			if (result instanceof Error) throw result;
 			// HUP is a closed terminal: its modes do not matter then.
 			if (signal === "SIGTERM") expect(terminalRestored(result.stty)).toBe(true);
+			// The cursor is visible again: the menu hid it, and the signal ends the program
+			// before it shows it again — the program or the launcher shows it, whichever of
+			// them gets there.
+			expect(result.output).toContain("\x1b[?25l");
+			expect(cursorShown(result.output)).toBe(true);
 		},
 		60_000,
 	);
 
+	// The program alone, killed while the menu is open: the launcher is not signalled, so its
+	// traps never run — it is the program that must show the cursor again.
+	it("the program, killed while the menu is open, shows the cursor again", async () => {
+		const running = runPty({
+			argv: outerShell,
+			env: env(),
+			steps: [
+				{ expect: "Quit", send: "" },
+				{ expect: "SHELL-BACK", send: "", delay: 4 },
+			],
+		});
+		await programRan();
+		await sleep(3000); // the menu is drawn, the cursor hidden
+		// The pid the fake docker ran: it execs the program, keeping its pid. The pid beside
+		// it — the round's launcher — is not signalled here.
+		const programPid = Number(read("program-pids").split("\n").filter(Boolean)[0]);
+		process.kill(programPid, "SIGTERM");
+		const result = await running.catch((error: Error) => error);
+		if (result instanceof Error) throw result;
+		// The round ended with the program's code, and the session left with it too.
+		expect(result.output).toContain("SHELL-BACK:143");
+		// Only the program was signalled: only the program can show the cursor again.
+		expect(result.output).toContain("\x1b[?25l");
+		expect(result.output.lastIndexOf("\x1b[?25h")).toBeGreaterThan(
+			result.output.lastIndexOf("\x1b[?25l"),
+		);
+	}, 60_000);
+
 	// A signal to the session's own process alone: the round did not get it, so it lives, and
 	// bash runs the handler when the round ends — until then the operator's shell does not
-	// come back. `q` ends the round, and the session leaves with the code of the signal,
-	// nothing left.
+	// come back. `q` ends the round — when the checks below are done, so the signal has reached
+	// the session for sure — and the session leaves with the code of the signal, nothing left.
 	it.each([
 		["SIGTERM", 143],
 		["SIGHUP", 129],
@@ -954,11 +1133,12 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 			const running = runPty({
 				argv: outerShell,
 				env: env(),
-				// `q` goes to the menu seconds after the signal, sent below; the session then
-				// ends and the shell comes back. The last delay keeps the terminal open.
+				// `q` goes to the menu when the test creates its file — after the checks. The
+				// session then ends and the shell comes back. The last delay keeps the
+				// terminal open.
 				steps: [
 					{ expect: "Quit", send: "" },
-					{ expect: "", send: "q", delay: 6 },
+					{ expect: "", send: "q", wait_file: join(state, "ready-for-q") },
 					{ expect: "SHELL-BACK", send: "", delay: 4 },
 				],
 			});
@@ -973,6 +1153,8 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 			for (const pid of read("program-pids").split("\n").filter(Boolean).map(Number)) {
 				expect(alive(pid)).toBe(true);
 			}
+			// The checks are done — the signal has reached the session: `q` ends the round.
+			writeFileSync(join(state, "ready-for-q"), "");
 			const result = await running.catch((error: Error) => error);
 			if (result instanceof Error) throw result;
 			// The round ended with `q`, and the session left with the code of the signal.
@@ -1017,6 +1199,13 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 			if (result instanceof Error) throw result;
 			expect(result.output).toContain(`SHELL-BACK:${code}`);
 			expect(stillThere).toBe(false);
+			// As Ctrl+C does, the pause ends with a newline — and between it and the shell
+			// coming back, nothing of the trap but the cursor of the restore, which is
+			// harmless there: the cursor is already visible at the pause.
+			const tail = result.output.slice(result.output.lastIndexOf(PAUSE) + PAUSE.length);
+			expect(tail.startsWith("\r\n")).toBe(true);
+			const between = tail.slice(2, tail.indexOf("SHELL-BACK"));
+			expect(between.replace("\x1b[?25h", "")).toBe("");
 		},
 		60_000,
 	);

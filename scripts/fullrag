@@ -100,17 +100,25 @@ if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; th
 	# not get it — waits for the round to end, and the session then leaves with the code of the
 	# signal. The parent holds no key, so there is nothing to clean.
 	paused=false
-	session_interrupted() {
-		# Ctrl+C at the `Press Enter` pause: end with a newline and nothing else printed.
+	# The signal that ends the session: $1 is the exit code of the signal, $2 tells whether
+	# the cursor is shown again. At the `Press Enter` pause, as Ctrl+C does, a newline and
+	# nothing else printed. The menu hides the cursor while it moves and a signal can end the
+	# program before it shows it again — TERM and HUP show it here; only on a terminal, where
+	# a cursor is.
+	session_signal() {
+		# A closed terminal refuses the writes: the code of the signal must go on anyway.
 		if [ "$paused" = true ]; then
-			printf '\n'
+			printf '\n' 2>/dev/null || true
 		fi
-		exit 130
+		if [ "$2" = true ] && [ -t 1 ]; then
+			printf '\033[?25h' 2>/dev/null || true
+		fi
+		exit "$1"
 	}
-	trap 'session_interrupted' INT
-	# TERM and HUP end the session the same way: when the round ends.
-	trap 'exit 143' TERM
-	trap 'exit 129' HUP
+	trap 'session_signal 130 false' INT
+	# TERM and HUP end the session the same way: when the round ends, with the code of the signal.
+	trap 'session_signal 143 true' TERM
+	trap 'session_signal 129 true' HUP
 	# The session checks for a new version in the background, once at its start: the only thing
 	# that runs in the background in the command, every descriptor on /dev/null, so nothing
 	# waits and the terminal is never held. At most one attempt a day, and curl's --max-time 5
@@ -484,6 +492,39 @@ undelivered=()
 # The handoff was read and the names are in: an interrupt then knows the whole delivery, and an
 # empty list means every key was delivered (or none existed) — not that a key was lost.
 handoff_read=false
+# Whether the command can create a key — and so a new key may be in the handoff when the
+# delivery is cut: `keys create`, `keys rotate` without `--finish`/`--cancel`, or a menu round
+# of a session. With `--show` the program prints the keys instead of the handoff: then no key
+# is ever in it, and an interrupt says nothing of them.
+may_create_key=false
+if [ "${FULLRAG_SESSION:-}" = 1 ] && [ "$#" -eq 0 ]; then
+	may_create_key=true
+elif [ "${1:-}" = keys ]; then
+	case "${2:-}" in
+	create | rotate)
+		# The flags of the arguments: --show prints the keys instead of the handoff;
+		# --finish and --cancel end or undo a rotation, creating nothing. A name can never
+		# hold one of them: a name starts with a letter or a number and holds no space.
+		creates=true
+		for argument in "$@"; do
+			case "$argument" in
+			--show | --finish | --cancel) creates=false ;;
+			esac
+		done
+		if [ "$creates" = true ]; then may_create_key=true; fi
+		;;
+	esac
+fi
+# Whether the program ran: the launcher reads the addresses of the panel and the update cache
+# before the exec — an interrupt there creates no key at all, and says nothing of them.
+program_started=false
+show_cursor() {
+	# The cursor of the terminal, shown again: the menu hides it while it moves, and a signal
+	# can end the program before it shows it again. Only on a terminal, where a cursor is.
+	if [ -t 1 ]; then
+		printf '\033[?25h'
+	fi
+}
 report_undelivered() { # says which keys were not copied, and how to replace them
 	if [ "${#undelivered[@]}" -gt 0 ]; then
 		local list
@@ -494,6 +535,10 @@ report_undelivered() { # says which keys were not copied, and how to replace the
 		# Nothing left to say: the keys reached the operator, or none were created. Saying
 		# otherwise would make the operator revoke or cancel a key that is fine.
 		return 0
+	elif [ "$program_started" != true ] || [ "$may_create_key" != true ]; then
+		# No key can exist: the program never ran — the launcher was still reading — or the
+		# command creates no key. Warning would make the operator revoke a key that is fine.
+		return 0
 	else
 		# The handoff was not read yet: the names are unknown, but the keys may exist.
 		printf 'A new key may exist and was not delivered. `fullrag keys list` shows the names.\n'
@@ -501,9 +546,10 @@ report_undelivered() { # says which keys were not copied, and how to replace the
 	printf 'If it was a new key, revoke it with `fullrag keys revoke <name>` and create another. If it was a rotation, run `fullrag keys rotate <name> --cancel`: the old key still works.\n'
 }
 trap 'cleanup; report_undelivered; exit 130' INT
-trap 'cleanup; report_undelivered; exit 143' TERM
-# A closed terminal removes the handoff file too, as an interrupt does.
-trap 'cleanup; report_undelivered; exit 129' HUP
+# A closed terminal removes the handoff file too, as an interrupt does. TERM and HUP show the
+# cursor again too: the menu may have hidden it and the program may be gone with it.
+trap 'cleanup; report_undelivered; show_cursor; exit 143' TERM
+trap 'cleanup; report_undelivered; show_cursor; exit 129' HUP
 
 # --- Run the program in the container ---------------------------------------------------------
 # `-T` when stdin or stdout is not a terminal, so the program sees a TTY only when it should.
@@ -551,6 +597,9 @@ if [ "${FULLRAG_SESSION:-}" = 1 ] && [ "$#" -eq 0 ]; then
 	fi
 fi
 exec_args+=(rag-api node dist/cli/main.js "$@")
+# The program runs: from here on an interrupt knows a key may exist — before this the launcher
+# read only the addresses and the cache, which create nothing.
+program_started=true
 status=0
 if [ -t 0 ]; then
 	docker compose "${exec_args[@]}" || status=$?
@@ -586,16 +635,41 @@ if [ -n "$admin_urls" ] && [ "$status" -ge "$MENU_ADMIN_BASE" ] && [ "$status" -
 fi
 
 # --- Read the handoff the program wrote, then remove it --------------------------------------
-# A missing handoff is a successful, empty answer: the program creates the file before it changes
-# the keys, so no file means no key was created. Any other failure may mean a key exists that
-# was never delivered: the file is kept, and the operator is told how to replace the key.
+# The state of the handoff, in one read: `missing` when the program created nothing — it removes
+# its claim on every exit where no key was stored, so the launcher trusts the difference; the
+# keys themselves; or `empty`: claimed, not written — the program stored the key and ended
+# before writing it, so the key may exist. Any other failure may mean a key exists that was
+# never delivered: the file is kept, and the operator is told how to replace the key.
 read_status=0
-keys="$(docker compose exec -T rag-api </dev/null sh -c 'if [ -e "$1" ]; then cat "$1"; fi' sh "$handoff")" ||
+handoff_state="$(docker compose exec -T rag-api </dev/null sh -c 'if [ ! -e "$1" ]; then printf missing; elif [ ! -s "$1" ]; then printf empty; else cat "$1"; fi' sh "$handoff")" ||
 	read_status=$?
 if [ "$read_status" != 0 ]; then
+	# A command that creates no key loses nothing here: only its own code matters.
+	if [ "$may_create_key" != true ]; then exit "$status"; fi
 	echo "The new key could not be read: it may exist and was not delivered. 'fullrag keys list' shows its name. If it was a new key, revoke it with \`fullrag keys revoke <name>\` and create another. If it was a rotation, run \`fullrag keys rotate <name> --cancel\`: the old key still works." >&2
 	exit 1
 fi
+case "$handoff_state" in
+missing)
+	# Nothing was created: the read happened with nothing in it — the claim went away with
+	# the exit that stored none — and an interrupt from here knows the whole delivery: no
+	# key, nothing to say. The cleanup runs as always: the file is gone, the rm finds none.
+	handoff_read=true
+	cleanup
+	exit "$status"
+	;;
+empty)
+	# Claimed, not written: the key may exist and its name is unknown — the general warning,
+	# with the guide of how to replace it. The empty file holds nothing: it goes away.
+	# The code of the program goes on, so an interrupt still ends the session; a success that
+	# delivered nothing is a failure.
+	cleanup
+	report_undelivered
+	if [ "$status" != 0 ]; then exit "$status"; fi
+	exit 1
+	;;
+esac
+keys="$handoff_state"
 # The names, as soon as the handoff is read and before the file is removed: an interrupt from
 # here on names them.
 while IFS=$'\t' read -r name key; do
@@ -612,11 +686,22 @@ cleanup
 # captured. It is a path, never the key.
 tty_device="${FULLRAG_TTY:-/dev/tty}"
 
+# On Linux the clipboard has no storage of its own: `wl-copy` and `xclip` stay in the background and
+# serve the key from there. In a session of their own, the Ctrl+C that leaves the last prompt does
+# not reach them, and the key is still there to paste. `xsel` detaches by itself.
+detached() {
+	if command -v setsid >/dev/null 2>&1; then
+		setsid "$@"
+	else
+		"$@"
+	fi
+}
+
 copy_with_tool() { # $1 = the tool, $2 = the key: the key goes in through a pipe, never an argument
 	case "$1" in
 		pbcopy) printf '%s' "$2" | pbcopy ;;
-		wl-copy) printf '%s' "$2" | wl-copy ;;
-		xclip) printf '%s' "$2" | xclip -selection clipboard ;;
+		wl-copy) printf '%s' "$2" | detached wl-copy ;;
+		xclip) printf '%s' "$2" | detached xclip -selection clipboard ;;
 		xsel) printf '%s' "$2" | xsel --input --clipboard ;;
 	esac
 }
@@ -662,9 +747,13 @@ drop_name() { # removes a name from the undelivered list: it reached the operato
 			[ "$pending" = "$target" ] || kept+=("$pending")
 		done
 	fi
-	undelivered=()
+	# The new list replaces the old in one assignment: clearing it first and filling it after
+	# would leave a window where an interrupt sees an empty list and says no key was lost,
+	# while the names are still in `kept`.
 	if [ "${#kept[@]}" -gt 0 ]; then
 		undelivered=("${kept[@]}")
+	else
+		undelivered=()
 	fi
 	return 0
 }
@@ -682,12 +771,8 @@ deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
 		key_list+=("$key")
 	done < <(printf '%s\n' "$keys")
 	count=${#names[@]}
-	# Every key starts undelivered: its copy, or showing it with `s`, takes its name out of
-	# the list. An interrupt or the end of the input names what is left.
-	undelivered=()
-	if [ "$count" -gt 0 ]; then
-		undelivered=("${names[@]}")
-	fi
+	# Every key is in the undelivered list since the handoff was read: its copy, or showing it
+	# with `s`, takes its name out. An interrupt or the end of the input names what is left.
 	i=0
 	while [ "$i" -lt "$count" ]; do
 		name="${names[$i]}"

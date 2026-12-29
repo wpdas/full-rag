@@ -206,7 +206,8 @@ printed or put in the address. A new key never appears on the screen or in a log
 passes the program a random handoff file in the container's `/dev/shm`, the program claims it
 before its first change — a failure there creates nothing — and writes `name<TAB>key` lines there
 with mode 0600; if the write fails afterwards the program takes back the keys it created — in one
-change, leaving a record another change owns — and the launcher reads and removes the file,
+change, leaving a record another change owns. With no key stored it removes the file, so an empty one
+means that a key may exist, and the launcher warns. The launcher reads and removes the file,
 keeping it and saying how to replace the key when the read itself fails. The key only ever lives in
 a shell variable and in pipes — never in an argument, an environment variable, a file on the host
 or a log — and is copied to the clipboard (`pbcopy`, `wl-copy`, `xclip`, `xsel`, or the OSC 52
