@@ -215,6 +215,40 @@ hidden `keys import` / `keys export`, run with `docker compose run` so it works 
 restarts, validated and written with the lock and rename of the key store. The full reference is in
 [CLI.md](CLI.md).
 
+**The service updates itself from the host, and the menu offers it.** `fullrag update` is one script
+of functions, `scripts/update.sh`, shared with the launcher through `scripts/check-update.sh`: it
+takes the repository to a release tag by a fast-forward merge — HEAD must be an ancestor of the tag,
+tracked files clean (a `git status` that fails is not a clean tree), a lock in the git dir against a
+second update — taken over from a dead or unrelated owner, never from one whose state cannot be
+judged — after a strict backup of the collection and the keys. Just before the merge, the image of
+the running service gets its second name — the containerd image store loses the old image's id once
+the build gives the name to the new one — and a marker of the swap is written, the old commit and
+the target tag in `fullrag-update.unfinished`; the next run finds it before "Already up to date"
+could say otherwise and prints the way out by the real state of the repository. Then the image is
+rebuilt while the old service runs and the new one is brought up with a bounded wait on `/ready`.
+Any failure or signal after the merge goes back to the old version (`git reset --keep`, never
+`--hard`: the script prints pasteable blocks — the cd, the commands, the rm of the marker — when
+the operator must finish by hand), with the service up again: the way back's commands run in their
+own process group, where the terminal's signals do not reach — a second Ctrl+C cannot cancel the
+compose that brings the service back — a signal during the merge only records, and the way back
+starts after the merge ended; the old image keeps its second name through the build — whatever the
+update had reached, the build may have moved the name already — so the way back puts the name back
+through it and the service comes up without the registry; without the saved image it builds
+instead, and when the name could not be put back and the service had not been brought up again it
+says so and keeps the marker and the second name; the marker is removed only at a full success,
+after a way back that is verified, or when git refused the merge cleanly and the swap never began.
+`.env` and the volumes are never written. It needs git and curl besides Docker. The check for a new release is the redirect of the
+GitHub releases page — published releases only, no API, no token, nothing about the installation
+leaving the machine, and no check at all from an origin whose address holds a token — made at most
+once a day by the menu session alone, one request even with several sessions open at once (an
+`mkdir` lock beside the cache), in the background with every descriptor on `/dev/null`, and cached in
+the git dir; `UPDATE_CHECK=false` turns it off, and hides the cached item too. When the cached tag
+is newer than the installed one, the menu shows the Update item first — choosing it answers a
+reserved exit code the session reads — and the session runs the update, then execs the new launcher
+in place of itself.
+The script and the launcher are read before the update replaces them: the script is functions with
+its call last, and the session's post-update code is a function parsed before its loop.
+
 **Every /v1 route declares the access it needs.** A key may be read-only: the third part of an
 `API_KEYS` entry, `key:tenants:read`, limits it to searching and listing. Each /v1 route declares what
 it needs in its Fastify `config` (`{ access: "read" }` or `{ access: "write" }`), never by HTTP method —

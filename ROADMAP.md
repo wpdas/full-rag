@@ -41,8 +41,12 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 
 - [x] **Versioned releases**, made on request with `make release` or the `/release` skill: semantic
   version, Git tag and GitHub release with notes. `package.json` is the only source of the version
-- [ ] **Self-update on the host**: a script that checks for a new version, downloads it and restarts the
-  service. Depends on the releases above.
+- [x] **Self-update on the host** ([#20](https://github.com/wpdas/full-rag/issues/20)): the `fullrag` menu offers
+  a new release — the launcher checks once a day, in the background, from the redirect of the releases
+  page, with nothing about the installation leaving the machine — and `fullrag update` takes the
+  installation to the tag: a strict backup of the collection and the keys before, the releases in between
+  shown with their notes and the new settings, the image rebuilt while the old service runs, `/ready`
+  waited for with a bound, and the previous version back if anything fails.
   - follow releases, not every commit;
   - save a snapshot (`make backup`) before updating;
   - check `/ready` afterwards, and go back to the previous version if it fails;

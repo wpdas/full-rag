@@ -40,6 +40,12 @@ describe("top level", () => {
 		expect(h?.stdout()).toContain("keys create");
 	});
 
+	it("lists the update command in the help", async () => {
+		const code = await run([]);
+		expect(code).toBe(0);
+		expect(h?.stdout()).toContain("update [<tag>]");
+	});
+
 	it("answers --help, -h and help with the same help", async () => {
 		const a = await run(["--help"]);
 		const helpA = h?.stdout();

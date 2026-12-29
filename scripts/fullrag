@@ -27,6 +27,46 @@ done
 repo="$(cd -P "$(dirname "$self")/.." && pwd)"
 cd "$repo"
 
+# The update functions, shared with scripts/update.sh: read now, whatever the command. The
+# session's background check and the menu rounds' reading of the cache use them; `fullrag update`
+# runs scripts/update.sh, which sources the file itself.
+. scripts/check-update.sh
+
+# --- The update: the launcher's own command, before the container is looked for -------------------
+# `update` changes the repository and the service itself: it never reaches the program in the
+# container, so it is handled here, before the service is looked for. The help prints in the
+# style of the program's helpText.
+UPDATE_HELP='fullrag update — update the service to a new release.
+
+Usage:
+  fullrag update [<tag>] [--yes]
+
+Updates the repository to <tag>, the latest published release when it is omitted, after a backup
+of the collection and of the keys. It shows the releases in between, their notes and the new
+settings, and asks for confirmation (the default is no). The image is rebuilt while the old
+service runs, and the new one is brought up. Any failure or interruption after the merge goes
+back to the old version, with the service up again.
+
+--yes answers the question for you; without a terminal it is required.'
+case "${1:-}" in
+	update)
+		shift
+		case "${1:-}" in
+			--help | -h)
+				printf '%s\n' "$UPDATE_HELP"
+				exit 0
+				;;
+		esac
+		exec bash "$repo/scripts/update.sh" "$@"
+		;;
+	help)
+		if [ "${2:-}" = update ]; then
+			printf '%s\n' "$UPDATE_HELP"
+			exit 0
+		fi
+		;;
+esac
+
 # --- The service must be running -------------------------------------------------------------
 container="$(docker compose ps -q rag-api 2>/dev/null || true)"
 running=false
@@ -47,10 +87,12 @@ fi
 # TERM or HUP signal. `fullrag <command>`, and `fullrag` without a terminal, never come here: same
 # output, same exit codes, one action.
 if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; then
-	# The reserved exit codes of the menu round, as MENU_QUIT and MENU_BACK in src/cli/run.ts:
-	# the child marks the round with FULLRAG_MENU=1 to the program (below), which answers them.
+	# The reserved exit codes of the menu round, as MENU_QUIT, MENU_BACK and MENU_UPDATE in
+	# src/cli/run.ts: the child marks the round with FULLRAG_MENU=1 to the program (below),
+	# which answers them.
 	MENU_QUIT=10
 	MENU_BACK=11
+	MENU_UPDATE=12
 	# The signals that end the session. They are handlers, not `trap '' INT`: an ignored signal
 	# is inherited by the child, which then could not trap it. Bash runs the handler when the
 	# round — the child — ends, so the messages of the child come out whole, before the shell
@@ -69,6 +111,53 @@ if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; th
 	# TERM and HUP end the session the same way: when the round ends.
 	trap 'exit 143' TERM
 	trap 'exit 129' HUP
+	# The session checks for a new version in the background, once at its start: the only thing
+	# that runs in the background in the command, every descriptor on /dev/null, so nothing
+	# waits and the terminal is never held. At most one attempt a day, and curl's --max-time 5
+	# bounds the attempt. The rounds read the cache, so the Update item appears at the next
+	# round when the check has just ended.
+	( check_for_update ) </dev/null >/dev/null 2>&1 &
+	# The Update item chosen: the session runs the update itself — the repository, the image and
+	# the service change under this shell. bash reads a script as it runs, and git replaces this
+	# file during the update, so everything after the update is read here, in a function whose
+	# body is parsed before the loop starts: the way out ends in exec, or the loop that is
+	# already read takes over.
+	run_menu_update() {
+		local tag version_before version_after pause_status=0
+		tag="$(cached_update_tag 2>/dev/null || true)"
+		if [ -z "$tag" ] || ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+			# The cache changed under the round: there is no version to update to. Say so,
+			# and pause — never return in silence.
+			printf 'The new version is no longer known; try "fullrag update".\n'
+			printf 'Press Enter to go back to the menu: '
+			paused=true
+			read -r _ || pause_status=$?
+			paused=false
+			if [ "$pause_status" != 0 ]; then
+				printf '\n'
+				exit 0
+			fi
+			# The menu again.
+			return 0
+		fi
+		version_before="$(package_version 2>/dev/null || printf unknown)"
+		bash "$repo/scripts/update.sh" "$tag" || true
+		# The operator reads the end of the update, then the menu again — or the new launcher.
+		printf 'Press Enter to go back to the menu: '
+		paused=true
+		read -r _ || pause_status=$?
+		paused=false
+		if [ "$pause_status" != 0 ]; then
+			printf '\n'
+			exit 0
+		fi
+		version_after="$(package_version 2>/dev/null || printf unknown)"
+		if [ "$version_after" != "$version_before" ]; then
+			# The version changed: the new launcher runs, in place of this session.
+			exec "$repo/scripts/fullrag"
+		fi
+		# The update did not change the version — it failed or was cancelled: the menu again.
+	}
 	# Push what is on the screen into the scrollback, so the operator loses nothing: as many
 	# newlines as the terminal has rows. 24 when the rows are unknown or 0. A dumb terminal has
 	# no scrollback to push into: nothing is pushed.
@@ -92,6 +181,9 @@ if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; th
 		case "$status" in
 			# The menu was left with Quit, q or Esc: the session ends, in success.
 			"$MENU_QUIT") exit 0 ;;
+			# The Update item was chosen: the session updates, then the new launcher runs,
+			# or the menu again when the version did not change.
+			"$MENU_UPDATE") run_menu_update ;;
 			# Interrupted with HUP, INT or TERM: the child said what it had to say, and the
 			# code of the signal goes on.
 			129 | 130 | 143) exit "$status" ;;
@@ -166,6 +258,20 @@ for var in TERM COLORTERM NO_COLOR; do
 		exec_args+=(-e "$var=${!var}")
 	fi
 done
+# The menu round of a session reads the update cache — and never asks: the session's background
+# check is the only thing that makes the request, at most one a day. UPDATE_CHECK=false asks the
+# round not to read the cache at all: the item the cache holds is hidden, too. A cached tag newer
+# than the installed one becomes FULLRAG_UPDATE for the program, which validates it again before
+# printing it. One-shot commands do not read it: they have no menu to offer the update to.
+if [ "${FULLRAG_SESSION:-}" = 1 ] && [ "$#" -eq 0 ] && update_check_enabled; then
+	cached="$(cached_update_tag 2>/dev/null || true)"
+	if [ -n "$cached" ] && [[ "$cached" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		installed="$(package_version 2>/dev/null || true)"
+		if [ -n "$installed" ] && [ "$(version_cmp "$cached" "$installed")" = 1 ]; then
+			exec_args+=(-e "FULLRAG_UPDATE=$cached")
+		fi
+	fi
+fi
 exec_args+=(rag-api node dist/cli/main.js "$@")
 status=0
 if [ -t 0 ]; then

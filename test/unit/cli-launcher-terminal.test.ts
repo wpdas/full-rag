@@ -1,12 +1,14 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -25,6 +27,32 @@ vi.setConfig({ testTimeout: 30_000 });
 const launcher = join(repo, "scripts", "fullrag");
 let state: string;
 let bin: string;
+/** The git dir of the repository where the tests run, before the test: no test writes it. */
+let gitBefore: Record<string, string>;
+
+/**
+ * The update machinery writes its cache in the git dir of the repository it runs in, and the
+ * session tests run the real launcher of the real repository. No test may write that .git: the
+ * shared env() turns UPDATE_CHECK off everywhere but the update tests, which run in temporary
+ * repositories. These are the entries of the real git dir that the update machinery owns — the
+ * cache, its lock, the takeover and the temp writes — before and after every test.
+ */
+const gitUpdateEntries = (): Record<string, string> => {
+	const entries: Record<string, string> = {};
+	// Asked of git, not `.git`: in a linked worktree that is a file.
+	const git = spawnSync("git", ["rev-parse", "--absolute-git-dir"], {
+		cwd: repo,
+		encoding: "utf8",
+	});
+	const gitDir = (git.stdout ?? "").trim();
+	if (git.status !== 0 || !existsSync(gitDir)) return entries;
+	for (const name of readdirSync(gitDir)) {
+		if (!name.startsWith("fullrag-update")) continue;
+		const path = join(gitDir, name);
+		entries[name] = statSync(path).isDirectory() ? "<dir>" : readFileSync(path, "utf8");
+	}
+	return entries;
+};
 
 beforeEach(() => {
 	state = mkdtempSync(join(tmpdir(), "fullrag-launch-"));
@@ -50,10 +78,13 @@ beforeEach(() => {
 		if (existsSync(path)) symlinkSync(path, join(bin, tool));
 	}
 	writeTool("docker", FAKE_DOCKER);
+	gitBefore = gitUpdateEntries();
 });
 
 afterEach(() => {
 	rmSync(state, { recursive: true, force: true });
+	// No test wrote the git dir of the repository where the tests run.
+	expect(gitUpdateEntries()).toEqual(gitBefore);
 });
 
 const FAKE_DOCKER = `#!/bin/bash
@@ -120,6 +151,10 @@ const env = (extra: Record<string, string> = {}): Record<string, string> => ({
 	S: state,
 	REPO: repo,
 	NODE: process.execPath,
+	// The update check off: these tests run the real launcher of the real repository, and the
+	// session's background check would write its cache — and ask GitHub — in the git dir of the
+	// repository where the tests run. Only the update tests turn it on, in temporary ones.
+	UPDATE_CHECK: "false",
 	...extra,
 });
 
@@ -981,4 +1016,304 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 		},
 		60_000,
 	);
+});
+
+describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
+	// The Update item chosen in the menu: the session runs scripts/update.sh, pauses, and — the
+	// version changed — execs the new launcher. The fake update replaces the launcher, as the
+	// merge of an update does: bash reads a script as it runs, and git replaces the launcher's
+	// file during the update, so the code after the update must already be read. The test proves
+	// the session survives the file being replaced under it.
+	const packageJson = (version: string): string =>
+		`{\n\t"name": "test",\n\t"version": "${version}",\n\t"private": true\n}\n`;
+	const fakeUpdate = [
+		"#!/usr/bin/env bash",
+		'repo="$(cd "$(dirname "$0")/.." && pwd)"',
+		'printf \'%s\\n\' "$*" >"$S/update-args"',
+		'printf \'{\\n\\t"name": "test",\\n\\t"version": "0.5.0",\\n\\t"private": true\\n}\\n\' >"$repo/package.json"',
+		"{",
+		"	echo '#!/usr/bin/env bash'",
+		"	echo 'echo \"the new launcher ran\"'",
+		"	echo 'exit 0'",
+		'} >"$repo/scripts/fullrag"',
+		"exit 0",
+		"",
+	].join("\n");
+
+	/**
+	 * A temporary repository for the session's update tests: the real launcher, the shared
+	 * functions, a package.json at 0.1.0, a git dir, the tools the launcher needs beyond the
+	 * fakes, and the fake update script given. The cache holds a newer tag, checked recently:
+	 * the round shows the Update item, and the session's background check finds the attempt of
+	 * today and does not ask.
+	 */
+	function updateRepo(updateScript: string): string {
+		const repoDir = join(state, "repo");
+		mkdirSync(join(repoDir, "scripts"), { recursive: true });
+		copyFileSync(launcher, join(repoDir, "scripts", "fullrag"));
+		chmodSync(join(repoDir, "scripts", "fullrag"), 0o755);
+		copyFileSync(
+			join(repo, "scripts", "check-update.sh"),
+			join(repoDir, "scripts", "check-update.sh"),
+		);
+		writeFileSync(join(repoDir, "package.json"), packageJson("0.1.0"));
+		spawnSync("git", ["init", "--quiet", repoDir]);
+		writeFileSync(
+			join(repoDir, ".git", "fullrag-update"),
+			`${Math.floor(Date.now() / 1000)}\nv0.5.0\n`,
+		);
+		// The tools the launcher and the session need beyond the fakes: the cache reading and
+		// the version reading run on the real git, sed, awk and date.
+		for (const [tool, path] of [
+			["git", "/usr/bin/git"],
+			["sed", "/usr/bin/sed"],
+			["awk", "/usr/bin/awk"],
+			["date", "/bin/date"],
+		] as const) {
+			if (existsSync(path)) symlinkSync(path, join(bin, tool));
+		}
+		writeFileSync(join(repoDir, "scripts", "update.sh"), updateScript);
+		return repoDir;
+	}
+
+	it("runs the update, then the new launcher", async () => {
+		const repoDir = join(state, "repo");
+		mkdirSync(join(repoDir, "scripts"), { recursive: true });
+		copyFileSync(launcher, join(repoDir, "scripts", "fullrag"));
+		chmodSync(join(repoDir, "scripts", "fullrag"), 0o755);
+		copyFileSync(
+			join(repo, "scripts", "check-update.sh"),
+			join(repoDir, "scripts", "check-update.sh"),
+		);
+		writeFileSync(join(repoDir, "package.json"), packageJson("0.1.0"));
+		spawnSync("git", ["init", "--quiet", repoDir]);
+		// The cache holds a newer tag, checked recently: the round shows the Update item, and
+		// the session's background check finds the attempt of today and does not ask.
+		writeFileSync(
+			join(repoDir, ".git", "fullrag-update"),
+			`${Math.floor(Date.now() / 1000)}\nv0.5.0\n`,
+		);
+		// The tools the launcher and the session need beyond the fakes: the cache reading and
+		// the version reading run on the real git, sed, awk and date.
+		for (const [tool, path] of [
+			["git", "/usr/bin/git"],
+			["sed", "/usr/bin/sed"],
+			["awk", "/usr/bin/awk"],
+			["date", "/bin/date"],
+		] as const) {
+			if (existsSync(path)) symlinkSync(path, join(bin, tool));
+		}
+		writeFileSync(join(repoDir, "scripts", "update.sh"), fakeUpdate);
+		const result = await runPty({
+			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
+			cwd: repoDir,
+			// The update tests run in a temporary repository: the check is on there, as on a
+			// machine — the shared env() keeps it off where the real repository runs.
+			env: env({ UPDATE_CHECK: "true" }),
+			steps: [
+				// The menu shows the Update item first; "1" chooses it, and the session takes over.
+				{ expect: "Update (v0.5.0 available)", send: "1\r" },
+				{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+				{ expect: "the new launcher ran", send: "" },
+			],
+		});
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("Update (v0.5.0 available)");
+		expect(result.output).toContain("the new launcher ran");
+		// The update ran with the tag of the cache, and the version changed.
+		expect(read("update-args")).toBe("v0.5.0\n");
+		expect(readFileSync(join(repoDir, "package.json"), "utf8")).toContain('"version": "0.5.0"');
+	}, 30_000);
+
+	it("brings the menu back when the update is cancelled", async () => {
+		// The fake update does what the real one does when the question is answered no: it
+		// says so and leaves, the version unchanged.
+		const repoDir = updateRepo(
+			[
+				"#!/usr/bin/env bash",
+				`printf '%s\\n' "$*" >"$S/update-args"`,
+				`printf 'Cancelled; nothing was changed.\\n'`,
+				"exit 0",
+				"",
+			].join("\n"),
+		);
+		const result = await runPty({
+			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
+			cwd: repoDir,
+			env: env({ UPDATE_CHECK: "true" }),
+			steps: [
+				// The Update item is first; "1" chooses it, and the session takes over.
+				{ expect: "Update (v0.5.0 available)", send: "1\r" },
+				// The update ran and cancelled: the pause, and the menu again.
+				{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+				{ expect: "Quit", send: "q" },
+			],
+		});
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("Cancelled; nothing was changed.");
+		// The menu came back: it was drawn twice — the round and the one after the update.
+		expect(result.output.split("API keys and tenants").length - 1).toBe(2);
+		// The update ran with the tag of the cache, and changed nothing.
+		expect(read("update-args")).toBe("v0.5.0\n");
+		expect(readFileSync(join(repoDir, "package.json"), "utf8")).toContain('"version": "0.1.0"');
+	}, 30_000);
+
+	it("brings the menu back when the update fails", async () => {
+		// The fake update fails, as one that could not build does: the session pauses, and
+		// the menu comes back — the failure never ends the session.
+		const repoDir = updateRepo(
+			[
+				"#!/usr/bin/env bash",
+				`printf '%s\\n' "$*" >"$S/update-args"`,
+				`printf 'update: the build failed\\n' >&2`,
+				"exit 1",
+				"",
+			].join("\n"),
+		);
+		const result = await runPty({
+			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
+			cwd: repoDir,
+			env: env({ UPDATE_CHECK: "true" }),
+			steps: [
+				{ expect: "Update (v0.5.0 available)", send: "1\r" },
+				{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+				{ expect: "Quit", send: "q" },
+			],
+		});
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("the build failed");
+		expect(result.output.split("API keys and tenants").length - 1).toBe(2);
+		expect(read("update-args")).toBe("v0.5.0\n");
+		expect(readFileSync(join(repoDir, "package.json"), "utf8")).toContain('"version": "0.1.0"');
+	}, 30_000);
+
+	it("says the version is no longer known when the cache changed under the round", async () => {
+		// The round read the cache while it held a valid tag — the fake update would change
+		// the version and exec a new launcher, so it must never run. The cache empties after
+		// the round read it and before the session reads it again.
+		const repoDir = updateRepo(fakeUpdate);
+		const running = runPty({
+			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
+			cwd: repoDir,
+			env: env({ UPDATE_CHECK: "true" }),
+			steps: [
+				// The item is shown: the round read the valid cache. Nothing is sent for 3 s:
+				// below, the cache changes under the session.
+				{ expect: "Update (v0.5.0 available)", send: "", delay: 3 },
+				// The choice comes after the cache was emptied.
+				{ expect: "Quit", send: "1\r" },
+				// The session says the version is no longer known, and pauses.
+				{ expect: "The new version is no longer known", send: "\r" },
+				{ expect: "Quit", send: "q" },
+			],
+		});
+		// The round has read the cache already — it passed FULLRAG_UPDATE to the program, in
+		// the docker log. Now the cache changes: the tag is gone, the time is still today's.
+		const deadline = Date.now() + 10_000;
+		for (;;) {
+			let logged = false;
+			try {
+				logged = read("docker-args").includes("FULLRAG_UPDATE");
+			} catch {
+				logged = false;
+			}
+			if (logged) break;
+			if (Date.now() > deadline) throw new Error("the round never read the cache");
+			await new Promise((doneSleep) => setTimeout(doneSleep, 50));
+		}
+		writeFileSync(join(repoDir, ".git", "fullrag-update"), `${Math.floor(Date.now() / 1000)}\n\n`);
+		const result = await running;
+		expect(result.code).toBe(0);
+		expect(result.output).toContain('The new version is no longer known; try "fullrag update".');
+		// The pause came with it, and the menu again after it — never a silence.
+		expect(result.output.split("API keys and tenants").length - 1).toBe(2);
+		// The update never ran: the version did not change.
+		expect(existsSync(join(state, "update-args"))).toBe(false);
+		expect(readFileSync(join(repoDir, "package.json"), "utf8")).toContain('"version": "0.1.0"');
+	}, 30_000);
+
+	it("starts the check at the session, and does not wait for it", async () => {
+		const repoDir = join(state, "repo");
+		mkdirSync(join(repoDir, "scripts"), { recursive: true });
+		copyFileSync(launcher, join(repoDir, "scripts", "fullrag"));
+		chmodSync(join(repoDir, "scripts", "fullrag"), 0o755);
+		copyFileSync(
+			join(repo, "scripts", "check-update.sh"),
+			join(repoDir, "scripts", "check-update.sh"),
+		);
+		writeFileSync(join(repoDir, "package.json"), packageJson("0.1.0"));
+		spawnSync("git", ["init", "--quiet", repoDir]);
+		// No cache: the session's check must run, and find v0.5.0. The cache reading, the lock
+		// and the atomic write run on the real git, sed, awk, date, mv, mkdir and rmdir — none
+		// of them a bash builtin but printf, echo, read, test and the rest of the session's tools.
+		for (const [tool, path] of [
+			["git", "/usr/bin/git"],
+			["sed", "/usr/bin/sed"],
+			["awk", "/usr/bin/awk"],
+			["date", "/bin/date"],
+			["mv", "/bin/mv"],
+			["mkdir", "/bin/mkdir"],
+			["rmdir", "/bin/rmdir"],
+			["stat", "/usr/bin/stat"],
+		] as const) {
+			if (existsSync(path)) symlinkSync(path, join(bin, tool));
+		}
+		// The curl that hangs 3 s: it says when it starts and when it ends, in the log the
+		// test compares with the time the program started.
+		writeTool(
+			"curl",
+			[
+				"#!/usr/bin/env bash",
+				`printf 'start %s\\n' "$(date +%s)" >>"$S/check-log"`,
+				"sleep 3",
+				`printf 'end %s\\n' "$(date +%s)" >>"$S/check-log"`,
+				`printf 'https://github.com/x/y/releases/tag/v0.5.0\\n'`,
+			].join("\n"),
+		);
+		// The fake docker of the session, and the start of the program marked in the log: a
+		// replacement function, so the `$$` of the line it replaces stays as it is.
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				`printf '%s\\n' "$$" "$PPID" >>"$S/program-pids"`,
+				() =>
+					`printf 'program %s\\n' "$(date +%s)" >>"$S/check-log"; printf '%s\\n' "$$" "$PPID" >>"$S/program-pids"`,
+			),
+		);
+		const result = await runPty({
+			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
+			cwd: repoDir,
+			env: env({
+				FULLRAG_RELEASES_URL: "https://example.invalid/releases/latest",
+				UPDATE_CHECK: "true",
+			}),
+			steps: [
+				// The menu of the first round: the check hangs 3 s, and the menu must be
+				// here before curl ends.
+				{ expect: "API keys and tenants", send: `${keys.down}\r` },
+				// The list of keys, and the pause after it: the check ends while the
+				// operator reads.
+				{ expect: "No keys", send: "" },
+				{ expect: "Press Enter to go back to the menu: ", send: "\r", delay: 4 },
+				// The next round shows the item the check just found.
+				{ expect: "Update (v0.5.0 available)", send: "q" },
+			],
+		});
+		expect(result.code).toBe(0);
+		// One request only: the session checks once at its start, and the rounds never ask.
+		expect(existsSync(join(state, "check-log"))).toBe(true);
+		const log = read("check-log").split("\n").filter(Boolean);
+		expect(log.filter((entry) => entry.startsWith("start "))).toHaveLength(1);
+		const at = (kind: string): number => {
+			const line = log.find((entry) => entry.startsWith(`${kind} `));
+			expect(line, `the log has no ${kind}`).toBeDefined();
+			return Number(line?.slice(kind.length + 1));
+		};
+		// The menu was up before the check ended: the program started while curl hung. Without
+		// the `&` the session would have waited for the check, and the program would have
+		// started after curl ended.
+		expect(at("program")).toBeLessThan(at("end"));
+		// The item appeared at the next round only — the first round had no cache to read.
+		expect(result.output.split("Update (v0.5.0 available)").length - 1).toBe(1);
+	}, 30_000);
 });

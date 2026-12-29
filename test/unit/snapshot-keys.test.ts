@@ -98,6 +98,71 @@ describe("make backup", () => {
 	});
 });
 
+describe("snapshot.sh backup --strict", () => {
+	it("fails when the API is not running, after the snapshot is saved", async () => {
+		writeFileSync(join(dir, "stopped"), "");
+		const result = await run(["backup", "--strict"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("The keys were not backed up");
+		// The snapshot itself was saved before the keys failed.
+		expect(backups()).toHaveLength(1);
+		expect(backups()[0]).toContain("qdrant_");
+	});
+
+	it("succeeds when there is no keys file", async () => {
+		// No keys.json fixture: the export is empty, the keys file is missing — that is fine.
+		const result = await run(["backup", "--strict"]);
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("There is no keys file");
+		expect(backups()).toHaveLength(1);
+	});
+
+	it("succeeds with the keys file, and saves both", async () => {
+		writeFileSync(join(dir, "keys.json"), '{"version":1,"keys":[]}\n');
+		const result = await run(["backup", "--strict"]);
+		expect(result.code).toBe(0);
+		expect(backups()).toHaveLength(2);
+	});
+});
+
+// `backup_keys ... || exit 1` turns `set -e` off inside the function: a step that fails must end
+// the script itself, loudly, in both modes — not go unnoticed behind a "Saved".
+describe("the keys backup fails loudly when a step fails", () => {
+	it.each([
+		["make backup", ["backup"] as const],
+		["snapshot.sh backup --strict", ["backup", "--strict"] as const],
+	])("%s exits 1 when chmod fails, and does not say Saved", async (_label, args) => {
+		writeFileSync(join(dir, "keys.json"), '{"version":1,"keys":[]}\n');
+		tool("chmod", "#!/bin/bash\nexit 1\n");
+		const result = await run([...args]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("could not be made private");
+		expect(result.output).not.toContain("Saved backups/keys_");
+		// The snapshot was saved before the keys failed.
+		expect(backups()).toHaveLength(1);
+		expect(backups()[0]).toContain("qdrant_");
+	});
+
+	it.each([
+		["make backup", ["backup"] as const],
+		["snapshot.sh backup --strict", ["backup", "--strict"] as const],
+	])("%s exits 1 when mv fails, and does not say Saved", async (_label, args) => {
+		writeFileSync(join(dir, "keys.json"), '{"version":1,"keys":[]}\n');
+		// The fake mv fails only for the keys file, so the snapshot moves for real.
+		tool(
+			"mv",
+			`#!/bin/bash
+for a in "$@"; do case "$a" in *keys_*.json) exit 1 ;; esac; done
+exec /bin/mv "$@"`,
+		);
+		const result = await run([...args]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("Saved backups/qdrant_");
+		expect(result.output).toContain("could not be saved");
+		expect(result.output).not.toContain("Saved backups/keys_");
+	});
+});
+
 describe("make restore and restore-keys", () => {
 	it("restore says the keys are not changed, and calls no docker", async () => {
 		writeFileSync(join(dir, "a.snapshot"), "x");

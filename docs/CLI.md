@@ -8,7 +8,8 @@ It is two pieces:
 
 - the **launcher**, `scripts/fullrag`, a bash script that works with bash 3.2 (macOS) and Linux. It
   finds the repository by following its own symlink, checks the service is running, and runs the
-  program inside the `rag-api` container with `docker compose exec`. The machine needs only Docker.
+  program inside the `rag-api` container with `docker compose exec`. The machine needs only Docker,
+  except for [`fullrag update`](#update), which runs on the host and needs git and curl too.
 - the **program**, in TypeScript (`src/cli/`, built to `dist/cli/main.js`), which runs inside the
   container and talks to the keys file.
 
@@ -76,10 +77,12 @@ exits 1.
 `fullrag` alone on a terminal is a session: the menu comes back after every action —
 `Press Enter to go back to the menu` — and ends only with Quit, q or Esc in the menu, or Ctrl+D
 at the pause (exit 0), Ctrl+C (exit 130), or a TERM or HUP signal (143, 129). Esc or q in a list of keys (Rotate, Revoke) shows the
-menu again at once, with no pause. Every round runs the launcher again, fresh, so the delivery of a
-new key is the same one action has; the screen is cleared before the title, and what was on the
-screen before the session goes to the scrollback, never erased. `fullrag <command>`, and `fullrag`
-without a terminal, do not change: one action, the same output and the same exit codes.
+menu again at once, with no pause. The Update item — when a new release is cached, see
+[Update](#update) — runs the update from the session before the menu comes back. Every round runs
+the launcher again, fresh, so the delivery of a new key is the same one action has; the screen is
+cleared before the title, and what was on the screen before the session goes to the scrollback,
+never erased. `fullrag <command>`, and `fullrag` without a terminal, do not change: one action, the
+same output and the same exit codes.
 
 ### `keys create`
 
@@ -150,6 +153,82 @@ need Qdrant nor the rest of the configuration.
 
 Skips confirmations. Without a terminal, the commands that confirm (`rotate --finish`,
 `rotate --cancel`, `revoke`) require it.
+
+## Update
+
+```bash
+fullrag update [<tag>] [--yes]
+```
+
+Takes the installation to `<tag>` — the latest published release when it is omitted — and brings the
+service up on it; it needs git and curl besides Docker, and the service running, because the backup is
+taken from it. The update is one script on the host,
+`scripts/update.sh`: it refuses, changing nothing, a tag that does not look like `v0.0.0`, one not
+newer than the installed version, tracked files changed (a `git status` that fails is not a clean
+tree), HEAD not an ancestor of the tag, or another update running — a lock in the git dir, live
+while the pid it holds is an update (its args show `update.sh`; a live pid whose `ps` fails or
+answers nothing is busy too) and taken over from a dead or unrelated one — the pid inside the moved
+folder is checked against the one judged, or the lock goes back; a lock without a pid is busy while
+it is young. It then shows the releases in between, oldest first, their titles and notes (clean of
+control characters: they are text from the network), and the settings in the new `.env.example`
+that the current one does not have, and asks `Update to vX? A backup is saved first. [y/N]` — the
+default is no; `--yes` answers it, and without a terminal it is required. After the answer comes
+the backup: the collection and the keys, strictly — a backup that is not whole fails, a missing
+keys file is fine. Then the image of the running service gets its second name
+(`<name>:before-update`) — the build gives the name to the new image, and the containerd image
+store loses the old image's id with it; when the tag fails, one line says the old image could not
+be kept and going back would rebuild it, and Docker's error stays hidden — and a marker of the
+swap (`fullrag-update.unfinished`: the old commit and the target tag) is written just before the
+repository goes to the tag by a fast-forward merge; the image is rebuilt while the old service
+runs, and the new one is brought up with a bounded wait on its healthcheck. Any failure or
+interruption after the merge goes back to the old version, with the service up again: the way
+back's commands run where the terminal's signals do not reach — a second Ctrl+C cannot stop it —
+the code is verified back before the service, and the old image keeps its second name through the
+build — whatever the update had reached, the build may have moved the name already — so the way
+back puts the name back through it and the service comes up without a build; when the name could
+not be put back and the service had not been brought up again, the way back says so and keeps the
+marker and the second name; without the saved image — no service ran, the tag failed — it goes
+straight to a build, never bringing the bad image up again first. When the way back cannot finish,
+the commands to do it by hand are printed, with the backup paths. The marker is removed only at a
+full success, after a way back that is verified — HEAD, clean tree, the service up when it had to
+be — or when git refused the merge cleanly and the swap never began; every other exit leaves it,
+and the next run finds it, before "Already up to date" could say otherwise, and prints the way out
+by the real state of the repository: finish the update or go back, when HEAD is the tag and the
+tree is clean; put the service in step with the code, when HEAD is the old commit and the tree is
+clean; put the service up at the code that is there — no reset, HEAD is elsewhere on purpose — when
+HEAD is neither of the two with a clean tree; or `git reset --hard` to the old commit — discarding
+the changes in tracked files, which `git status` shows as new files the update may have left — when
+the tree is dirty. Each block of commands starts with the cd to the repository and ends with the
+rm of the marker; the commands are joined with `&&`, one per line, indented and without the
+`update:` prefix, the paths quoted for the shell: they can be pasted. A marker that cannot be read
+says so, and prints only its path and a `git status` hint. A release that needs new settings or a
+reindex is not refused: it is shown before the question. `.env` and the volumes are never written,
+and `docker compose down -v` never runs.
+
+The menu offers the update: the session checks for a new release once at its start, in the
+background, every descriptor on `/dev/null`, so nothing waits — at most one attempt a day, also when
+it failed, and one request even with several sessions open at once (an `mkdir` lock beside the
+cache; without it, no request; the attempt is written before the request, so a cache that cannot be
+written makes none either). The check is the redirect of the releases page —
+`https://github.com/<owner>/<repo>/releases/latest` — which GitHub answers only when a release is
+published: no API, no token, nothing about the installation, and no identifying data in the request;
+`curl --disable` reads no `~/.curlrc` that could break it or send credentials. The repository comes
+from the origin remote, in the https and ssh forms; not GitHub — nor an address that holds a token —
+no check. `UPDATE_CHECK=false` in `.env` turns it off — also `0`, `no` or `off`, in any case, and
+quotes, spaces, a trailing comment, CR and an `export` prefix, as Compose reads them — and hides the
+item the cache already holds; the setting is read by the command only, never by the service.
+
+The result is cached in the git dir (`fullrag-update`), written atomically. A failed check renews
+only the time: the update the cache knows stays known — offline, the menu still shows it — and when
+nothing was known, none is shown. When the cached tag is newer than the installed one, the menu shows
+`Update (vX available)` as its first item — described `see what changed and install it`, with the
+selection still starting at `Create keys` — and choosing it runs the update from the session: the
+launcher runs `scripts/update.sh <tag>`, pauses, and when the version changed runs the new launcher
+in place of the session, so the session goes on with the new version; otherwise the menu comes back.
+A cancelled or failed update brings the menu back too; when the cache changed under the round and
+the version is no longer known, the session says so and pauses. The menu rounds read the cache and
+never ask, so the item appears at the next round when the check has just ended. No other command
+checks: `fullrag update` asks directly and shows the error when offline.
 
 ## Backups and restore
 

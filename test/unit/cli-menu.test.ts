@@ -174,6 +174,82 @@ describe("the session codes of the menu", () => {
 	});
 });
 
+// The Update item: the launcher's round passes FULLRAG_UPDATE when the cache holds a newer tag;
+// the program validates it before printing it, and choosing it answers MENU_UPDATE (12), named in
+// scripts/fullrag too.
+describe("the Update item of the menu", () => {
+	it("is the first item, described, with the selection starting at Create keys", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.escape],
+			env: { FULLRAG_UPDATE: "v0.5.0" },
+		});
+		expect(await runCli([], h.deps)).toBe(0);
+		const out = h.stdout();
+		expect(out).toContain("Update (v0.5.0 available)");
+		expect(out).toContain("see what changed and install it");
+		// The selection starts at Create keys, as always: the marker is on it, not on Update.
+		expect(out).toContain("❯ Create keys");
+		expect(out).not.toMatch(/❯\s+Update/);
+	});
+
+	it("answers 12 when chosen, with the flag", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.up, key.enter],
+			env: { FULLRAG_UPDATE: "v0.5.0", FULLRAG_MENU: "1" },
+		});
+		// Up from Create keys is the Update item.
+		expect(await runCli([], h.deps)).toBe(12);
+	});
+
+	it("answers 0 when chosen without the flag", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.up, key.enter],
+			env: { FULLRAG_UPDATE: "v0.5.0" },
+		});
+		expect(await runCli([], h.deps)).toBe(0);
+	});
+
+	it("can be chosen by its number", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.char("1"), key.enter],
+			env: { FULLRAG_UPDATE: "v0.5.0", FULLRAG_MENU: "1" },
+		});
+		expect(await runCli([], h.deps)).toBe(12);
+	});
+
+	it.each(["v1.2", "1.2.3", "v0.5", "not-a-tag", ""])(
+		"shows no item for the malformed FULLRAG_UPDATE %j",
+		async (value) => {
+			h = await harness({
+				interactive: true,
+				tty: true,
+				keys: [key.escape],
+				env: { FULLRAG_UPDATE: value },
+			});
+			await runCli([], h.deps);
+			const out = h.stdout();
+			// The menu is there, without the Update item — the output is proved not to be empty.
+			expect(out).toContain("❯ Create keys");
+			expect(out).not.toContain("Update");
+		},
+	);
+
+	it("shows no item when FULLRAG_UPDATE is not set", async () => {
+		h = await harness({ interactive: true, tty: true, keys: [key.escape] });
+		await runCli([], h.deps);
+		expect(h.stdout()).toContain("❯ Create keys");
+		expect(h.stdout()).not.toContain("Update");
+	});
+});
+
 describe("the menu clears the screen", () => {
 	it("starts with the cursor home and the screen cleared, before the title", async () => {
 		h = await harness({ interactive: true, tty: true, keys: [key.escape] });
