@@ -43,7 +43,9 @@ how to replace them, exiting 1, or 130 when interrupted: if it was a new key, re
 `fullrag keys revoke <name>` and create another; if it was a rotation, run
 `fullrag keys rotate <name> --cancel` — the old key still works. Revoking a rotated key cuts the
 old one that the application still uses, which is why the two cases differ. An interrupt after
-every key was copied or shown says nothing: every key reached you.
+every key was copied or shown says nothing. Over SSH, or without those tools, the launcher cannot
+tell whether the terminal took the key: check that it pastes before you leave the prompt, because after
+that it cannot be shown.
 
 The key only ever lives in a shell variable and in pipes: never in an argument, an environment
 variable, a file on the host or a log. Under the hood the launcher passes the program a random

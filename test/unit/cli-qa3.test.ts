@@ -144,7 +144,8 @@ describe.skipIf(!hasPython)("docs/CLI.md through the installed link", () => {
 		expect((await piped(link, [])).stdout).toContain("keys create");
 		expect((await piped(script, ["uninstall"], { BIN_DIR: folder })).code).toBe(0);
 		expect(existsSync(link)).toBe(false);
-	});
+		// Seven starts of the program through tsx: close to 4 s alone, past 5 s under load.
+	}, 30_000);
 
 	it("creates with questions, lists, rotates, finishes, cancels and revokes", async () => {
 		const asked = await tty(
@@ -233,7 +234,7 @@ describe.skipIf(!hasPython)("docs/CLI.md through the installed link", () => {
 		);
 		expect(again.code).toBe(0);
 		expect(await names()).toEqual(["tenant-a-search", "tenant-a-index"]);
-	});
+	}, 30_000);
 });
 
 describe.skipIf(!hasPython)("Ctrl+C after the key was delivered", () => {
@@ -327,6 +328,124 @@ describe.skipIf(!hasPython)("the Enter past a failed copy", () => {
 		expect(result.output).toContain("fullrag keys revoke");
 		// The key exists: the message names a real key, not a false one.
 		expect(await names()).toContain("a-search");
+	});
+});
+
+// Round 4, nearby cases: a pair with one failed copy, `s` after a failed copy, the end of the
+// input, and an interrupt at the other stages.
+describe.skipIf(!hasPython)("a delivery where copies fail or are interrupted", () => {
+	const prompt = "or s to show it: ";
+	const single = ["keys", "create", "--tenant", "a", "--access", "read"];
+	const pair = ["keys", "create", "--tenant", "a", "--access", "pair"];
+	// No terminal for OSC 52 (a folder), so a failed pbcopy means the key did not leave.
+	const noTerminal = () => ({ FULLRAG_TTY: state });
+	/** A pbcopy that fails on the given call only. */
+	const failingCall = (call: number) => {
+		symlinkSync("/usr/bin/touch", join(bin, "touch"));
+		writeTool(
+			"pbcopy",
+			`#!/bin/bash\ncat >/dev/null\nif [ ! -e "$S/one" ]; then n=1; touch "$S/one"; else n=2; fi\n[ "$n" != ${call} ]\n`,
+		);
+	};
+
+	it.each([
+		[1, "a-search", "a-index"],
+		[2, "a-index", "a-search"],
+	])("a pair whose copy %i fails names only that key, exit 1", async (call, lost, sent) => {
+		failingCall(call);
+		const result = await tty(pair, [next, next], noTerminal());
+		expect(result.code).toBe(1);
+		expect(result.output).toContain(`Not copied: ${lost}.`);
+		expect(result.output).not.toMatch(new RegExp(`Not copied: [^\\n]*${sent}`));
+	});
+
+	it.each([
+		["Enter", "\r", 0],
+		["end of input", keys.ctrlD, 0],
+		["Ctrl+C", keys.ctrlC, 130],
+	])("`s` after a failed copy delivers it: then %s says nothing", async (_, send, code) => {
+		rmSync(join(bin, "pbcopy"));
+		const result = await tty(
+			single,
+			[
+				{ expect: prompt, send: "s\r" },
+				{ expect: prompt, send },
+			],
+			noTerminal(),
+		);
+		expect(result.code).toBe(code);
+		expect(result.output).toContain("frag_");
+		expect(result.output).not.toContain("Not copied");
+		expect(result.output).not.toContain("--cancel");
+	});
+
+	it("Ctrl+C at the second prompt after a failed first copy names the first only", async () => {
+		failingCall(1);
+		const result = await tty(pair, [next, { expect: prompt, send: keys.ctrlC }], noTerminal());
+		expect(result.code).toBe(130);
+		expect(result.output).toContain("Not copied: a-search.");
+	});
+
+	it("the end of the input at the last prompt, all copied, is a normal end", async () => {
+		const result = await tty(single, [{ expect: prompt, send: keys.ctrlD }]);
+		expect(result.code).toBe(0);
+		expect(result.output).not.toContain("Not copied");
+	});
+
+	it("the end of the input at the first prompt of a pair names the second", async () => {
+		const result = await tty(pair, [{ expect: prompt, send: keys.ctrlD }]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("Not copied: a-index.");
+	});
+
+	it.each([
+		[
+			"the read of the handoff",
+			"sh)",
+			'sh) printf "STAGE\\n" >&2; sleep 5;',
+			"A new key may exist",
+		],
+		["the cleanup after a create", "rm)", "rm) WAIT;", "Not copied: a-search."],
+	])("Ctrl+C during %s still warns", async (_, from, to, expected) => {
+		symlinkSync("/bin/sleep", join(bin, "sleep"));
+		const wait = 'printf "STAGE\\n"; [ -e "$S/w" ] || { : >"$S/w"; sleep 5; }';
+		writeTool("docker", FAKE_DOCKER.replace(`\t${from} `, `\t${to.replace("WAIT", wait)} `));
+		const result = await tty(single, [{ expect: "STAGE", send: keys.ctrlC }]);
+		expect(result.code).toBe(130);
+		expect(result.output).toContain(expected);
+	});
+
+	it.each([
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+		["SIGINT", 130],
+	] as const)("%s after the only key was copied says nothing", async (signal, code) => {
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				"shift; shift\n",
+				`for v in "\${vars[@]}"; do case "$v" in FULLRAG_HANDOFF=*) printf 'a\\tfrag_x\\n' >"$S/devshm/\${v##*/}";; esac; done; exit 0\n`,
+			),
+		);
+		const child = spawn("/bin/bash", [launcher, "keys", "create"], {
+			env: env(),
+			detached: true,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		let output = "";
+		const prompted = new Promise<void>((done) => {
+			child.stdout.on("data", (chunk) => {
+				output += String(chunk);
+				if (output.includes(prompt)) done();
+			});
+		});
+		child.stderr.on("data", (chunk) => (output += String(chunk)));
+		const closed = new Promise<number | null>((done) => child.on("close", done));
+		await prompted;
+		process.kill(-(child.pid as number), signal);
+		expect(await closed).toBe(code);
+		expect(output).not.toContain("Not copied");
+		expect(output).not.toContain("was not delivered");
 	});
 });
 
