@@ -8,6 +8,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -26,6 +27,27 @@ vi.setConfig({ testTimeout: 30_000 });
 const launcher = join(repo, "scripts", "fullrag");
 let state: string;
 let bin: string;
+/** The git dir of the repository where the tests run, before the test: no test writes it. */
+let gitBefore: Record<string, string>;
+
+/**
+ * The update machinery writes its cache in the git dir of the repository it runs in, and the
+ * session tests run the real launcher of the real repository. No test may write that .git: the
+ * shared env() turns UPDATE_CHECK off everywhere but the update tests, which run in temporary
+ * repositories. These are the entries of the real git dir that the update machinery owns — the
+ * cache, its lock, the takeover and the temp writes — before and after every test.
+ */
+const gitUpdateEntries = (): Record<string, string> => {
+	const gitDir = join(repo, ".git");
+	const entries: Record<string, string> = {};
+	if (!existsSync(gitDir)) return entries;
+	for (const name of readdirSync(gitDir)) {
+		if (!name.startsWith("fullrag-update")) continue;
+		const path = join(gitDir, name);
+		entries[name] = statSync(path).isDirectory() ? "<dir>" : readFileSync(path, "utf8");
+	}
+	return entries;
+};
 
 beforeEach(() => {
 	state = mkdtempSync(join(tmpdir(), "fullrag-launch-"));
@@ -51,10 +73,13 @@ beforeEach(() => {
 		if (existsSync(path)) symlinkSync(path, join(bin, tool));
 	}
 	writeTool("docker", FAKE_DOCKER);
+	gitBefore = gitUpdateEntries();
 });
 
 afterEach(() => {
 	rmSync(state, { recursive: true, force: true });
+	// No test wrote the git dir of the repository where the tests run.
+	expect(gitUpdateEntries()).toEqual(gitBefore);
 });
 
 const FAKE_DOCKER = `#!/bin/bash
@@ -121,6 +146,10 @@ const env = (extra: Record<string, string> = {}): Record<string, string> => ({
 	S: state,
 	REPO: repo,
 	NODE: process.execPath,
+	// The update check off: these tests run the real launcher of the real repository, and the
+	// session's background check would write its cache — and ask GitHub — in the git dir of the
+	// repository where the tests run. Only the update tests turn it on, in temporary ones.
+	UPDATE_CHECK: "false",
 	...extra,
 });
 
@@ -1073,7 +1102,9 @@ describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
 		const result = await runPty({
 			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
 			cwd: repoDir,
-			env: env(),
+			// The update tests run in a temporary repository: the check is on there, as on a
+			// machine — the shared env() keeps it off where the real repository runs.
+			env: env({ UPDATE_CHECK: "true" }),
 			steps: [
 				// The menu shows the Update item first; "1" chooses it, and the session takes over.
 				{ expect: "Update (v0.5.0 available)", send: "1\r" },
@@ -1104,7 +1135,7 @@ describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
 		const result = await runPty({
 			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
 			cwd: repoDir,
-			env: env(),
+			env: env({ UPDATE_CHECK: "true" }),
 			steps: [
 				// The Update item is first; "1" chooses it, and the session takes over.
 				{ expect: "Update (v0.5.0 available)", send: "1\r" },
@@ -1137,7 +1168,7 @@ describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
 		const result = await runPty({
 			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
 			cwd: repoDir,
-			env: env(),
+			env: env({ UPDATE_CHECK: "true" }),
 			steps: [
 				{ expect: "Update (v0.5.0 available)", send: "1\r" },
 				{ expect: "Press Enter to go back to the menu: ", send: "\r" },
@@ -1159,7 +1190,7 @@ describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
 		const running = runPty({
 			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
 			cwd: repoDir,
-			env: env(),
+			env: env({ UPDATE_CHECK: "true" }),
 			steps: [
 				// The item is shown: the round read the valid cache. Nothing is sent for 3 s:
 				// below, the cache changes under the session.
@@ -1247,7 +1278,10 @@ describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
 		const result = await runPty({
 			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
 			cwd: repoDir,
-			env: env({ FULLRAG_RELEASES_URL: "https://example.invalid/releases/latest" }),
+			env: env({
+				FULLRAG_RELEASES_URL: "https://example.invalid/releases/latest",
+				UPDATE_CHECK: "true",
+			}),
 			steps: [
 				// The menu of the first round: the check hangs 3 s, and the menu must be
 				// here before curl ends.

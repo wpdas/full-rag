@@ -365,7 +365,8 @@ function repairWithPrintedCommands(output: string): void {
 	});
 }
 
-/** Ages a path, for the minute limit of a lock without a pid. */
+/** Ages a path, for the minute limit of a lock without a pid. Negative: the path is dated in
+ * the future. */
 function touchOld(path: string, secondsAgo: number): void {
 	const date = new Date(Date.now() - secondsAgo * 1000);
 	const pad = (n: number): string => String(n).padStart(2, "0");
@@ -380,6 +381,13 @@ function touchOld(path: string, secondsAgo: number): void {
 function realGit(): string {
 	const result = spawnSync("/bin/bash", ["-c", "command -v git"], { encoding: "utf8" });
 	if (result.status !== 0) throw new Error(`git not found: ${result.stderr}`);
+	return result.stdout.trim();
+}
+
+/** The real path of a tool, from the test runner's PATH — the fake bin is not in it. */
+function realTool(name: string): string {
+	const result = spawnSync("/bin/bash", ["-c", `command -v ${name}`], { encoding: "utf8" });
+	if (result.status !== 0) throw new Error(`${name} not found: ${result.stderr}`);
 	return result.stdout.trim();
 }
 
@@ -1735,10 +1743,14 @@ describe("the update check and its cache", () => {
 		['UPDATE_CHECK="OFF"', false],
 		["UPDATE_CHECK=false # turn the check off", false],
 		["UPDATE_CHECK=off # even with a comment", false],
+		['UPDATE_CHECK="false" # no checks', false],
+		["UPDATE_CHECK='false' # no checks", false],
 		["UPDATE_CHECK = false", false],
 		["UPDATE_CHECK= false", false],
 		["UPDATE_CHECK=false ", false],
 		["UPDATE_CHECK=false\r", false],
+		["export UPDATE_CHECK=false", false],
+		["export UPDATE_CHECK=true", true],
 		["UPDATE_CHECK=true", true],
 		["UPDATE_CHECK=1", true],
 		["UPDATE_CHECK=yes", true],
@@ -1751,6 +1763,25 @@ describe("the update check and its cache", () => {
 		const result = await runCheck(at, "update_check_enabled && printf on || printf off");
 		expect(result.code).toBe(0);
 		expect(result.output.trim()).toBe(enabled ? "on" : "off");
+	});
+
+	it("reads the setting even when .env holds a byte that is not UTF-8", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		// A byte that is not UTF-8 — a "é" cut in half, as an editor or a paste can leave it.
+		// The tools that read .env run with LC_ALL=C, byte by byte: the bad byte does not stop
+		// them, and the setting is read. The locale is the one a machine with one runs in.
+		writeFileSync(
+			join(at, ".env"),
+			Buffer.concat([
+				Buffer.from("# a note with a broken byte: caf\xe9\n", "latin1"),
+				Buffer.from("UPDATE_CHECK=false\n"),
+			]),
+		);
+		const result = await runCheck(at, "update_check_enabled && printf on || printf off", {
+			LANG: "en_US.UTF-8",
+		});
+		expect(result.code).toBe(0);
+		expect(result.output.trim()).toBe("off");
 	});
 
 	it("keeps the known tag when the check fails: offline, the update it knows still shows", async () => {
@@ -1828,16 +1859,99 @@ describe("the update check and its cache", () => {
 		expect(readFileSync(cacheFile(at), "utf8").split("\n")[1]).toBe("v0.5.0");
 	});
 
+	it("takes the check lock over when it is dated in the future", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		// The lock is dated two minutes in the future — its age would be negative: a clock
+		// that went back, or a hand-made lock. It counts as stale, and the check takes it
+		// over, instead of waiting for a lock that cannot be young.
+		const lock = `${cacheFile(at)}-check.lock`;
+		mkdirSync(lock);
+		touchOld(lock, -120);
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(1);
+		// The check ran, and the lock went away with it.
+		expect(existsSync(lock)).toBe(false);
+		expect(readFileSync(cacheFile(at), "utf8").split("\n")[1]).toBe("v0.5.0");
+	});
+
+	it("makes no request when the stale lock cannot be taken over", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		// The lock is stale — older than a minute. The move that takes it over fails: another
+		// process won it first, and only one can win. The check makes no request, and the
+		// lock is left as it is — the check did not remove it.
+		const lock = `${cacheFile(at)}-check.lock`;
+		mkdirSync(lock);
+		touchOld(lock, 120);
+		writeTool(
+			"mv",
+			[
+				"#!/usr/bin/env bash",
+				// The takeover fails: another process won the lock. Every other move — the
+				// write of the cache — works, as the real mv does.
+				`mv_real="${realTool("mv")}"`,
+				`case "$*" in *takeover*) exit 1 ;; esac`,
+				`exec "$mv_real" "$@"`,
+				"",
+			].join("\n"),
+		);
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(0);
+		expect(existsSync(lock)).toBe(true);
+	});
+
+	it("does not ask twice when another check finished after this one read the cache", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		// The cache holds an attempt of two days ago.
+		const now = Math.floor(Date.now() / 1000);
+		writeFileSync(cacheFile(at), `${now - 2 * 86_400}\nv0.4.0\n`);
+		// The fake sed delays every read of the cache's first line: while this check waits
+		// inside the read, the test — standing for the session that holds the lock — finishes
+		// its check and writes the cache, as check_for_update writes it: the time and the tag
+		// it found. The fake answers what the real sed answers: the file's content.
+		const sed = realTool("sed");
+		writeTool(
+			"sed",
+			[
+				"#!/usr/bin/env bash",
+				`sed_real="${sed}"`,
+				`if [ "\${1:-}" = "-n" ] && [ "\${2:-}" = "1p" ]; then`,
+				`	"$sed_real" "$@"`,
+				`	touch "$FULLRAG_TEST_STATE/sed-read-done"`,
+				"	sleep 2",
+				"	exit 0",
+				"fi",
+				`exec "$sed_real" "$@"`,
+				"",
+			].join("\n"),
+		);
+		// The check reads the cache — the old time — and waits inside the read.
+		const running = runCheck(at, "check_for_update");
+		// What the other session writes when it finishes: the time of its attempt and the
+		// tag it found.
+		await waitUntil(() => existsSync(join(state, "sed-read-done")), "the check to read the cache");
+		writeFileSync(cacheFile(at), `${Math.floor(Date.now() / 1000)}\nv0.5.0\n`);
+		const result = await running;
+		expect(result.code).toBe(0);
+		// The time read again, with the lock held, is the other check's — recent: this one
+		// makes no request. Without the second read, the old time read first would ask
+		// again, the same day.
+		expect(curlCalls()).toHaveLength(0);
+		expect(existsSync(`${cacheFile(at)}-check.lock`)).toBe(false);
+	});
+
 	it("makes no request when the cache cannot be written", async () => {
 		const at = checkSetup("https://github.com/wpdas/full-rag");
 		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
-		// The cache path is a folder that cannot be written into: the atomic write cannot
-		// rename into it, so the attempt cannot be recorded — and without the record, no
-		// request is made. (mv over a writable folder would move the file into it.)
-		mkdirSync(cacheFile(at));
-		chmodSync(cacheFile(at), 0o555);
+		// The cache cannot be written: the move of the atomic write fails, as on a full or a
+		// read-only filesystem — and whatever runs the test: file permissions would not do,
+		// a root ignores them. Without the record of the attempt, no request is made.
+		writeTool("mv", "#!/usr/bin/env bash\nexit 1\n");
 		const result = await runCheck(at, "check_for_update");
-		chmodSync(cacheFile(at), 0o755); // the cleanup can remove it again
 		expect(result.code).toBe(0);
 		expect(curlCalls()).toHaveLength(0);
 		// Nothing of the failed attempt is left behind: no lock, no temp file.

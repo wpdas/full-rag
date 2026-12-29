@@ -204,8 +204,8 @@ published: no API, no token, nothing about the installation, and no identifying 
 `curl --disable` reads no `~/.curlrc` that could break it or send credentials. The repository comes
 from the origin remote, in the https and ssh forms; not GitHub — nor an address that holds a token —
 no check. `UPDATE_CHECK=false` in `.env` turns it off — also `0`, `no` or `off`, in any case, and
-quotes, spaces, a trailing comment and CR, as Compose reads them — and hides the item the cache
-already holds; the setting is read by the command only, never by the service.
+quotes, spaces, a trailing comment, CR and an `export` prefix, as Compose reads them — and hides the
+item the cache already holds; the setting is read by the command only, never by the service.
 
 The result is cached in the git dir (`fullrag-update`), written atomically. A failed check renews
 only the time: the update the cache knows stays known — offline, the menu still shows it — and when

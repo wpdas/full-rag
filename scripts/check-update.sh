@@ -6,15 +6,17 @@
 # bash 3.2 (macOS) and Linux; the POSIX tools only. No jq, no new dependency.
 
 # The value of a variable: environment first, then .env, then the default. The reading snapshot.sh
-# does: .env is read with sed, never sourced. Spaces around the = are allowed, as Compose allows
-# them when it reads .env.
+# does: .env is read with sed, never sourced. Spaces around the = are allowed, and an `export`
+# prefix before the name, as Compose allows when it reads .env. LC_ALL=C reads the file byte by
+# byte: a byte that is not UTF-8 does not stop the tools.
 # Every tool here is guarded: the round of a session reads this with a PATH of its own, and the
 # terminal must never see an error of the update machinery.
 setting() {
 	local value="${!1:-}"
 	if [ -z "$value" ] && [ -f .env ]; then
 		value="$(
-			sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env 2>/dev/null |
+			LC_ALL=C sed 's/^[[:space:]]*export[[:space:]][[:space:]]*//' .env 2>/dev/null |
+				LC_ALL=C sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" 2>/dev/null |
 				tail -n 1 2>/dev/null
 		)"
 	fi
@@ -26,30 +28,41 @@ setting() {
 # comment and CR are accepted. The service never reads it: only the command does, so config.ts
 # does not read it either.
 update_check_enabled() {
-	local value
+	local value quote
 	value="$(setting UPDATE_CHECK true)"
 	# The value is read as Compose reads it: CR and spaces around it removed, a quoted value
-	# loses its quotes, an unquoted one loses a trailing comment. A tool missing degrades to
-	# the default — on — and prints nothing.
+	# loses its quotes, an unquoted one loses a trailing comment. LC_ALL=C reads the bytes: a
+	# byte that is not UTF-8 does not stop the tools. A tool missing degrades to the default —
+	# on — and prints nothing.
 	value="$(
 		printf '%s' "$value" |
-			tr -d '\r' 2>/dev/null |
-			sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' 2>/dev/null
+			LC_ALL=C tr -d '\r' 2>/dev/null |
+			LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' 2>/dev/null
 	)"
 	case "$value" in
 		'"'*)
-			value="$(printf '%s' "$value" | sed -e 's/^"//' -e 's/"$//' 2>/dev/null)"
+			# A quoted value keeps only what is between the opening quote and the next one
+			# of the same kind: a comment after the closing quote is not part of it —
+			# `UPDATE_CHECK="false" # no checks` is off, as Compose reads it.
+			quote='"'
+			value="${value#?}"
+			value="${value%%$quote*}"
 			;;
 		"'"*)
-			value="$(printf '%s' "$value" | sed -e "s/^'//" -e "s/'$//" 2>/dev/null)"
+			quote="'"
+			value="${value#?}"
+			value="${value%%$quote*}"
 			;;
 		*)
 			# Not quoted: a trailing comment is not part of the value.
-			value="$(printf '%s' "$value" | sed -e 's/[[:space:]]*#.*$//' 2>/dev/null)"
+			value="$(printf '%s' "$value" | LC_ALL=C sed -e 's/[[:space:]]*#.*$//' 2>/dev/null)"
 			;;
 	esac
-	value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' 2>/dev/null)"
-	case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]' 2>/dev/null)" in
+	value="$(
+		printf '%s' "$value" |
+			LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' 2>/dev/null
+	)"
+	case "$(printf '%s' "$value" | LC_ALL=C tr '[:upper:]' '[:lower:]' 2>/dev/null)" in
 		false | 0 | no | off) return 1 ;;
 	esac
 	return 0
@@ -165,9 +178,25 @@ cached_update_tag() { # the tag of the last check; empty when there is none or n
 	printf '%s' "$tag"
 }
 
+# The time of the last recorded attempt, in the cache file $1: 0 when there is none, when it
+# cannot be read, or when it is in the future of $2 (the caller's now) — a clock that went back,
+# or a hand-edited cache: a future time counts as never, so the check runs. 10# forces decimal:
+# a cached time like 0899 is not octal.
+last_attempt_seconds() { # $1 = the cache file, $2 = now
+	local last
+	last="$(sed -n '1p' "$1" 2>/dev/null || true)"
+	case "$last" in
+		"" | *[!0-9]*) last=0 ;;
+		*) last=$((10#$last)) ;;
+	esac
+	if [ "$last" -gt "$2" ]; then last=0; fi
+	printf '%s' "$last"
+}
+
 # The age of the check lock, in seconds: 0 when it cannot be read. The modification time is asked
 # of three tools, in order, and the first that answers with a number wins — as the update's lock
-# does (a different lock, in a different file: the two never mix).
+# does (a different lock, in a different file: the two never mix). A time in the future of now
+# gives a negative age: the caller takes such a lock over, as it takes an old one.
 lock_age_seconds() { # $1 = the lock dir
 	local t now
 	now="$(date +%s)"
@@ -187,26 +216,32 @@ lock_age_seconds() { # $1 = the lock dir
 
 check_for_update() { # the check itself: never fails, never waits longer than curl's --max-time
 	update_check_enabled || return 0
-	local file now last old_tag tag lock
+	local file now last old_tag tag lock age stale
 	file="$(update_cache_file)" || return 0
 	now="$(date +%s)"
-	last="$(sed -n '1p' "$file" 2>/dev/null || true)"
-	case "$last" in
-		"" | *[!0-9]*) last=0 ;;
-		# 10# forces decimal: a cached time like 0899 is not octal.
-		*) last=$((10#$last)) ;;
-	esac
-	# A time in the future — a clock that went back, or a hand-edited cache — counts as never:
-	# the check runs.
-	if [ "$last" -gt "$now" ]; then last=0; fi
+	last="$(last_attempt_seconds "$file" "$now")"
 	if [ "$((now - last))" -lt 86400 ]; then return 0; fi
 	# One check at a time, even with several sessions open at once: an mkdir lock beside the
 	# cache, taken over when it is older than a minute. Without the lock, no request.
 	lock="${file}-check.lock"
 	if ! mkdir "$lock" 2>/dev/null; then
-		if [ "$(lock_age_seconds "$lock")" -le 60 ]; then return 0; fi
-		rm -rf "$lock"
+		age="$(lock_age_seconds "$lock")"
+		# A young lock is another check, running or about to run: no request. A lock dated in
+		# the future — a clock that went back, or a hand-made lock — counts as stale.
+		if [ "$age" -ge 0 ] && [ "$age" -le 60 ]; then return 0; fi
+		# Stale: taken over, by an atomic mv to a unique name, as the update's lock does —
+		# only one process can win it, and the loser makes no request.
+		stale="$lock.takeover.$$"
+		mv "$lock" "$stale" 2>/dev/null || return 0
+		rm -rf "$stale"
 		mkdir "$lock" 2>/dev/null || return 0
+	fi
+	# The lock is held: the time is read again — another check may have finished since the
+	# first read and recorded its attempt, and then this one must not ask twice.
+	last="$(last_attempt_seconds "$file" "$now")"
+	if [ "$((now - last))" -lt 86400 ]; then
+		rmdir "$lock" 2>/dev/null || true
+		return 0
 	fi
 	# The attempt is recorded BEFORE the request: the time of this attempt and the tag of the
 	# last one, so a failed check keeps the update it knows and renews only the time — and if
