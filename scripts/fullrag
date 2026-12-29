@@ -27,6 +27,41 @@ done
 repo="$(cd -P "$(dirname "$self")/.." && pwd)"
 cd "$repo"
 
+# --- The update: the launcher's own command, before the container is looked for -------------------
+# `update` changes the repository and the service itself: it never reaches the program in the
+# container, so it is handled here, before the service is looked for. The help prints in the
+# style of the program's helpText.
+UPDATE_HELP='fullrag update — update the service to a new release.
+
+Usage:
+  fullrag update [<tag>] [--yes]
+
+Updates the repository to <tag>, the latest published release when it is omitted, after a backup
+of the collection and of the keys. It shows the releases in between, their notes and the new
+settings, and asks for confirmation (the default is no). The image is rebuilt while the old
+service runs, and the new one is brought up. Any failure or interruption after the merge goes
+back to the old version, with the service up again.
+
+--yes answers the question for you; without a terminal it is required.'
+case "${1:-}" in
+	update)
+		shift
+		case "${1:-}" in
+			--help | -h)
+				printf '%s\n' "$UPDATE_HELP"
+				exit 0
+				;;
+		esac
+		exec bash "$repo/scripts/update.sh" "$@"
+		;;
+	help)
+		if [ "${2:-}" = update ]; then
+			printf '%s\n' "$UPDATE_HELP"
+			exit 0
+		fi
+		;;
+esac
+
 # --- The service must be running -------------------------------------------------------------
 container="$(docker compose ps -q rag-api 2>/dev/null || true)"
 running=false

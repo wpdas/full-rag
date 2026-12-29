@@ -3,7 +3,7 @@
 # the service is running. Copying the storage folder of a live database is not. It also backs up
 # the keys file, and can restore the keys from a backup.
 #
-#   scripts/snapshot.sh backup
+#   scripts/snapshot.sh backup [--strict]
 #   scripts/snapshot.sh restore <file>
 #   scripts/snapshot.sh restore-keys <file>
 set -euo pipefail
@@ -24,6 +24,8 @@ endpoint="${url%/}/collections/$collection/snapshots"
 request() { curl --fail --silent --show-error --config <(printf 'header = "api-key: %s"\n' "$api_key") "$@"; }
 
 backup() {
+	# With --strict, a backup that is not whole fails: the update that needs it stops.
+	strict="${1:-}"
 	mkdir -p backups
 	# Not local: the trap runs after the function has returned.
 	stamp="$(date +%Y%m%d_%H%M%S)"
@@ -36,12 +38,13 @@ backup() {
 	request --output "$file.part" "$endpoint/$name"
 	mv "$file.part" "$file"
 	echo "Saved $file"
-	backup_keys "backups/keys_${stamp}.json"
+	backup_keys "backups/keys_${stamp}.json" || exit 1
 }
 
 # The keys file is read through the program, inside the running container, and saved beside the
 # snapshot with the same date. Without the API, or without a keys file, it says so; the documents
-# are still backed up.
+# are still backed up. With --strict, only a missing keys file is fine: the API not running, or
+# the file not readable, fails the backup.
 backup_keys() {
 	local out="$1" rc=0
 	docker compose exec -T rag-api node dist/cli/main.js keys export >"$out.part" 2>/dev/null || rc=$?
@@ -59,6 +62,9 @@ backup_keys() {
 		*)
 			rm -f "$out.part"
 			echo "The keys were not backed up: the API is not running, or the keys file could not be read." >&2
+			if [ "$strict" = --strict ]; then
+				return 1
+			fi
 			;;
 	esac
 	return 0
@@ -95,8 +101,8 @@ restore_keys() {
 }
 
 case "${1:-}" in
-	backup) backup ;;
+	backup) backup "${2:-}" ;;
 	restore) restore "${2:-}" ;;
 	restore-keys) restore_keys "${2:-}" ;;
-	*) echo "Usage: $0 backup | restore <file> | restore-keys <file>" >&2; exit 1 ;;
+	*) echo "Usage: $0 backup [--strict] | restore <file> | restore-keys <file>" >&2; exit 1 ;;
 esac
