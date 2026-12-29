@@ -1,8 +1,10 @@
 /**
- * Copying a text with the clipboard of the page, and the way out when it is not there: the panel
- * opens over plain http on other addresses, where `navigator.clipboard` does not exist, and a copy
- * can be refused even where it exists. The outcome is announced either way, so the screen readers
- * hear it too. Pure module: the browser pieces are parameters, tested with vitest.
+ * Copying a text, in the ways the browser gives: the clipboard of the page, the copy command over
+ * a hidden textarea, and — when both are absent or refuse — the selection for the operator to copy
+ * by hand. The panel opens over plain http on other addresses, where `navigator.clipboard` does not
+ * exist, and a copy can be refused even where it exists. The outcome is announced either way, and
+ * a second successful copy is announced again, so the screen readers hear it too. Pure module: the
+ * browser pieces are parameters, tested with vitest.
  */
 
 /** The message the readers hear when the text went to the clipboard. */
@@ -16,6 +18,11 @@ export const COPY_FALLBACK_MESSAGE =
 export interface ClipboardDeps {
 	/** The clipboard of the page, when it exists; absent over plain http on other addresses. */
 	clipboard?: { writeText(text: string): Promise<void> };
+	/**
+	 * The way out over plain http: the text through a hidden textarea and the copy command of the
+	 * browser. True when it went through; false, or a throw, when it refuses or is absent.
+	 */
+	execCopy?(text: string): boolean;
 	/** Selects the text that did not go through, so the operator can copy it. */
 	select(text: string): void;
 	/** Puts the outcome on the screen, through the live region of the page. */
@@ -26,8 +33,9 @@ export interface ClipboardDeps {
 export type CopyOutcome = "copied" | "selected";
 
 /**
- * Copies `text`: the clipboard when it is there, and its absence or its refusal takes the way out —
- * the text is selected and the page says so. The outcome is announced either way.
+ * Copies `text`: the clipboard when it is there, then the copy command when there is one, and only
+ * when both fail the last way out — the text is selected and the page says so. Every step that
+ * goes through announces it, so a second successful copy is announced again.
  */
 export async function copyText(text: string, deps: ClipboardDeps): Promise<CopyOutcome> {
 	const { clipboard } = deps;
@@ -38,6 +46,16 @@ export async function copyText(text: string, deps: ClipboardDeps): Promise<CopyO
 			return "copied";
 		} catch {
 			// A refusal — a permission, or a rule of the context: the way out below.
+		}
+	}
+	if (deps.execCopy !== undefined) {
+		try {
+			if (deps.execCopy(text)) {
+				deps.announce(COPIED_MESSAGE);
+				return "copied";
+			}
+		} catch {
+			// The command refuses: the last way out below.
 		}
 	}
 	deps.select(text);

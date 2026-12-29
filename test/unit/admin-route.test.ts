@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	buildHash,
 	isEmptyHash,
+	isServiceAddress,
 	type PanelRoute,
 	parseHash,
 	routeName,
@@ -161,6 +162,24 @@ describe("the routes without a tenant", () => {
 			"#/t/keys/extra/extra/extra", // the tenant routes keep their own shape
 		]) {
 			expect(parseHash(hash), hash).toBeNull();
+		}
+	});
+
+	it("tells the addresses of the service that are not pages from the others", () => {
+		// These aim at the keys or the help but are not pages of them: the panel says the page
+		// does not exist, and not that an id of a tenant or of a document is not valid.
+		for (const hash of [
+			"#/help/foo",
+			"#/keys/x",
+			"#/help/keys",
+			"#/keys/extra",
+			"#/help/",
+			"#/keys/",
+		]) {
+			expect(isServiceAddress(hash), hash).toBe(true);
+		}
+		for (const hash of ["#/x", "#/t/keys", "#/helpx", "#/key", "", "#", "#/t/app-help"]) {
+			expect(isServiceAddress(hash), hash).toBe(false);
 		}
 	});
 

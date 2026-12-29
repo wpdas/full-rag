@@ -25,6 +25,12 @@ a:hover {
 	outline-offset: 2px;
 }
 
+/* A heading the program focuses on a change of page draws no outline: the focus marks the place
+   a keyboard resumes, not a control the operator moved to. Every control keeps its own. */
+h1[tabindex="-1"]:focus-visible {
+	outline: none;
+}
+
 /* Buttons: the design has one shape, in the colors of the primary and of the secondary. */
 .button {
 	display: inline-flex;
@@ -199,7 +205,9 @@ input {
 	color: #55607a;
 }
 
-.tenants a {
+/* Only the tenant links are the direct children: the note of the empty list keeps its link an
+   ordinary link in the sentence, as the design's, and not the shape of a tenant. */
+.tenants > a {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
@@ -217,7 +225,7 @@ input {
 		monospace;
 }
 
-.tenants a[aria-current="true"] {
+.tenants > a[aria-current="true"] {
 	background: #ddefef;
 	font-weight: 600;
 }
@@ -328,7 +336,8 @@ input {
 
 .tabs {
 	display: flex;
-	gap: 24px;
+	flex-wrap: wrap;
+	gap: 0 24px;
 	border-bottom: 1px solid #dde2ec;
 }
 
@@ -342,6 +351,7 @@ input {
 	text-decoration: none;
 	color: #55607a;
 	box-shadow: none;
+	white-space: nowrap;
 }
 
 .tabs a[aria-current="page"] {
@@ -908,72 +918,14 @@ input {
 }
 
 /* Below 720 px each row of the body of the documents table is a block, so the title and the
-   actions of a row are visible without scrolling sideways; the table markup stays — the body
-   carries explicit roles, so the blocks are still a table for the screen readers — and the head is
-   kept out of sight for them. There the count and the date would be bare numbers: the label of
-   each names it, visible only on this layout, hidden from the readers that already hear the column
-   from the head. */
+   actions of a row are visible without scrolling sideways. The keys become cards and the tables
+   of the help become blocks in the media query at the end of this file, after the base rules
+   they change. The table markup stays — the body carries explicit roles, so the blocks are
+   still a table for the screen readers — and the head is kept out of sight for them. There the
+   count and the date would be bare numbers: the label of each names it, visible only on this
+   layout, hidden from the readers that already hear the column from the head. */
 .cell-label {
 	display: none;
-}
-
-@media (max-width: 719.98px) {
-	.documents-table thead,
-	.keys-table thead {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		margin: -1px;
-		padding: 0;
-		overflow: hidden;
-		clip: rect(0, 0, 0, 0);
-		white-space: nowrap;
-		border: 0;
-	}
-
-	.documents-table tbody tr,
-	.keys-table tbody tr {
-		display: block;
-		border-bottom: 1px solid #dde2ec;
-	}
-
-	.documents-table tbody tr:last-child,
-	.keys-table tbody tr:last-child {
-		border-bottom: 0;
-	}
-
-	.documents-table tbody th,
-	.documents-table tbody td,
-	.keys-table tbody th,
-	.keys-table tbody td {
-		display: block;
-		width: auto;
-		border-bottom: 0;
-		padding: 8px 14px;
-	}
-
-	.documents-table tbody th,
-	.keys-table tbody th {
-		padding-bottom: 0;
-	}
-
-	/* The sideways scroll of the keys table is a wide-screen thing: on a phone its rows are the
-	   blocks above, and a min-width would only make the page scroll. */
-	.keys-table {
-		min-width: 0;
-	}
-
-	.cell-label {
-		display: inline;
-		margin-inline-end: 8px;
-		font-size: 13px;
-		font-weight: 600;
-		color: #55607a;
-	}
-
-	.sidebar-signout {
-		margin: 0 8px;
-	}
 }
 
 textarea {
@@ -1006,8 +958,8 @@ textarea {
 }
 
 /* The keys table: the design's one — a border that clips to its radius, no line under the last
-   row, the columns of its widths — and the rows are blocks below 720 px, as the documents table's,
-   in the media query above. */
+   row, the columns of its widths. Below 720 px each key is a card instead of a row, in the media
+   query at the end of this file, after this rule. */
 .keys-table {
 	width: 100%;
 	min-width: 760px;
@@ -1120,6 +1072,12 @@ code {
 	color: #55607a;
 }
 
+/* The copy button keeps the width of its longer label, so it does not move between "Copy"
+   and "Copied". */
+.code-caption .button {
+	min-width: 84px;
+}
+
 .code-text {
 	margin: 0;
 	padding: 14px 16px;
@@ -1131,8 +1089,181 @@ code {
 		monospace;
 }
 
-/* The live region of a page: the outcome of a copy, for the eyes and the readers. Empty while
-   nothing happened, and without the margin of a paragraph of prose. */
-.copy-notice {
-	margin: 0;
+/* Out of sight and out of the layout: the live region of a page takes no space while it is
+   empty — the design has no gap under the tabs for it — and the screen readers read what
+   lands in it. */
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* The textarea of the copy fallback: out of sight while its text is selected and copied. */
+.copy-fallback {
+	position: fixed;
+	top: 0;
+	left: -9999px;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+}
+
+/* Below 720 px every table of the panel gives up its sideways scroll: the rows of the body are
+   blocks, so all of a row is visible, and the head is kept out of sight but for the screen
+   readers. The markup stays — the body carries explicit roles, so the blocks are still a table
+   for them. This block comes after the base rules of the tables it changes: at the same
+   specificity, the rule that comes last wins, and a base min-width after this block would put
+   the tables back over the width of a phone.
+
+   The documents table keeps its rows and cells as blocks, and the bare numbers of its count and
+   date are named by the label of each. The keys become one card per key, as the design's phone
+   screen: the name first, then the values in two columns, the label of each beside its value.
+   The tables of the help put each value under its label, the row header first. */
+@media (max-width: 719.98px) {
+	.documents-table thead,
+	.keys-table thead,
+	.help-table thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		padding: 0;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+
+	.documents-table tbody tr {
+		display: block;
+		border-bottom: 1px solid #dde2ec;
+	}
+
+	.documents-table tbody th,
+	.documents-table tbody td {
+		display: block;
+		width: auto;
+		border-bottom: 0;
+		padding: 8px 14px;
+	}
+
+	.documents-table tbody th {
+		padding-bottom: 0;
+	}
+
+	/* The label of a bare cell: inline with its value on the documents rows; the cards and the
+	   tables of the help below place it their own way. */
+	.cell-label {
+		display: inline;
+		margin-inline-end: 8px;
+		font-size: 13px;
+		font-weight: 600;
+		color: #55607a;
+	}
+
+	/* The keys table loses its border and its min-width: the cards below carry the border, and
+	   a min-width would only make the page scroll. Its body is the column of the design's list of
+	   cards, with 12 px between them. */
+	.keys-table {
+		min-width: 0;
+		border: 0;
+		border-radius: 0;
+		overflow: visible;
+	}
+
+	.keys-table tbody {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+
+	.keys-table tbody tr {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		border: 1px solid #dde2ec;
+		border-radius: 8px;
+		padding: 14px 16px;
+	}
+
+	.keys-table tbody th,
+	.keys-table tbody td {
+		width: auto;
+		border-bottom: 0;
+		padding: 0;
+	}
+
+	/* The name first, then the values: the design's 8 px between the name and the values, and
+	   4 px between the value rows, as the design's definition list. */
+	.keys-table tbody th {
+		margin-block-end: 4px;
+	}
+
+	.keys-table tbody td {
+		display: grid;
+		grid-template-columns: 80px minmax(0, 1fr);
+		gap: 4px 12px;
+		font-size: 14px;
+	}
+
+	/* The label of the card, as the design's term of the list: the colour of the notes, the size
+	   of the card, and the grid places it beside its value. */
+	.keys-table .cell-label {
+		display: block;
+		margin-inline-end: 0;
+		font-size: 14px;
+		font-weight: 400;
+	}
+
+	/* The min-width of each table of the help is a wide-screen thing: on a phone the rows below
+	   carry all of it. */
+	.terms-table,
+	.commands-table,
+	.errors-table {
+		min-width: 0;
+	}
+
+	.help-table tbody tr {
+		display: block;
+		border-bottom: 1px solid #dde2ec;
+	}
+
+	.help-table tbody th,
+	.help-table tbody td {
+		display: block;
+		width: auto;
+		border-bottom: 0;
+		padding: 8px 14px;
+	}
+
+	.help-table tbody th {
+		padding-bottom: 0;
+	}
+
+	/* Each value under its label, the label above it. */
+	.help-table .cell-label {
+		display: block;
+		margin: 0 0 2px;
+	}
+
+	.sidebar-signout {
+		margin: 0 8px;
+	}
+
+	/* The last row of the documents and of the help tables carries no line under it: the border
+	   of the table ends the list. These come after every other rule of a row: the rows are blocks
+	   here, and a rule of a row with more specificity would not be applied. */
+	.documents-table tbody tr:last-child {
+		border-bottom: 0;
+	}
+
+	.help-table tbody tr:last-child {
+		border-bottom: 0;
+	}
 }

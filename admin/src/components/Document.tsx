@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type ApiClient, errorMessage, isAborted } from "../lib/api.js";
 import { isShortPage, revisionChanged } from "../lib/chunks.js";
-import { requestHeadingFocus } from "../lib/focus.js";
+import { consumeHeadingFocus, requestHeadingFocus } from "../lib/focus.js";
 import { formatCount, formatUtcTimestamp } from "../lib/format.js";
 import { buildHash } from "../lib/route.js";
 import type { ChunkRow, DocumentWithRevision } from "../lib/types.js";
@@ -50,6 +50,7 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 	const [reload, setReload] = useState(0);
 	const moreController = useRef<AbortController | null>(null);
 	const deleteButtonRef = useRef<HTMLButtonElement>(null);
+	const headingRef = useRef<HTMLHeadingElement>(null);
 	// Whether this page is still the one on screen: a delete answered after the page was left does
 	// not navigate, it only tells the count of the tenant again. The hash alone cannot tell it —
 	// Back and Forward can land on the same hash — so the mount itself is the mark.
@@ -99,6 +100,16 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 
 	// A load more under way is cancelled when the page is left.
 	useEffect(() => () => moreController.current?.abort(), []);
+
+	// The heading when it arrives: a change of page asked for the focus while the document was
+	// loading and had no heading to take it. It goes to the heading only while the focus is still
+	// on the body — the operator has not moved it to a control of their own — and never twice.
+	useEffect(() => {
+		if (state.kind !== "ready") return;
+		if (!consumeHeadingFocus()) return;
+		if (document.activeElement !== document.body) return;
+		headingRef.current?.focus();
+	}, [state.kind]);
 
 	const loadMore = async () => {
 		if (state.kind !== "ready" || state.data.nextFrom === null || loadingMore) return;
@@ -188,7 +199,9 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 			{state.kind === "ready" && (
 				<>
 					<header className="content-header">
-						<h1 className="document-title-page">{state.data.document.title}</h1>
+						<h1 className="document-title-page" ref={headingRef} tabIndex={-1}>
+							{state.data.document.title}
+						</h1>
 						<div className="row-actions">
 							<a
 								className="button button-secondary"

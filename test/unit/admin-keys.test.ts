@@ -1,12 +1,14 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
+import { runCli } from "../../src/cli/run.js";
 import { loadConfig } from "../../src/config.js";
 import { hashKey, KeyStore } from "../../src/services/key-store.js";
 import type { VectorStore } from "../../src/services/vector-store.js";
+import { cleanHarness, harness } from "../helpers/cli-harness.js";
 import { FakeEmbeddingProvider } from "../helpers/fixtures.js";
 
 const ENV_KEY_ONE = "env-key-one-000000000001";
@@ -185,6 +187,70 @@ describe("GET /admin/api/keys", () => {
 		}
 		expect(listed).toContain("late-key");
 	}, 30_000);
+
+	it("keeps the last good keys when the file is corrupted after a good read", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "app-index", tenants: ["tenant-a"], access: "write" }]);
+		const app = await build(new KeyStore(file()));
+		const cookie = await login(app);
+
+		const before = await get(app, "/admin/api/keys", cookie);
+		expect(before.statusCode).toBe(200);
+		expect(before.json().keys.map((key: { name: string }) => key.name)).toContain("app-index");
+
+		// The file is corrupted after the good read: not JSON at all.
+		await writeFile(file(), "not the keys file\n");
+		// The cache checks the file at most once a second: wait for the check to be due again,
+		// so the answer below is read after the corrupted file was seen.
+		await sleep(1_200);
+		const after = await get(app, "/admin/api/keys", cookie);
+		// The answer is the good one: 200 with the same list, as the tenants list does.
+		expect(after.statusCode).toBe(200);
+		expect(after.json()).toEqual(before.json());
+	}, 30_000);
+
+	it("gives the env entries with the same names and tenants as the command", async () => {
+		const h = await harness({ env: { API_KEYS: env.API_KEYS } });
+		let table: string;
+		try {
+			expect(await runCli(["keys", "list"], h.deps)).toBe(0);
+			table = h.stdout();
+		} finally {
+			await cleanHarness(h);
+		}
+		// The proof the output is there: the head of the table and the two entries of API_KEYS.
+		expect(table).toContain("NAME");
+		expect(table).toContain(".env entry 1");
+		expect(table).toContain(".env entry 2");
+		// The rows of the command: the name and the tenants of each entry, as it prints them.
+		const rows = table
+			.trimEnd()
+			.split("\n")
+			.slice(1)
+			.map((line) => line.split(/\s{2,}/));
+		expect(rows).toHaveLength(2); // the harness has an empty store: only the env entries
+		expect(rows[0]?.[0]).toBe(".env entry 1");
+		expect(rows[0]?.[1]).toBe("tenant-env-a, tenant-env-b");
+		expect(rows[1]?.[0]).toBe(".env entry 2");
+		expect(rows[1]?.[1]).toBe("*");
+
+		// The route, with no stored keys: the same names, and the same tenants in the same order.
+		const app = await build(new KeyStore(file()));
+		const cookie = await login(app);
+		const response = await get(app, "/admin/api/keys", cookie);
+		expect(response.statusCode).toBe(200);
+		const keys: { name: string; tenants: string[] | "*" }[] = response.json().keys;
+		expect(keys).toHaveLength(2);
+		const first = keys[0];
+		expect(first).toBeDefined();
+		if (first === undefined || typeof first.tenants === "string") {
+			throw new Error("the first key does not list its tenants");
+		}
+		expect(first.name).toBe(rows[0]?.[0]);
+		expect(first.tenants.join(", ")).toBe(rows[0]?.[1]);
+		expect(keys[1]?.name).toBe(rows[1]?.[0]);
+		expect(keys[1]?.tenants).toBe(rows[1]?.[1]);
+	});
 
 	it("refuses without a session, and an x-api-key of /v1 opens nothing", async () => {
 		const app = await build();

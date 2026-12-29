@@ -86,7 +86,8 @@ fullrag keys rotate my-app-search --finish`,
 
 /**
  * The sentence of the 413 row that names the upload limit: the number of the running configuration
- * when it is known, and no number when it is not — the panel never invents one.
+ * when it is known, and no number when it is not — the panel never invents one. The number may be
+ * a fraction: `MAX_UPLOAD_MB` allows one, and the text shows it as it is.
  */
 export function uploadLimitText(limits: PanelLimits | null): string {
 	return limits === null
@@ -96,11 +97,13 @@ export function uploadLimitText(limits: PanelLimits | null): string {
 
 /**
  * The sentence of the 429 row that names the rate limit: the number of the running configuration
- * when it is known, and no number when it is not. A rate limit of 0 is no limit, so it names no
- * number either: "over 0 requests in a minute" would be a claim the service does not make.
+ * when it is known, and no number when it is not. A rate limit of 0 means the limit is off in this
+ * service, so the text says so: "0 requests in a minute" would be a claim the service does not
+ * make, and so would "the key made too many requests", which a service with the limit off cannot
+ * answer.
  */
 export function rateLimitText(limits: PanelLimits | null): string {
-	return limits === null || limits.rateLimitPerMinute === 0
-		? "The key made too many requests in a minute."
-		: `The key made over ${limits.rateLimitPerMinute} requests in a minute.`;
+	if (limits === null) return "The key made too many requests in a minute.";
+	if (limits.rateLimitPerMinute === 0) return "The rate limit is off in this service.";
+	return `The key made over ${limits.rateLimitPerMinute} requests in a minute.`;
 }

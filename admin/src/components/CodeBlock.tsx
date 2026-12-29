@@ -1,5 +1,5 @@
-import { useRef } from "react";
-import { copyText } from "../lib/clipboard.js";
+import { useEffect, useRef, useState } from "react";
+import { COPY_FALLBACK_MESSAGE, copyText } from "../lib/clipboard.js";
 
 interface CodeBlockProps {
 	caption: string;
@@ -8,10 +8,13 @@ interface CodeBlockProps {
 	onNotice(message: string): void;
 }
 
+/** How long the button says "Copied" before it says "Copy" again. */
+const COPIED_MS = 2_000;
+
 /**
- * Selects the text of an element, the way out of a copy that did not go through. The DOM pieces are
- * guarded: an environment without a selection simply keeps the text on the screen, and the notice
- * says the copy did not go through.
+ * Selects the text of an element, the last way out of a copy that did not go through. The DOM
+ * pieces are guarded: an environment without a selection simply keeps the text on the screen, and
+ * the notice says the copy did not go through.
  */
 function selectNode(node: HTMLElement | null): void {
 	if (node === null) return;
@@ -24,48 +27,97 @@ function selectNode(node: HTMLElement | null): void {
 }
 
 /**
+ * The way out over plain http, where the clipboard of the page does not exist: a hidden textarea
+ * with the text, selected, and the copy command of the browser. False when the browser has no such
+ * command or it refuses — the caller then takes the last way out, the selection.
+ */
+function execCopy(text: string): boolean {
+	const area = document.createElement("textarea");
+	area.className = "copy-fallback";
+	area.value = text;
+	area.setAttribute("aria-hidden", "true");
+	document.body.appendChild(area);
+	if (typeof area.select === "function") area.select();
+	let copied = false;
+	try {
+		copied = typeof document.execCommand === "function" && document.execCommand("copy");
+	} catch {
+		// The command exists but refuses: false, and the caller takes the last way out.
+	}
+	area.parentNode?.removeChild(area);
+	return copied;
+}
+
+/**
  * A code block, as the design's: the caption with its Copy button over the mono text. The copy
- * goes through the clipboard of the page when it exists — over plain http on other addresses it
- * does not — and otherwise the text is selected and the page says so, to the eyes and to the
- * readers through the notice of the page.
+ * goes through the ways the browser gives — the clipboard of the page, the copy command over a
+ * hidden textarea — and the button says "Copied" for two seconds when it goes through, at the same
+ * width, then "Copy" again. When none of them goes through, the text is selected, the block shows
+ * the way out right under it, and the page's live region tells the outcome to the readers.
  */
 export function CodeBlock({ caption, text, onNotice }: CodeBlockProps) {
 	const preRef = useRef<HTMLPreElement>(null);
+	const [label, setLabel] = useState("Copy");
+	const [failed, setFailed] = useState(false);
+	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	// The timer does not outlive the block: an unmounted block sets no label on nothing.
+	useEffect(
+		() => () => {
+			if (timer.current !== null) clearTimeout(timer.current);
+		},
+		[],
+	);
 	const copy = () => {
+		setFailed(false);
 		void copyText(text, {
 			clipboard: navigator.clipboard,
+			execCopy,
 			select: () => selectNode(preRef.current),
 			announce: onNotice,
+		}).then((outcome) => {
+			if (outcome !== "copied") {
+				// The way out: the block shows it right under itself, and the label is back.
+				if (timer.current !== null) clearTimeout(timer.current);
+				setLabel("Copy");
+				setFailed(true);
+				return;
+			}
+			setLabel("Copied");
+			if (timer.current !== null) clearTimeout(timer.current);
+			timer.current = setTimeout(() => setLabel("Copy"), COPIED_MS);
 		});
 	};
 	return (
-		<figure className="code-block">
-			<figcaption className="code-caption">
-				<span>{caption}</span>
-				<button
-					type="button"
-					className="button button-secondary"
-					aria-label={`Copy: ${caption}`}
-					onClick={copy}
-				>
-					Copy
-				</button>
-			</figcaption>
-			<pre className="code-text" ref={preRef}>
-				{text}
-			</pre>
-		</figure>
+		<>
+			<figure className="code-block">
+				<figcaption className="code-caption">
+					<span>{caption}</span>
+					<button
+						type="button"
+						className="button button-secondary"
+						aria-label={`Copy: ${caption}`}
+						onClick={copy}
+					>
+						{label}
+					</button>
+				</figcaption>
+				<pre className="code-text" ref={preRef}>
+					{text}
+				</pre>
+			</figure>
+			{failed && <p className="error">{COPY_FALLBACK_MESSAGE}</p>}
+		</>
 	);
 }
 
 /**
  * The live region of a page: the readers hear the outcome of a copy from it, and the eyes see the
- * way out when the clipboard is not there. Empty while nothing happened — the region is in the
- * document before the change, so the announcement is read.
+ * way out under the block that failed. It is always in the document, visually hidden, so the
+ * announcement is read and the empty line takes no space.
  */
 export function CopyNotice({ message }: { message: string }) {
 	return (
-		<p className="hint copy-notice" role="status">
+		<p className="visually-hidden" role="status">
 			{message}
 		</p>
 	);

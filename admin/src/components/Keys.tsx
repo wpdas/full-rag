@@ -21,9 +21,10 @@ const ACCESS_WORDS: Record<ApiKeyRow["access"], string> = {
 /**
  * The keys of the service, for reference only: the table of the design, with the names, the
  * tenants, the access in words, the origin and the date — a key is never shown here. Below 720 px
- * the rows are blocks like the documents table's, with the explicit roles that keep the table a
- * real table for the screen readers. The count is told to the frame on every load, so the menu
- * shows it whatever page is open.
+ * each key is a card as the design's phone screen: the name first, then the values in two columns,
+ * the label of each beside its value. The markup stays a real table whatever the display, with the
+ * explicit roles that keep it one for the screen readers. The count is told to the frame on every
+ * load, so the menu shows it whatever page is open.
  */
 export function Keys({ api, onKeyCount }: KeysProps) {
 	const [list, setList] = useState<KeysState>({ kind: "loading" });
@@ -86,10 +87,11 @@ export function Keys({ api, onKeyCount }: KeysProps) {
 			{list.kind === "ready" && list.keys.length > 0 && (
 				<>
 					<div className="table-scroll">
-						{/* The markup stays a real table whatever the display: below 720 px each row and
-						    cell of the body is a block, where some browsers drop the implicit table
-						    roles, so the body carries them explicitly; the head is out of sight there
-						    but kept for the screen readers, and the bare cells name themselves. */}
+						{/* The markup stays a real table whatever the display: below 720 px each key is a
+						    card of blocks, where some browsers drop the implicit table roles, so the body
+						    carries them explicitly; the head is out of sight there but kept for the screen
+						    readers, and the bare cells name themselves. Each value is wrapped, so the card
+						    places the label of the cell beside it in two columns. */}
 						<table className="keys-table">
 							<thead>
 								<tr>
@@ -117,44 +119,54 @@ export function Keys({ api, onKeyCount }: KeysProps) {
 											<span className="cell-label" aria-hidden="true">
 												Tenants
 											</span>
-											{key.tenants === "*"
-												? "Every tenant"
-												: key.tenants.map((id, index) => (
-														// biome-ignore lint/suspicious/noArrayIndexKey: read-only list; a tenant id may repeat inside one key, so the position is part of the key
-														<Fragment key={`${index}:${id}`}>
-															{index > 0 && <br />}
-															<span className="mono-strong">{id}</span>
-														</Fragment>
-													))}
+											<span className="cell-value">
+												{key.tenants === "*"
+													? "Every tenant"
+													: key.tenants.map((id, index) => (
+															// biome-ignore lint/suspicious/noArrayIndexKey: read-only list; a tenant id may repeat inside one key, so the position is part of the key
+															<Fragment key={`${index}:${id}`}>
+																{index > 0 && <br />}
+																<span className="mono-strong">{id}</span>
+															</Fragment>
+														))}
+											</span>
 										</td>
 										{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
 										<td role="cell">
 											<span className="cell-label" aria-hidden="true">
 												Access
 											</span>
-											{ACCESS_WORDS[key.access]}
-											{key.rotating && (
-												<div className="hint">Being replaced: the old value still works</div>
-											)}
+											<span className="cell-value">
+												{ACCESS_WORDS[key.access]}
+												{key.rotating && (
+													<div className="hint">Being replaced: the old value still works</div>
+												)}
+											</span>
 										</td>
 										{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
 										<td role="cell">
 											<span className="cell-label" aria-hidden="true">
 												Origin
 											</span>
-											{key.origin === "env" ? <code>.env</code> : "Command"}
+											<span className="cell-value">
+												{key.origin === "env" ? <code>.env</code> : "Command"}
+											</span>
 										</td>
 										{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
 										<td role="cell">
+											{/* The card of a phone says "Created": the head of the table says
+											    the date is UTC, and the card has the room of one word. */}
 											<span className="cell-label" aria-hidden="true">
-												Created (UTC)
+												Created
 											</span>
-											{key.createdAt === null ? (
-												<span className="status">Not recorded</span>
-											) : (
-												/* The date only, as the design's and `fullrag keys list` show it. */
-												key.createdAt.slice(0, 10)
-											)}
+											<span className="cell-value">
+												{key.createdAt === null ? (
+													<span className="status">Not recorded</span>
+												) : (
+													/* The date only, as the design's and `fullrag keys list` show it. */
+													key.createdAt.slice(0, 10)
+												)}
+											</span>
 										</td>
 									</tr>
 								))}

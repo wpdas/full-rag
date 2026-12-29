@@ -1,6 +1,8 @@
+// biome-ignore-all lint/suspicious/noExplicitAny: modules loaded at run time have no types here
+
 import { readFile } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { COPIED_MESSAGE, COPY_FALLBACK_MESSAGE, copyText } from "../../admin/src/lib/clipboard.js";
 import {
 	CODE_BLOCKS,
@@ -14,6 +16,7 @@ import { loadConfig } from "../../src/config.js";
 import { documentBody, listQuery, retrieveBody } from "../../src/routes/schemas.js";
 import type { VectorStore } from "../../src/services/vector-store.js";
 import { cleanHarness, harness } from "../helpers/cli-harness.js";
+import { allElements, type FakeNode, installFakeDom, tick } from "../helpers/fake-dom.js";
 import { FakeEmbeddingProvider } from "../helpers/fixtures.js";
 
 /**
@@ -204,7 +207,39 @@ describe("copying the text of a code block", () => {
 		expect(selected).toEqual([]);
 	});
 
-	it("selects the text and says so when the clipboard is not there", async () => {
+	it("says Copied again for a second successful copy", async () => {
+		reset();
+		const deps = {
+			clipboard: {
+				writeText: async () => {},
+			},
+			select: (text: string) => selected.push(text),
+			announce: (message: string) => said.push(message),
+		};
+		expect(await copyText("make install-cli", deps)).toBe("copied");
+		expect(await copyText("make install-cli", deps)).toBe("copied");
+		expect(said).toEqual([COPIED_MESSAGE, COPIED_MESSAGE]);
+		expect(selected).toEqual([]);
+	});
+
+	it("copies through the copy command when the clipboard is not there", async () => {
+		reset();
+		const copied: string[] = [];
+		const outcome = await copyText("make install-cli", {
+			execCopy: (text) => {
+				copied.push(text);
+				return true;
+			},
+			select: (text) => selected.push(text),
+			announce: (message) => said.push(message),
+		});
+		expect(outcome).toBe("copied");
+		expect(copied).toEqual(["make install-cli"]);
+		expect(said).toEqual([COPIED_MESSAGE]);
+		expect(selected).toEqual([]);
+	});
+
+	it("selects the text and says so when the copy command is not there", async () => {
 		reset();
 		const outcome = await copyText("make install-cli", {
 			select: (text) => selected.push(text),
@@ -223,6 +258,38 @@ describe("copying the text of a code block", () => {
 					throw new Error("not allowed");
 				},
 			},
+			execCopy: () => true,
+			select: (text) => selected.push(text),
+			announce: (message) => said.push(message),
+		});
+		expect(outcome).toBe("copied");
+		expect(said).toEqual([COPIED_MESSAGE]);
+		expect(selected).toEqual([]);
+	});
+
+	it("takes the last way out when the clipboard refuses and the command refuses too", async () => {
+		reset();
+		const outcome = await copyText("make install-cli", {
+			clipboard: {
+				writeText: async () => {
+					throw new Error("not allowed");
+				},
+			},
+			execCopy: () => false,
+			select: (text) => selected.push(text),
+			announce: (message) => said.push(message),
+		});
+		expect(outcome).toBe("selected");
+		expect(selected).toEqual(["make install-cli"]);
+		expect(said).toEqual([COPY_FALLBACK_MESSAGE]);
+	});
+
+	it("takes the last way out when the copy command throws", async () => {
+		reset();
+		const outcome = await copyText("make install-cli", {
+			execCopy: () => {
+				throw new Error("no such command");
+			},
 			select: (text) => selected.push(text),
 			announce: (message) => said.push(message),
 		});
@@ -233,20 +300,149 @@ describe("copying the text of a code block", () => {
 });
 
 describe("the limits the errors page names", () => {
-	it("names the numbers of the running configuration", () => {
+	it("names the numbers of the running configuration, whole or a fraction", () => {
 		expect(uploadLimitText({ maxUploadMb: 7, rateLimitPerMinute: 42 })).toBe(
 			"The file, page or text is over 7 MB.",
+		);
+		expect(uploadLimitText({ maxUploadMb: 12.5, rateLimitPerMinute: 42 })).toBe(
+			"The file, page or text is over 12.5 MB.",
 		);
 		expect(rateLimitText({ maxUploadMb: 7, rateLimitPerMinute: 42 })).toBe(
 			"The key made over 42 requests in a minute.",
 		);
 	});
 
-	it("names no number without them, and none for a limit of zero", () => {
+	it("names no number without them", () => {
 		expect(uploadLimitText(null)).toBe("The file, page or text is over the upload limit.");
 		expect(rateLimitText(null)).toBe("The key made too many requests in a minute.");
+	});
+
+	it("says the rate limit is off when the service sets it to zero", () => {
+		// "0 requests in a minute" would be a claim the service does not make, and so would
+		// "too many requests", which a service with the limit off cannot answer.
 		expect(rateLimitText({ maxUploadMb: 7, rateLimitPerMinute: 0 })).toBe(
-			"The key made too many requests in a minute.",
+			"The rate limit is off in this service.",
 		);
+		expect(rateLimitText({ maxUploadMb: 12.5, rateLimitPerMinute: 0 })).toBe(
+			"The rate limit is off in this service.",
+		);
+		// The upload limit says its own number, a fraction or not, whatever the rate limit is.
+		expect(uploadLimitText({ maxUploadMb: 12.5, rateLimitPerMinute: 0 })).toBe(
+			"The file, page or text is over 12.5 MB.",
+		);
+	});
+});
+
+// --- The commands of the pages, as the pages render them --------------------------------------
+
+const json = (body: unknown, status = 200) =>
+	new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+/** The module loaded at run time: the root tsconfig has no jsx for the panel's files. */
+const load = (path: string): Promise<any> => import(path);
+
+/** The panel mounted on the minimal DOM, for the commands the pages render. */
+async function mountPage(
+	hash: string,
+	handle: (path: string) => Response | undefined,
+): Promise<{ container: FakeNode; unmount(): Promise<void> }> {
+	const { document } = installFakeDom(hash);
+	vi.stubGlobal("fetch", async (url: string) => {
+		const path = url.replace("/admin/api", "");
+		const own = handle(path);
+		if (own) return own;
+		if (path === "/session") return new Response(null, { status: 204 });
+		if (path === "/tenants") return json({ tenants: [{ tenant_id: "t-a", document_count: 0 }] });
+		return json({ error: { code: "unexpected", message: `unexpected ${path}` } }, 500);
+	});
+	const { createElement } = await load("react");
+	const { createRoot } = await load("react-dom/client");
+	const { App } = await load("../../admin/src/App.tsx");
+	const container = document.createElement("div");
+	document.body.appendChild(container);
+	const root = createRoot(container);
+	root.render(createElement(App));
+	await tick(60);
+	return {
+		container,
+		unmount: async () => {
+			root.unmount();
+			await tick();
+		},
+	};
+}
+
+/**
+ * Every `fullrag ...` and `make ...` of the new pages, as the pages render them: the keys page
+ * with no keys at all, the screen of no tenants, and the four sections of the help. The commands
+ * of a page live in its code and pre elements, the prose and the blocks alike — `Keys.tsx`
+ * included — so the test reads what the page shows, and not only what the pure modules hold.
+ */
+describe("the commands and the make targets the new pages name", () => {
+	let mounted: { container: FakeNode; unmount(): Promise<void> } | null = null;
+
+	afterEach(async () => {
+		await mounted?.unmount();
+		mounted = null;
+		vi.unstubAllGlobals();
+	});
+
+	it("names commands that exist, and make targets that are in the Makefile", async () => {
+		const pages: Array<[string, (path: string) => Response | undefined]> = [
+			["#/keys", (path) => (path === "/keys" ? json({ keys: [] }) : undefined)],
+			["#", (path) => (path === "/tenants" ? json({ tenants: [] }) : undefined)],
+			["#/help", () => undefined],
+			["#/help/command", () => undefined],
+			["#/help/application", () => undefined],
+			["#/help/errors", () => undefined],
+		];
+		const commands: string[] = [];
+		const makes: string[] = [];
+		for (const [hash, handle] of pages) {
+			await mounted?.unmount();
+			mounted = await mountPage(hash, handle);
+			for (const element of allElements(
+				mounted.container,
+				(e) => e.localName === "code" || e.localName === "pre",
+			)) {
+				for (const line of element.textContent.split("\n")) {
+					const text = line.trim();
+					if (text === "fullrag" || text.startsWith("fullrag ")) commands.push(text);
+					else if (text.startsWith("make ")) makes.push(text);
+				}
+			}
+		}
+		await mounted?.unmount();
+		mounted = null;
+		// The extraction is there: the pages name these, and more.
+		expect(commands).toContain("fullrag keys create");
+		expect(commands).toContain("fullrag keys create --tenant my-app");
+		expect(makes).toContain("make install-cli");
+		expect(makes).toContain("make up");
+		expect(commands.length + makes.length).toBeGreaterThanOrEqual(8);
+
+		// Each command: the program answers the help of the path it knows, or refuses with a
+		// usage error — a command a page invented fails here.
+		const h = await harness();
+		try {
+			for (const command of commands) {
+				const tokens = command.split(" ").slice(1);
+				expect(await runCli([...tokens, "--help"], h.deps), command).toBe(0);
+			}
+		} finally {
+			await cleanHarness(h);
+		}
+
+		// Each make target: it is a target of the Makefile.
+		const makefile = await readFile(new URL("../../Makefile", import.meta.url), "utf8");
+		const targets = new Set<string>();
+		for (const match of makefile.matchAll(/^([a-zA-Z][a-zA-Z0-9_-]*):(?!=)/gm)) {
+			if (match[1] !== undefined) targets.add(match[1]);
+		}
+		expect(targets.has("install-cli")).toBe(true);
+		for (const command of makes) {
+			const target = command.split(" ")[1] ?? "";
+			expect(targets, command).toContain(target);
+		}
 	});
 });

@@ -148,6 +148,19 @@ const KEYS_BODY = {
 
 const keysHandler: Handler = (r) => (r.path === "/keys" ? json(KEYS_BODY) : undefined);
 
+/** One document row, for the pages that open a document. */
+const DOC = "11111111-1111-4111-8111-111111111111";
+const docRow = (over: Record<string, unknown> = {}) => ({
+	doc_id: DOC,
+	tenant_id: "t-a",
+	title: "Title",
+	source: "src",
+	chunk_count: 0,
+	created_at: "2026-01-01T00:00:00.000Z",
+	updated_at: "2026-01-01T00:00:00.000Z",
+	...over,
+});
+
 let app: Awaited<ReturnType<typeof mount>>;
 
 afterEach(async () => {
@@ -221,6 +234,27 @@ describe("the service menu", () => {
 		expect(menu.open).toBe(false);
 	});
 
+	it("closes the menu after the two links of the sentences", async () => {
+		app = await mount("#", (r) => (r.path === "/tenants" ? json({ tenants: [] }) : undefined), {
+			wide: false,
+		});
+		const menu = app.find(
+			(e) => e.localName === "details" && reactProps(e).className === "tenants-menu",
+		);
+		// "Create the first key", in the note of the tenants list, and "How tenants work", in the
+		// hint of the form: links of the menu like every other, and the menu closes after them.
+		menu.open = true;
+		const first = app.links().find((a) => a.textContent === "Create the first key");
+		expect(first).toBeTruthy();
+		await app.click(first as FakeElement);
+		expect(menu.open).toBe(false);
+		menu.open = true;
+		const how = app.links().find((a) => a.textContent === "How tenants work");
+		expect(how).toBeTruthy();
+		await app.click(how as FakeElement);
+		expect(menu.open).toBe(false);
+	});
+
 	it("shows the page that is open in the summary of the menu", async () => {
 		app = await mount("#/keys", keysHandler, { wide: false });
 		expect(app.summary().textContent).toBe("API keys");
@@ -266,9 +300,13 @@ describe("the screen of no tenants", () => {
 		const link = app.links().find((a) => a.textContent === "how to install it");
 		expect(link).toBeTruthy();
 		expect(reactProps(link as FakeElement).href).toBe("#/help/command");
-		// The note of the tenants list points to the same help.
+		// The note of the tenants list points to the same help, as an ordinary link in the
+		// sentence — not the shape of a tenant link, as the design's.
 		const note = app.find((e) => reactProps(e).className === "sidebar-note");
 		expect(note.textContent).toBe("No tenants yet. Create the first key");
+		const noteLink = allElements(note, (e) => e.localName === "a")[0];
+		expect(noteLink?.textContent).toBe("Create the first key");
+		expect(reactProps(noteLink as FakeElement).href).toBe("#/help");
 	});
 });
 
@@ -377,12 +415,25 @@ describe("the keys page", () => {
 		);
 		expect(cells).toHaveLength(20);
 		expect(cells.every((role) => role === "cell")).toBe(true);
-		// On the block layout the head is out of sight: the bare cells name themselves.
+		// On the card layout the head is out of sight: the bare cells name themselves, and the
+		// card of a phone says "Created", where the head of the table says "Created (UTC)".
 		const labels = allElements(app.container, (e) => reactProps(e).className === "cell-label").map(
 			(label) => label.textContent,
 		);
 		expect(labels).toHaveLength(20);
-		expect(labels.slice(0, 4)).toEqual(["Tenants", "Access", "Origin", "Created (UTC)"]);
+		expect(labels.slice(0, 4)).toEqual(["Tenants", "Access", "Origin", "Created"]);
+		expect(labels).not.toContain("Created (UTC)");
+		// Each value is wrapped, so the card places the label beside it in two columns, and the
+		// name is the first thing of the row.
+		const values = allElements(app.container, (e) => reactProps(e).className === "cell-value");
+		expect(values).toHaveLength(20);
+		for (const row of allElements(app.container, (e) => e.localName === "tr")) {
+			const children = row.childNodes.filter((node) => node instanceof FakeElement);
+			expect(children[0]?.localName).toBe("th");
+		}
+		// The value of a cell holds what the cell showed before the wrap.
+		const tenants = values[0];
+		expect(tenants?.textContent).toBe("app-help");
 	});
 });
 
@@ -563,6 +614,91 @@ describe("the help page", () => {
 		expect(text).toContain("The key made too many requests in a minute.");
 		expect(text).not.toContain("over 7 MB");
 		expect(text).not.toContain("over 42 requests");
+		// The sentence promises the numbers of the running configuration: without them it is
+		// not there.
+		expect(text).not.toContain("The limits on this page are the ones this service uses now.");
+	});
+
+	it("says the rate limit is off when the service sets it to zero", async () => {
+		app = await mount("#/help/errors", (r) => {
+			if (r.path === "/limits") return json({ max_upload_mb: 12.5, rate_limit_per_minute: 0 });
+			return keysHandler(r);
+		});
+		const text = app.text();
+		// The limit of 0 is no limit: the text says so, and names no "0 requests".
+		expect(text).toContain("The rate limit is off in this service.");
+		expect(text).not.toContain("over 0 requests");
+		// The upload limit may be a fraction, and the text shows it as it is.
+		expect(text).toContain("The file, page or text is over 12.5 MB.");
+		// The limits were loaded: the sentence below the table is there.
+		expect(text).toContain("The limits on this page are the ones this service uses now.");
+	});
+
+	it("names every value of the help tables below 720 px, the row header first", async () => {
+		app = await mount("#/help/command", keysHandler, { wide: false });
+		const body = app.find((e) => e.localName === "tbody");
+		const rows = allElements(body, (e) => e.localName === "tr");
+		expect(rows).toHaveLength(7); // the seven commands of the table
+		for (const row of rows) {
+			const cells = row.childNodes.filter(
+				(node): node is FakeElement => node instanceof FakeElement,
+			);
+			// The row header first, then the value under its label — the column's own words.
+			expect(cells[0]?.localName).toBe("th");
+			expect(
+				allElements(row, (e) => reactProps(e).className === "cell-label").map(
+					(label) => label.textContent,
+				),
+			).toEqual(["What it does"]);
+		}
+	});
+
+	it("names the what-happened and the what-to-do of the errors below 720 px", async () => {
+		app = await mount("#/help/errors", keysHandler, { wide: false });
+		const body = app.find((e) => e.localName === "tbody");
+		const rows = allElements(body, (e) => e.localName === "tr");
+		expect(rows).toHaveLength(5); // the five errors of the table
+		for (const row of rows) {
+			const cells = row.childNodes.filter(
+				(node): node is FakeElement => node instanceof FakeElement,
+			);
+			expect(cells[0]?.localName).toBe("th");
+			expect(
+				allElements(row, (e) => reactProps(e).className === "cell-label").map(
+					(label) => label.textContent,
+				),
+			).toEqual(["What happened", "What to do"]);
+		}
+	});
+
+	it("says the page does not exist for an address of the service that is not one", async () => {
+		app = await mount("#/keys", keysHandler);
+		for (const hash of ["#/help/foo", "#/keys/x"]) {
+			app.window.location.hash = hash;
+			await tick(60);
+			const text = app.text();
+			// The message does not speak of a tenant or a document id: these addresses carry none.
+			expect(text, hash).toContain("The page does not exist");
+			expect(text, hash).not.toContain("tenant id");
+			expect(text, hash).not.toContain("document id");
+			// The heading takes the focus of the change of page, like the headings of the pages.
+			const heading = app.find((e) => e.localName === "h1");
+			expect(heading.textContent, hash).toBe("The page does not exist");
+			expect(app.document.activeElement, hash).toBe(heading);
+			// And the way out: a link to the help.
+			const link = app.links().find((a) => a.textContent === "Help");
+			expect(link, hash).toBeTruthy();
+			expect(reactProps(link as FakeElement).href, hash).toBe("#/help");
+		}
+	});
+
+	it("keeps the heading of the invalid-address screen a heading, for the other bad hashes", async () => {
+		app = await mount("#/keys", keysHandler);
+		app.window.location.hash = "#/x";
+		await tick(60);
+		const heading = app.find((e) => e.localName === "h1");
+		expect(heading.textContent).toBe("The page address is not valid");
+		expect(app.document.activeElement).toBe(heading);
 	});
 
 	it("links the guide in a new tab, and nothing else does", async () => {
@@ -581,7 +717,7 @@ describe("the help page", () => {
 		expect(reactProps(guide as FakeElement).href).toBe("/llms.txt");
 	});
 
-	it("copies the text, and says Copied to the readers", async () => {
+	it("copies the text, says Copied on the button for two seconds, and tells the readers", async () => {
 		const written: string[] = [];
 		vi.stubGlobal("navigator", {
 			clipboard: {
@@ -591,9 +727,33 @@ describe("the help page", () => {
 			},
 		});
 		app = await mount("#/help", keysHandler);
-		await app.click(app.copyButton("On the machine that runs Full RAG"));
+		const button = app.copyButton("On the machine that runs Full RAG");
+		expect(button.textContent).toBe("Copy");
+		await app.click(button);
 		expect(written).toEqual(["fullrag keys create --tenant my-app"]);
+		// The button itself says the outcome, at its own place; the live region tells the readers.
+		expect(button.textContent).toBe("Copied");
 		expect(app.notice().textContent).toBe("Copied");
+		// Two seconds later the button says "Copy" again.
+		await tick(2100);
+		expect(button.textContent).toBe("Copy");
+	});
+
+	it("copies through the copy command when the clipboard is not there", async () => {
+		vi.stubGlobal("navigator", {});
+		app = await mount("#/help", keysHandler);
+		const commands: string[] = [];
+		app.document.execCommand = (command: string) => {
+			commands.push(command);
+			return true;
+		};
+		const button = app.copyButton("On the machine that runs Full RAG");
+		await app.click(button);
+		expect(commands).toEqual(["copy"]);
+		expect(button.textContent).toBe("Copied");
+		expect(app.notice().textContent).toBe("Copied");
+		// The hidden textarea is gone once the copy went through.
+		expect(allElements(app.document.body, (e) => e.localName === "textarea")).toHaveLength(0);
 	});
 
 	it("selects the text and says so when the clipboard is not there", async () => {
@@ -611,7 +771,14 @@ describe("the help page", () => {
 			addRange: () => {},
 		});
 		const pre = app.find((e) => e.localName === "pre");
-		await app.click(app.copyButton("On the machine that runs Full RAG"));
+		const button = app.copyButton("On the machine that runs Full RAG");
+		await app.click(button);
+		// The way out shows right under the block, not at the top of the page.
+		const figure = app.find((e) => reactProps(e).className === "code-block");
+		expect(figure.nextSibling?.textContent).toBe(
+			"Could not copy the text: it is selected. Copy it with the keyboard.",
+		);
+		expect(button.textContent).toBe("Copy");
 		expect(app.notice().textContent).toBe(
 			"Could not copy the text: it is selected. Copy it with the keyboard.",
 		);
@@ -637,6 +804,40 @@ describe("the focus and the title on a change of page", () => {
 		const helpHeading = app.find((e) => e.localName === "h1");
 		expect(helpHeading.textContent).toBe("Help");
 		expect(app.document.activeElement).toBe(helpHeading);
+	});
+
+	it("does not move the focus when the load opens the first tenant", async () => {
+		app = await mount("", (r) =>
+			r.path.startsWith("/documents?") ? json({ documents: [], next_cursor: null }) : undefined,
+		);
+		// The load opened the first tenant: the hash moved, the focus did not.
+		expect(app.window.location.hash).toBe("#/t/t-a/documents");
+		expect(app.find((e) => e.localName === "h1").textContent).toBe("t-a");
+		expect(app.document.activeElement).toBe(app.document.body);
+	});
+
+	it("lands the focus on the heading of the document when it arrives", async () => {
+		const pending = deferred();
+		app = await mount("#/t/t-a/documents", (r) => {
+			if (r.path.includes("/chunks")) return pending.promise;
+			if (r.path.startsWith("/documents?"))
+				return json({ documents: [docRow()], next_cursor: null });
+			return undefined;
+		});
+		app.window.location.hash = `#/t/t-a/d/${DOC}`;
+		await tick(30);
+		// The document is not read yet: the page has no heading, and the focus is still on the
+		// body — the heading takes the focus when it arrives.
+		expect(app.text()).toContain("Loading the document…");
+		expect(app.document.activeElement).toBe(app.document.body);
+		pending.answer(
+			json({ document: { ...docRow(), revision: "r1" }, chunks: [], next_from: null }),
+		);
+		await tick(60);
+		const heading = app.find((e) => e.localName === "h1");
+		expect(heading.textContent).toBe("Title");
+		expect(reactProps(heading).tabIndex).toBe(-1);
+		expect(app.document.activeElement).toBe(heading);
 	});
 
 	it("names the page in the title of the tab", async () => {

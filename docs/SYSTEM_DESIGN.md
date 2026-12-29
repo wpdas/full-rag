@@ -313,15 +313,15 @@ cannot be read keeps the last good keys. `GET /admin/api/limits` names the uploa
 limits of the running configuration, and nothing else of it.
 
 **The help and the keys pages show what already is, and never duplicate it.** The keys page lists
-the keys in words — "Search only", "Every tenant", "Not recorded" — and creates, rotates and
-revokes stays with the `fullrag` command. The help has four sections, each at its own hash, and a
+the keys in words — "Search only", "Every tenant", "Not recorded" — and creating, rotating and
+revoking keys stays with the `fullrag` command. The help has four sections, each at its own hash, and a
 test keeps its examples honest: every `fullrag` command it names is compared with the help of the
 command — the program's for the keys and the tenants, the launcher's for the update — and every
 `curl` with the routes and the fields of `/v1`. The copy buttons take the clipboard when it exists —
-over plain http on other addresses it does not — and otherwise select the text and say so through
-the live region of the page, so the readers hear it too. The limits the errors section names come
-from `GET /admin/api/limits`, and without them the text names no number: the panel never invents a
-limit.
+over plain http on other addresses it does not, and the copy command of the browser over a hidden
+textarea takes its place — and otherwise select the text and say so through the live region of the
+page, so the readers hear it too. The limits the errors section names come from `GET /admin/api/limits`,
+and without them the text names no number: the panel never invents a limit.
 
 **Chunk pages are a range, not a cursor.** An ordered scroll of Qdrant returns no page cursor, and
 the `chunk_index` of a document are consecutive, so `[from, from + limit)` is exactly one page. The

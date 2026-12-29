@@ -47,6 +47,16 @@ const DOC_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
  */
 const SERVICE_HASH = /^#\/(keys|help)(?:\/([^/]+))?\/?$/;
 
+/**
+ * The hash aims at the keys or at the help — `#/help/foo` and `#/keys/x` do, without being pages
+ * of them. The panel asks this of the addresses it could not read, to say the page does not
+ * exist, and not that an id of a tenant or of a document is not valid, which is not what these
+ * addresses carry.
+ */
+export function isServiceAddress(hash: string): boolean {
+	return /^#\/(keys|help)(?:\/|$)/.test(hash);
+}
+
 function parseServiceHash(hash: string): PanelRoute | null {
 	const match = SERVICE_HASH.exec(hash);
 	if (match === null) return null;

@@ -1,8 +1,10 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { type ApiClient, errorMessage, type Tenant } from "../lib/api.js";
+import { clearHeadingFocus, requestHeadingFocus } from "../lib/focus.js";
 import {
 	buildHash,
 	isEmptyHash,
+	isServiceAddress,
 	type PanelRoute,
 	parseHash,
 	routeName,
@@ -77,12 +79,19 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 
 	// A change of page moves the focus to the heading of the page that opened, so a keyboard does
 	// not lose its place when the link it was on goes with the page that was left. The first run
-	// is the load, not a change: it leaves the focus where the login put it.
+	// is the load, not a change: it leaves the focus where the login put it. The load opening the
+	// first tenant is no change either. The heading of the document page arrives only once the
+	// document is read: the request then waits for it, and the page takes it when it arrives, while
+	// the focus is still on the body.
 	useEffect(() => {
 		const before = previousHash.current;
 		previousHash.current = hash;
 		if (before === null || before === hash) return;
-		mainRef.current?.querySelector<HTMLElement>("h1")?.focus();
+		if (isEmptyHash(before)) return;
+		clearHeadingFocus();
+		const heading = mainRef.current?.querySelector<HTMLElement>("h1") ?? null;
+		if (heading !== null) heading.focus();
+		else requestHeadingFocus();
 	}, [hash]);
 
 	// The menu follows the width: the tenants collapse below 720 px and are always shown above.
@@ -187,7 +196,9 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 				{tenants.kind === "ready" && tenants.tenants.length === 0 && (
 					<p className="sidebar-note">
 						No tenants yet.{" "}
-						<a href={buildHash({ kind: "help", section: "start" })}>Create the first key</a>
+						<a href={buildHash({ kind: "help", section: "start" })} onClick={closeMenu}>
+							Create the first key
+						</a>
 					</p>
 				)}
 				{tenants.kind === "ready" &&
@@ -214,7 +225,9 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 				/>
 				<div className="hint">
 					The list comes from the API keys.{" "}
-					<a href={buildHash({ kind: "help", section: "start" })}>How tenants work</a>
+					<a href={buildHash({ kind: "help", section: "start" })} onClick={closeMenu}>
+						How tenants work
+					</a>
 				</div>
 			</form>
 		</>
@@ -280,13 +293,27 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 	const renderMain = () => {
 		if (route !== null) return renderPage(route);
 		if (!isEmptyHash(hash)) {
+			// An address of the service that is not one of its pages says the page does not
+			// exist; any other bad address carries an id of a tenant or of a document that
+			// the API would refuse, and says so. Both headings take the focus of a change
+			// of page, like the headings of the pages do.
+			const service = isServiceAddress(hash);
 			return (
 				<div className="state">
-					<h2 className="state-title">The page address is not valid</h2>
-					<p className="hint">
-						The tenant id or the document id in the address is not one the API accepts. Choose a
-						tenant in the list, or open another one with the form in the menu.
-					</p>
+					<h1 className="state-title" tabIndex={-1}>
+						{service ? "The page does not exist" : "The page address is not valid"}
+					</h1>
+					{service ? (
+						<p className="hint">
+							The address is not a page of the panel. Open the{" "}
+							<a href={buildHash({ kind: "help", section: "start" })}>Help</a>.
+						</p>
+					) : (
+						<p className="hint">
+							The tenant id or the document id in the address is not one the API accepts. Choose a
+							tenant in the list, or open another one with the form in the menu.
+						</p>
+					)}
 				</div>
 			);
 		}

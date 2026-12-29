@@ -231,8 +231,22 @@ Every key without the key itself: the entries of `API_KEYS`, named `.env entry <
 
 `tenants` is the list of the ids, or `"*"` for a key of every tenant. `created_at` is the date of
 the key, or `null` for an entry of `API_KEYS`, which has none. `rotating` is true while a rotation
-is pending. The list is evaluated per request, so a new key shows without a restart; a keys file
-that cannot be read answers as the tenants list does.
+is pending. The list is evaluated per request, so a new key shows without a restart. A keys file
+that cannot be read — or that is invalid — answers `200` with the last good keys, as the tenants
+list does; a missing file means no stored keys, and the answer holds only the entries of
+`API_KEYS`.
+
+### `GET /admin/api/limits`
+
+The two limits of the running configuration the panel may name, and nothing else of it:
+
+```json
+{ "max_upload_mb": 20, "rate_limit_per_minute": 300 }
+```
+
+`max_upload_mb` is the upload limit (`MAX_UPLOAD_MB`), and may be a fraction.
+`rate_limit_per_minute` is the rate limit (`RATE_LIMIT_PER_MINUTE`): `0` means that the limit is
+off in this service.
 
 ## Errors
 

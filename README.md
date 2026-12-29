@@ -19,7 +19,7 @@ an LLM or an agent.
   registry to add more formats. Pages are read without running their JavaScript
 - **Safe updates**: the previous version of a document stays until the new one is indexed
 - **Admin panel**, off by default: manage the documents of every tenant, test searches in the
-  browser, and list the API keys with the help of the service
+  browser, list the API keys and read the built-in help
 - **Built for shared use**: a rate limit per API key, and one hostile or huge HTML page does not stop the
   service for the others
 

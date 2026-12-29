@@ -73,6 +73,9 @@ function StartHere({ onNotice }: { onNotice(message: string): void }) {
 							<tr>
 								<th scope="row">Tenant</th>
 								<td>
+									<span className="cell-label" aria-hidden="true">
+										What it means
+									</span>
 									The separate knowledge base of one application. Nobody finds the documents of one
 									tenant from another. A tenant is not created on its own: it exists when a key
 									names it.
@@ -81,6 +84,9 @@ function StartHere({ onNotice }: { onNotice(message: string): void }) {
 							<tr>
 								<th scope="row">Search key</th>
 								<td>
+									<span className="cell-label" aria-hidden="true">
+										What it means
+									</span>
 									A key that can search and list, and nothing else. Use it where the application
 									only asks questions: if it leaks, nobody can change the documents.
 								</td>
@@ -88,6 +94,9 @@ function StartHere({ onNotice }: { onNotice(message: string): void }) {
 							<tr>
 								<th scope="row">Write key</th>
 								<td>
+									<span className="cell-label" aria-hidden="true">
+										What it means
+									</span>
 									A key that can also add, replace and delete documents. Use it only in the part of
 									the application that sends documents.
 								</td>
@@ -153,7 +162,12 @@ function CommandSection({ onNotice }: { onNotice(message: string): void }) {
 									<th scope="row">
 										<span className="mono-strong">{row.command}</span>
 									</th>
-									<td>{row.does}</td>
+									<td>
+										<span className="cell-label" aria-hidden="true">
+											What it does
+										</span>
+										{row.does}
+									</td>
 								</tr>
 							))}
 						</tbody>
@@ -254,8 +268,16 @@ function ErrorsSection({ api }: { api: ApiClient }) {
 								<th scope="row">
 									401 <span className="mono-strong">unauthorized</span>
 								</th>
-								<td>The key is missing, wrong or was revoked.</td>
 								<td>
+									<span className="cell-label" aria-hidden="true">
+										What happened
+									</span>
+									The key is missing, wrong or was revoked.
+								</td>
+								<td>
+									<span className="cell-label" aria-hidden="true">
+										What to do
+									</span>
 									Check the <code>x-api-key</code> header. Compare the name with{" "}
 									<a href={buildHash({ kind: "keys" })}>API keys</a>. If the key was lost,{" "}
 									<a href={buildHash({ kind: "help", section: "command" })}>give it a new value</a>.
@@ -265,8 +287,16 @@ function ErrorsSection({ api }: { api: ApiClient }) {
 								<th scope="row">
 									403 <span className="mono-strong">tenant_forbidden</span>
 								</th>
-								<td>The key works, but not for this tenant.</td>
 								<td>
+									<span className="cell-label" aria-hidden="true">
+										What happened
+									</span>
+									The key works, but not for this tenant.
+								</td>
+								<td>
+									<span className="cell-label" aria-hidden="true">
+										What to do
+									</span>
 									Check <code>tenant_id</code>. A key reaches only the tenants it was created with.
 								</td>
 							</tr>
@@ -274,15 +304,33 @@ function ErrorsSection({ api }: { api: ApiClient }) {
 								<th scope="row">
 									403 <span className="mono-strong">read_only_key</span>
 								</th>
-								<td>A search key tried to change documents.</td>
-								<td>Use the write key of the application for this call.</td>
+								<td>
+									<span className="cell-label" aria-hidden="true">
+										What happened
+									</span>
+									A search key tried to change documents.
+								</td>
+								<td>
+									<span className="cell-label" aria-hidden="true">
+										What to do
+									</span>
+									Use the write key of the application for this call.
+								</td>
 							</tr>
 							<tr>
 								<th scope="row">
 									413 <span className="mono-strong">payload_too_large</span>
 								</th>
-								<td>{uploadLimitText(limits)}</td>
 								<td>
+									<span className="cell-label" aria-hidden="true">
+										What happened
+									</span>
+									{uploadLimitText(limits)}
+								</td>
+								<td>
+									<span className="cell-label" aria-hidden="true">
+										What to do
+									</span>
 									Split the document, or raise <code>MAX_UPLOAD_MB</code> in <code>.env</code> and
 									run <code>make up</code>.
 								</td>
@@ -291,8 +339,16 @@ function ErrorsSection({ api }: { api: ApiClient }) {
 								<th scope="row">
 									429 <span className="mono-strong">rate_limited</span>
 								</th>
-								<td>{rateLimitText(limits)}</td>
 								<td>
+									<span className="cell-label" aria-hidden="true">
+										What happened
+									</span>
+									{rateLimitText(limits)}
+								</td>
+								<td>
+									<span className="cell-label" aria-hidden="true">
+										What to do
+									</span>
 									Wait the seconds in the <code>retry-after</code> header. In a script that sends
 									many documents, always wait. The limit is <code>RATE_LIMIT_PER_MINUTE</code>.
 								</td>
@@ -301,7 +357,11 @@ function ErrorsSection({ api }: { api: ApiClient }) {
 					</table>
 				</div>
 			</section>
-			<p className="help-text">The limits on this page are the ones this service uses now.</p>
+			{/* The sentence is there only when the limits were loaded: it promises the numbers of
+			    the running configuration, and without them there are no numbers to promise. */}
+			{limits !== null && (
+				<p className="help-text">The limits on this page are the ones this service uses now.</p>
+			)}
 		</>
 	);
 }
