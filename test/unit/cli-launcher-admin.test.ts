@@ -319,10 +319,10 @@ describe("the launcher reads the container's real binding for the admin addresse
 		);
 	});
 
-	it("passes localhost first, then each private IPv4, for a port bound to :: (ip)", async () => {
+	it("passes localhost first, then each private IPv4, for a port bound to 0.0.0.0 (ip)", async () => {
 		touch("running");
 		fakeUname("Linux");
-		writeFileSync(join(state, "binding"), "[::]:3458\n");
+		writeFileSync(join(state, "binding"), "0.0.0.0:3458\n");
 		fakeIp([
 			["lo", "127.0.0.1"],
 			["en0", "192.168.1.10"],
@@ -330,6 +330,15 @@ describe("the launcher reads the container's real binding for the admin addresse
 		]);
 		await menuRound();
 		expect(passedAdminUrls()).toBe("http://localhost:3458/admin http://192.168.1.10:3458/admin");
+	});
+
+	it("passes localhost alone for a port bound to :: only, where no IPv4 of the machine answers", async () => {
+		touch("running");
+		fakeUname("Linux");
+		writeFileSync(join(state, "binding"), "[::]:3458\n");
+		fakeIp([["en0", "192.168.1.10"]]);
+		await menuRound();
+		expect(passedAdminUrls()).toBe("http://localhost:3458/admin");
 	});
 
 	it("reads the interfaces with ifconfig on Darwin, even with ip on the PATH", async () => {

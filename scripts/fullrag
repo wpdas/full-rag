@@ -287,15 +287,17 @@ private_ipv4_ifconfig() {
 
 # The addresses to offer for one binding of the container's port: $1 is the interface the port is
 # published on, $2 the port on the host. localhost for a loopback binding; localhost first, then
-# each private IPv4 of the machine, for a wildcard; the address alone for any other.
+# each private IPv4 of the machine, for the IPv4 wildcard; the address alone for any other. The
+# IPv6 wildcard gives localhost only: docker lists 0.0.0.0 on a line of its own when the port also
+# answers on IPv4, and without that line the IPv4 addresses of the machine do not answer.
 admin_urls_for() {
 	host_ip="$1"
 	host_port="$2"
 	case "$host_ip" in
-	127.0.0.1 | ::1)
+	127.0.0.1 | ::1 | ::)
 		printf 'http://localhost:%s/admin\n' "$host_port"
 		;;
-	0.0.0.0 | ::)
+	0.0.0.0)
 		printf 'http://localhost:%s/admin\n' "$host_port"
 		machine_private_ipv4 | while read -r addr; do
 			printf 'http://%s:%s/admin\n' "$addr" "$host_port"

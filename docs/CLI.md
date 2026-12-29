@@ -86,21 +86,20 @@ same output and the same exit codes.
 
 ### Opening the admin panel
 
-In a session the menu offers **Open the admin panel**. The launcher reads the address the running
-container really publishes — with one `docker port` of its port 3333, never `API_BIND` or `PORT`
-from `.env`, which may have changed since — and offers the ones this machine can open: localhost,
-and each private IPv4 of the machine when the port is published on every interface. Only an
-address the machine can open is offered — `localhost` or an IPv4; a binding on another IPv6
-address is not one. Choosing one prints the address and opens it in the browser: the system
-chooses the opener, `open` on macOS and `xdg-open` elsewhere — on some Linux systems `open` is
-another program — the latter only with a display, in the background and detached (`setsid` when
-it exists), with every descriptor on `/dev/null`, so the menu never waits. Over SSH, or without an
-opener, it prints the address and opens nothing; localhost over SSH opens only on the machine that
-runs the service. An address that is not localhost is plain http — the admin key crosses the
-network unencrypted — described in the list, in short, to be read at 80 columns, and the warning
-repeated after the address, over SSH too. With the panel off it says to set
-`ENABLE_ADMIN=true` and `ADMIN_KEY` in `.env` and run `make up`; when the service publishes no address
-this machine can open, it says so. The admin key is never read, printed or put in the address.
+In a session the menu offers **Open the admin panel**. It lists the addresses where this machine can
+open the panel, prints the one you choose and opens it in the browser. Then the menu comes back.
+
+- The addresses are the ones the running service really publishes, even if `.env` changed since it
+  started: `localhost` by default, `localhost` and the private IPv4 addresses of the machine with
+  `API_BIND=0.0.0.0`, or only the address set in `API_BIND`. Other IPv6 addresses are not listed.
+- An address other than `localhost` is plain HTTP: the admin key crosses the network unencrypted. The
+  list and the message after it say so.
+- Over SSH, or without a browser to open, the address is only printed. `localhost` opens only on the
+  machine that runs the service.
+- With the panel off, it says how to turn it on: `ENABLE_ADMIN=true` and `ADMIN_KEY` in `.env`, then
+  `make up`.
+
+The admin key is never read by the launcher, printed or put in the address.
 
 ### `keys create`
 
