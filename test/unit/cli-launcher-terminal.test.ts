@@ -747,6 +747,8 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 		// The end of the input gets a newline of its own, so the shell prompt starts on its
 		// own line: the output ends with it — the wrapper's newline goes with the EXIT marker.
 		expect(result.output.endsWith("\n")).toBe(true);
+		const afterPause = result.output.slice(result.output.lastIndexOf(PAUSE) + PAUSE.length);
+		expect(afterPause).toMatch(/^[^\n]*\r\n$/);
 	}, 30_000);
 
 	it("keys typed ahead of an action do not answer its pause", async () => {
@@ -796,6 +798,8 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 		const result = await session([{ expect: "Quit", send: "q" }], { extra: { TERM: "dumb" } });
 		expect(result.code).toBe(0);
 		expect(result.output).not.toMatch(/^(\r?\n){10}/);
+		// Not one blank line: the first thing on the screen is the menu itself.
+		expect(result.output).not.toMatch(/^\r?\n/);
 	}, 30_000);
 
 	it.each([
@@ -939,6 +943,41 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 			for (const pid of read("program-pids").split("\n").filter(Boolean).map(Number)) {
 				expect(alive(pid)).toBe(false);
 			}
+		},
+		60_000,
+	);
+
+	// At the pause no round is running, so there is nothing to wait for: the signal must end
+	// the session without the operator pressing Enter.
+	it.each([
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] as const)(
+		"%s to the session at the pause: exit %i without waiting for Enter",
+		async (signal, code) => {
+			const running = runPty({
+				argv: outerShell,
+				env: env(),
+				// Enter comes 6 s after the pause shows: it releases a session that did not leave.
+				steps: [
+					{ expect: "Quit", send: `${keys.down}\r` },
+					{ expect: PAUSE, send: "" },
+					{ expect: "", send: "\r", delay: 6 },
+				],
+			});
+			await programRan();
+			const round = read("program-pids").split("\n").filter(Boolean).map(Number);
+			const deadline = Date.now() + 10_000;
+			while (round.some(alive) && Date.now() < deadline) await sleep(50);
+			await sleep(1000); // the session is at `read` now
+			const sessionPid = Number(read("session-pid"));
+			process.kill(sessionPid, signal);
+			await sleep(2000);
+			const stillThere = alive(sessionPid);
+			const result = await running.catch((error: Error) => error);
+			if (result instanceof Error) throw result;
+			expect(result.output).toContain(`SHELL-BACK:${code}`);
+			expect(stillThere).toBe(false);
 		},
 		60_000,
 	);

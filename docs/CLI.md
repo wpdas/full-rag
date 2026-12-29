@@ -75,7 +75,7 @@ exits 1.
 
 `fullrag` alone on a terminal is a session: the menu comes back after every action —
 `Press Enter to go back to the menu` — and ends only with Quit, q or Esc in the menu, or Ctrl+D
-at the pause (exit 0), or Ctrl+C (exit 130). Esc or q in a list of keys (Rotate, Revoke) shows the
+at the pause (exit 0), Ctrl+C (exit 130), or a TERM or HUP signal (143, 129). Esc or q in a list of keys (Rotate, Revoke) shows the
 menu again at once, with no pause. Every round runs the launcher again, fresh, so the delivery of a
 new key is the same one action has; the screen is cleared before the title, and what was on the
 screen before the session goes to the scrollback, never erased. `fullrag <command>`, and `fullrag`
