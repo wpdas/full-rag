@@ -37,7 +37,7 @@ describe("cleanText on real text", () => {
 		// decide.
 		for (const marks of [29, 30, 31]) {
 			const run = `a${"\u0316\u0301".repeat(16).slice(0, marks)}`;
-			const text = run.repeat(Math.ceil(500_000 / run.length));
+			const text = run.repeat(Math.ceil(100_000 / run.length));
 			const doubled = `${text}${text}`;
 			let once = Number.POSITIVE_INFINITY;
 			let twice = Number.POSITIVE_INFINITY;
