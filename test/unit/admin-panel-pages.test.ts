@@ -820,30 +820,33 @@ describe("the help page", () => {
 		await app.click(button);
 		const region: any = app.notice();
 		expect(region.textContent).toBe("Copied");
-		// A live region speaks only when its content changes: every write to it is recorded.
-		const writes: string[] = [];
-		const watch = (node: any, key: "textContent" | "nodeValue") => {
-			const own = Object.getOwnPropertyDescriptor(node, key);
-			const inherited = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), key);
-			let value = own?.value;
-			Object.defineProperty(node, key, {
-				configurable: true,
-				get: () => (inherited?.get ? inherited.get.call(node) : value),
-				set: (next: string) => {
-					writes.push(next);
-					if (inherited?.set) inherited.set.call(node, next);
-					else value = next;
-				},
-			});
-		};
-		watch(region, "textContent");
-		for (const child of region.childNodes) watch(child, "nodeValue");
+		// A live region speaks only when its content changes: the same words must arrive in a
+		// new node, in the same region.
+		const first = region.childNodes[0];
 		await app.click(button);
-		expect(writes, "the live region did not change on the second copy").not.toEqual([]);
+		expect(app.notice()).toBe(region);
 		expect(region.textContent).toBe("Copied");
+		expect(region.childNodes[0] === first, "the live region did not change").toBe(false);
 	});
 
-	it("keeps the focus on the button after a copy through the copy command", async () => {
+	it("announces a second failed copy again to the screen readers", async () => {
+		vi.stubGlobal("navigator", {});
+		app = await mount("#/help", keysHandler);
+		const button = app.copyButton("On the machine that runs Full RAG");
+		await app.click(button);
+		const region: any = app.notice();
+		const message = "Could not copy the text: it is selected. Copy it with the keyboard.";
+		expect(region.textContent).toBe(message);
+		const first = region.childNodes[0];
+		await app.click(button);
+		expect(region.textContent).toBe(message);
+		expect(region.childNodes[0] === first, "the live region did not change").toBe(false);
+	});
+
+	it.each([
+		["goes through", true],
+		["is refused", false],
+	])("keeps the focus on the button when the copy command %s", async (_case, accepted) => {
 		vi.stubGlobal("navigator", {});
 		app = await mount("#/help", keysHandler);
 		// What a browser does, and the fake DOM does not: select() focuses the textarea, and
@@ -860,11 +863,11 @@ describe("the help page", () => {
 			if (doc.activeElement === child) doc.activeElement = doc.body;
 			return remove(child);
 		};
-		doc.execCommand = () => true;
+		doc.execCommand = () => accepted;
 		const button = app.copyButton("On the machine that runs Full RAG");
 		button.focus();
 		await app.click(button);
-		expect(button.textContent).toBe("Copied");
+		expect(button.textContent).toBe(accepted ? "Copied" : "Copy");
 		expect(doc.activeElement === button, "the focus left the Copy button").toBe(true);
 	});
 });
