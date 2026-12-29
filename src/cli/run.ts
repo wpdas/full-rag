@@ -910,6 +910,7 @@ async function askStarTenants(
 	deps: CliDeps,
 	entryName: string,
 	known: readonly string[],
+	keyHashes: ReadonlySet<string>,
 ): Promise<string[] | null> {
 	say(
 		deps.io,
@@ -931,7 +932,13 @@ async function askStarTenants(
 		const value = line.trim();
 		if (value === "") return null;
 		try {
-			return splitTenants(value);
+			const tenants = splitTenants(value);
+			// As in the name: a key pasted here would be kept in clear, as a tenant.
+			if (tenants.some((tenant) => keyHashes.has(hashKey(tenant)))) {
+				say(deps.io, "That is one of the keys, not a tenant.\n");
+				continue;
+			}
+			return tenants;
 		} catch (error) {
 			if (error instanceof UsageError) {
 				say(deps.io, `${error.message}\n`);
@@ -1056,7 +1063,12 @@ async function keysMigrate(args: readonly string[], deps: CliDeps): Promise<numb
 		let tenants: string[];
 		if (apiKey.tenants === "*") {
 			// Unreachable with --yes: an entry with "*" is refused before the loop.
-			const asked = await askStarTenants(deps, entryName, knownTenants(apiKeys, records));
+			const asked = await askStarTenants(
+				deps,
+				entryName,
+				knownTenants(apiKeys, records),
+				keyHashes,
+			);
 			if (asked === null) {
 				skipped.push(entryName);
 				continue;

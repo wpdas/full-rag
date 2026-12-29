@@ -1643,9 +1643,9 @@ describe.skipIf(!hasPython)("the launcher moves the keys of API_KEYS", () => {
 	}, 30_000);
 
 	it("stores nothing when Ctrl+C ends a question of the menu item, and the terminal is usable", async () => {
-		// The menu item runs in a session round, and the launcher warns of a possible new key
-		// on any interrupt of a round — it cannot know which item runs, and the warning is
-		// named in scripts/fullrag for every round. What migrate must keep true is the rest:
+		// The fake docker shares the terminal with the launcher, so its trap fires too and warns
+		// of a possible new key; in real Docker the program gets the Ctrl+C and nothing is said.
+		// What this test keeps true is the rest:
 		// the program leaves with the code of the signal, nothing is stored, and the terminal
 		// comes back usable.
 		const result = await runPty({

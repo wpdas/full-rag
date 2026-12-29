@@ -324,6 +324,18 @@ describe("keys migrate: the entry with *", () => {
 		]);
 	});
 
+	it("refuses a key pasted as a tenant, without repeating it", async () => {
+		const code = await run(["keys", "migrate"], {
+			interactive: true,
+			env: { API_KEYS: `${ENV_KEY}:*` },
+			lines: [`tenant-a, ${ENV_KEY}`, "tenant-a", "", "y"],
+		});
+		expect(code).toBe(0);
+		expect(h?.stderr()).toContain("That is one of the keys, not a tenant.");
+		expect(h?.stderr()).not.toContain(ENV_KEY);
+		expect((await h?.store.list())?.map((view) => view.tenants)).toEqual([["tenant-a"]]);
+	});
+
 	it("--yes refuses an entry with * before storing anything", async () => {
 		const code = await run(["keys", "migrate", "--yes"], {
 			env: { API_KEYS: `${ENV_KEY}:*:read` },
