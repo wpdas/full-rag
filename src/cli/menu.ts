@@ -25,20 +25,22 @@ const cutTo = (text: string, columns: number): string =>
 
 /**
  * Moves through the items with the arrows, j/k or the number; Enter chooses; Esc, q and
- * Ctrl+C leave. Returns the index chosen, or null when the operator left. The cursor hides
- * while the menu moves and is visible again at the end, and raw mode is off. When an item is
- * chosen the menu and its hint are erased, keeping what was above them; without color the
- * marker alone shows the selection. Every line is cut to the columns of the terminal.
+ * Ctrl+C leave. `start` is the index the selection begins at, 0 by default. Returns the index
+ * chosen, or null when the operator left. The cursor hides while the menu moves and is
+ * visible again at the end, and raw mode is off. When an item is chosen the menu and its hint
+ * are erased, keeping what was above them; without color the marker alone shows the selection.
+ * Every line is cut to the columns of the terminal.
  */
 export async function pick(
 	io: CliIo,
 	keys: KeyReader,
 	items: readonly (string | MenuChoice)[],
 	mode: ColorMode,
+	start = 0,
 ): Promise<number | null> {
 	const choices = items.map((item) => (typeof item === "string" ? { label: item } : item));
 	if (choices.length === 0) return null;
-	let selected = 0;
+	let selected = start;
 	let drawn = 0;
 	const described = choices.some((choice) => choice.description !== undefined);
 	const width = Math.max(...choices.map((choice) => choice.label.length));

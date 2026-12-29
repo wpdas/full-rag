@@ -1,6 +1,7 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -981,4 +982,74 @@ describe.skipIf(!hasPython)("QA: the menu session", () => {
 		},
 		60_000,
 	);
+});
+
+describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
+	// The Update item chosen in the menu: the session runs scripts/update.sh, pauses, and — the
+	// version changed — execs the new launcher. The fake update replaces the launcher, as the
+	// merge of an update does: bash reads a script as it runs, and git replaces the launcher's
+	// file during the update, so the code after the update must already be read. The test proves
+	// the session survives the file being replaced under it.
+	const packageJson = (version: string): string =>
+		`{\n\t"name": "test",\n\t"version": "${version}",\n\t"private": true\n}\n`;
+	const fakeUpdate = [
+		"#!/usr/bin/env bash",
+		'repo="$(cd "$(dirname "$0")/.." && pwd)"',
+		'printf \'%s\\n\' "$*" >"$S/update-args"',
+		'printf \'{\\n\\t"name": "test",\\n\\t"version": "0.5.0",\\n\\t"private": true\\n}\\n\' >"$repo/package.json"',
+		"{",
+		"	echo '#!/usr/bin/env bash'",
+		"	echo 'echo \"the new launcher ran\"'",
+		"	echo 'exit 0'",
+		'} >"$repo/scripts/fullrag"',
+		"exit 0",
+		"",
+	].join("\n");
+
+	it("runs the update, then the new launcher", async () => {
+		const repoDir = join(state, "repo");
+		mkdirSync(join(repoDir, "scripts"), { recursive: true });
+		copyFileSync(launcher, join(repoDir, "scripts", "fullrag"));
+		chmodSync(join(repoDir, "scripts", "fullrag"), 0o755);
+		copyFileSync(
+			join(repo, "scripts", "check-update.sh"),
+			join(repoDir, "scripts", "check-update.sh"),
+		);
+		writeFileSync(join(repoDir, "package.json"), packageJson("0.1.0"));
+		spawnSync("git", ["init", "--quiet", repoDir]);
+		// The cache holds a newer tag, checked recently: the round shows the Update item, and
+		// the session's background check finds the attempt of today and does not ask.
+		writeFileSync(
+			join(repoDir, ".git", "fullrag-update"),
+			`${Math.floor(Date.now() / 1000)}\nv0.5.0\n`,
+		);
+		// The tools the launcher and the session need beyond the fakes: the cache reading and
+		// the version reading run on the real git, sed, awk and date.
+		for (const [tool, path] of [
+			["git", "/usr/bin/git"],
+			["sed", "/usr/bin/sed"],
+			["awk", "/usr/bin/awk"],
+			["date", "/bin/date"],
+		] as const) {
+			if (existsSync(path)) symlinkSync(path, join(bin, tool));
+		}
+		writeFileSync(join(repoDir, "scripts", "update.sh"), fakeUpdate);
+		const result = await runPty({
+			argv: ["/bin/bash", join(repoDir, "scripts", "fullrag")],
+			cwd: repoDir,
+			env: env(),
+			steps: [
+				// The menu shows the Update item first; "1" chooses it, and the session takes over.
+				{ expect: "Update (v0.5.0 available)", send: "1\r" },
+				{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+				{ expect: "the new launcher ran", send: "" },
+			],
+		});
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("Update (v0.5.0 available)");
+		expect(result.output).toContain("the new launcher ran");
+		// The update ran with the tag of the cache, and the version changed.
+		expect(read("update-args")).toBe("v0.5.0\n");
+		expect(readFileSync(join(repoDir, "package.json"), "utf8")).toContain('"version": "0.5.0"');
+	}, 30_000);
 });

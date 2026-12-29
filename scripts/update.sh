@@ -8,9 +8,12 @@
 #   scripts/update.sh [<tag>] [--yes]
 #
 # The whole script is functions and the call of main is the last line: bash has read all of it
-# before the merge replaces this file.
+# before the merge replaces this file. The functions shared with the launcher, in
+# scripts/check-update.sh, are sourced at the start, before the merge too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The shared functions: read now, whatever the update does to the files below.
+. scripts/check-update.sh
 
 fail() { printf 'update: %s\n' "$*" >&2; exit 1; }
 
@@ -39,75 +42,6 @@ parse_args() {
 		esac
 		shift
 	done
-}
-
-# --- The latest release ------------------------------------------------------------------------------
-# The tag of the latest published release, from the redirect of the releases page: GitHub answers
-# /releases/latest with a redirect to /releases/tag/<tag> only when a release is published. No API,
-# no token, and nothing about the installation leaves the machine. The repository comes from the
-# origin remote, in the https and ssh forms; not GitHub, no check. FULLRAG_RELEASES_URL overrides
-# the address, for the tests. The menu's update check reuses this function.
-latest_release_tag() {
-	local url="${FULLRAG_RELEASES_URL:-}"
-	if [ -z "$url" ]; then
-		local remote owner_repo owner repository
-		remote="$(git remote get-url origin 2>/dev/null)" || return 1
-		# The https and the ssh forms of a GitHub address.
-		case "$remote" in
-			https://github.com/*) owner_repo="${remote#https://github.com/}" ;;
-			ssh://git@github.com/*) owner_repo="${remote#ssh://git@github.com/}" ;;
-			git@github.com:*) owner_repo="${remote#git@github.com:}" ;;
-			*) return 1 ;;
-		esac
-		owner_repo="${owner_repo%.git}"
-		owner="${owner_repo%%/*}"
-		repository="${owner_repo#*/}"
-		# One owner and one repository, and nothing else in the address.
-		if [ "$repository" = "$owner_repo" ]; then return 1; fi
-		case "$repository" in
-			*/*) return 1 ;;
-		esac
-		if [ -z "$owner" ] || [ -z "$repository" ]; then return 1; fi
-		url="https://github.com/$owner/$repository/releases/latest"
-	fi
-	local redirect release
-	redirect="$(curl --silent --head --max-time 5 --output /dev/null --write-out '%{redirect_url}' "$url")" || return 1
-	# No redirect: no published release, or the check could not reach the address.
-	if [ -z "$redirect" ]; then return 1; fi
-	release="${redirect##*/releases/tag/}"
-	# The redirect is not to a release tag: not published, or a malformed address.
-	if [ "$release" = "$redirect" ]; then return 1; fi
-	[[ "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
-	printf '%s' "$release"
-}
-
-# --- The versions -----------------------------------------------------------------------------------
-
-package_version() {
-	local version
-	version="$(awk -F'"' '/^[[:space:]]*"version":[[:space:]]*"/ { print $4; exit }' package.json)"
-	if [ -z "$version" ]; then fail "could not read the version from package.json"; fi
-	if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-		fail "the version in package.json is not x.y.z"
-	fi
-	printf '%s' "$version"
-}
-
-version_cmp() { # $1 and $2, x.y.z with an optional v: echoes 1, 0 or -1, the first against the second
-	local a="${1#v}" b="${2#v}"
-	local a1 a2 a3 b1 b2 b3
-	a1="${a%%.*}"; a="${a#*.}"; a2="${a%%.*}"; a3="${a#*.}"
-	b1="${b%%.*}"; b="${b#*.}"; b2="${b%%.*}"; b3="${b#*.}"
-	# 10# forces decimal: a field like 08 is not octal.
-	a1=$((10#$a1)) a2=$((10#$a2)) a3=$((10#$a3))
-	b1=$((10#$b1)) b2=$((10#$b2)) b3=$((10#$b3))
-	if [ "$a1" -gt "$b1" ]; then echo 1; return; fi
-	if [ "$a1" -lt "$b1" ]; then echo -1; return; fi
-	if [ "$a2" -gt "$b2" ]; then echo 1; return; fi
-	if [ "$a2" -lt "$b2" ]; then echo -1; return; fi
-	if [ "$a3" -gt "$b3" ]; then echo 1; return; fi
-	if [ "$a3" -lt "$b3" ]; then echo -1; return; fi
-	echo 0
 }
 
 # --- The lock ---------------------------------------------------------------------------------------
@@ -282,7 +216,7 @@ main() {
 		fail "\"$tag\" is not a release tag: it must look like v0.0.0"
 	fi
 
-	current="$(package_version)"
+	current="$(package_version)" || fail "could not read the version from package.json"
 	local ordering
 	ordering="$(version_cmp "$tag" "$current")"
 	if [ "$ordering" = 0 ]; then

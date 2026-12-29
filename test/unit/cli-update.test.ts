@@ -6,11 +6,12 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasPython, repo, runPty } from "../helpers/pty.js";
@@ -74,10 +75,12 @@ fi
 exit 0
 `;
 
-/** The fake curl: the latest-release check of the update, and the snapshot requests. */
+/** The fake curl: it logs every call, answers the latest-release check of the update and the
+ * snapshot requests. */
 const FAKE_CURL = `#!/usr/bin/env bash
 set -uo pipefail
 state="\${FULLRAG_TEST_STATE:?}"
+printf '%s\\n' "$*" >>"$state/curl-args"
 # The latest-release check: a HEAD request, the redirect written out.
 for arg in "$@"; do
 	if [ "$arg" = --head ]; then
@@ -150,6 +153,10 @@ function setup(): void {
 	mkdirSync(join(upstream, "scripts"));
 	copyFileSync(join(repo, "scripts", "update.sh"), join(upstream, "scripts", "update.sh"));
 	copyFileSync(join(repo, "scripts", "snapshot.sh"), join(upstream, "scripts", "snapshot.sh"));
+	copyFileSync(
+		join(repo, "scripts", "check-update.sh"),
+		join(upstream, "scripts", "check-update.sh"),
+	);
 	git(upstream, "add", ".");
 	git(upstream, "commit", "-m", "first release");
 	git(upstream, "tag", "-a", "v0.1.0", "-m", "First release", "-m", "The first notes.");
@@ -355,6 +362,10 @@ describe("the update script", () => {
 		mkdirSync(join(clone, "scripts"));
 		copyFileSync(join(repo, "scripts", "update.sh"), join(clone, "scripts", "update.sh"));
 		copyFileSync(join(repo, "scripts", "snapshot.sh"), join(clone, "scripts", "snapshot.sh"));
+		copyFileSync(
+			join(repo, "scripts", "check-update.sh"),
+			join(clone, "scripts", "check-update.sh"),
+		);
 
 		const result = await update(["v0.10.0", "--yes"], { at: clone });
 		expect(result.code).toBe(0);
@@ -651,6 +662,11 @@ describe("the launcher's update handling", () => {
 			join(fake, "scripts", "fullrag"),
 			readFileSync(join(repo, "scripts", "fullrag"), "utf8"),
 		);
+		// The launcher sources the shared functions: the copy of the repository has them.
+		writeFileSync(
+			join(fake, "scripts", "check-update.sh"),
+			readFileSync(join(repo, "scripts", "check-update.sh"), "utf8"),
+		);
 		writeFileSync(
 			join(fake, "scripts", "update.sh"),
 			'#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >"$UPDATE_LOG"\nif [ -n "$FAKE_UPDATE_EXIT" ]; then exit "$FAKE_UPDATE_EXIT"; fi\nexit 0\n',
@@ -733,5 +749,328 @@ describe("the launcher's update handling", () => {
 		expect(existsSync(join(dir, "docker-log"))).toBe(true);
 		expect(result.code).toBe(1);
 		expect(result.output).toContain("The service is not running");
+	});
+});
+
+describe("the update check and its cache", () => {
+	/**
+	 * A repository of its own for the check tests: the fake tools, the state folder, and a small
+	 * git repository with the given origin, package.json and the real shared functions.
+	 */
+	function checkSetup(origin: string): string {
+		state = join(dir, "state");
+		bin = join(dir, "bin");
+		mkdirSync(state);
+		mkdirSync(bin);
+		writeTool("curl", FAKE_CURL);
+		const at = join(dir, "check");
+		mkdirSync(at);
+		git(at, "init");
+		git(at, "symbolic-ref", "HEAD", "refs/heads/main");
+		git(at, "config", "user.name", "Test");
+		git(at, "config", "user.email", "test@example.com");
+		git(at, "remote", "add", "origin", origin);
+		writeFileSync(join(at, "package.json"), PACKAGE("0.1.0"));
+		mkdirSync(join(at, "scripts"));
+		copyFileSync(join(repo, "scripts", "check-update.sh"), join(at, "scripts", "check-update.sh"));
+		return at;
+	}
+
+	/** Runs bash with the real shared functions sourced, in the repository of the test. */
+	function runCheck(
+		at: string,
+		code: string,
+		env: Record<string, string> = {},
+	): Promise<RunResult> {
+		return new Promise((resolveRun, rejectRun) => {
+			const child = spawn("/bin/bash", ["-c", `. "${at}/scripts/check-update.sh"; ${code}`], {
+				cwd: at,
+				env: {
+					PATH: `${bin}:${process.env.PATH ?? ""}`,
+					HOME: dir,
+					FULLRAG_TEST_STATE: state,
+					...env,
+				},
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+			let output = "";
+			child.stdout.on("data", (chunk) => (output += String(chunk)));
+			child.stderr.on("data", (chunk) => (output += String(chunk)));
+			child.on("error", rejectRun);
+			child.on("close", (code) => resolveRun({ code: code ?? -1, output }));
+			child.stdin.end();
+		});
+	}
+
+	const cacheFile = (at: string): string => join(at, ".git", "fullrag-update");
+	const curlCalls = (): string[] => {
+		if (!existsSync(join(state, "curl-args"))) return [];
+		return readFileSync(join(state, "curl-args"), "utf8").split("\n").filter(Boolean);
+	};
+
+	it("checks once, writes the time and the tag to the cache, and does not ask again the same day", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(
+			join(state, "latest-redirect"),
+			"https://github.com/wpdas/full-rag/releases/tag/v0.5.0\n",
+		);
+		const first = await runCheck(at, "check_for_update");
+		expect(first.code).toBe(0);
+		// One request, and the cache holds the time of the attempt and the tag, written whole:
+		// no temp file is left behind.
+		expect(curlCalls()).toHaveLength(1);
+		const cache = readFileSync(cacheFile(at), "utf8").split("\n");
+		expect(cache[0]).toMatch(/^[0-9]+$/);
+		expect(cache[1]).toBe("v0.5.0");
+		const leftover = readdirSync(join(at, ".git")).filter((name) =>
+			name.startsWith("fullrag-update.tmp"),
+		);
+		expect(leftover).toEqual([]);
+		// The second check of the day does not ask again: the cache says the attempt was made.
+		const second = await runCheck(at, "check_for_update");
+		expect(second.code).toBe(0);
+		expect(curlCalls()).toHaveLength(1);
+	});
+
+	it("waits a day between attempts: the last second that waits and the first that asks", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		// The clock is fixed, so the boundary is exact: one second under a day waits, one second
+		// over it asks.
+		writeTool("date", "#!/usr/bin/env bash\nprintf '%s\\n' 1700000000\n");
+		writeFileSync(cacheFile(at), `${1_700_000_000 - 86_399}\nv0.4.0\n`);
+		await runCheck(at, "check_for_update");
+		expect(curlCalls()).toHaveLength(0);
+		writeFileSync(cacheFile(at), `${1_700_000_000 - 86_400}\nv0.4.0\n`);
+		await runCheck(at, "check_for_update");
+		expect(curlCalls()).toHaveLength(1);
+		// The cache is refreshed with the new attempt.
+		expect(readFileSync(cacheFile(at), "utf8").split("\n")[0]).toBe("1700000000");
+	});
+
+	it("records the attempt even when it fails: offline waits a day too", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-fails"), "");
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		// The attempt happened, failed, and the cache says so: the tag is empty, the time is there.
+		expect(curlCalls()).toHaveLength(1);
+		const cache = readFileSync(cacheFile(at), "utf8").split("\n");
+		expect(cache[0]).toMatch(/^[0-9]+$/);
+		expect(cache[1]).toBe("");
+		// The same day: no new attempt.
+		await runCheck(at, "check_for_update");
+		expect(curlCalls()).toHaveLength(1);
+	});
+
+	it("turns off with UPDATE_CHECK=false, read from .env or from the environment", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(
+			join(state, "latest-redirect"),
+			"https://github.com/wpdas/full-rag/releases/tag/v0.5.0\n",
+		);
+		// In .env, read as snapshot.sh reads it — never sourced:
+		writeFileSync(join(at, ".env"), "UPDATE_CHECK=false\n");
+		const fromEnvFile = await runCheck(at, "check_for_update");
+		expect(fromEnvFile.code).toBe(0);
+		expect(curlCalls()).toHaveLength(0);
+		// Or in the environment:
+		const fromEnv = await runCheck(at, "check_for_update", { UPDATE_CHECK: "false" });
+		expect(fromEnv.code).toBe(0);
+		expect(curlCalls()).toHaveLength(0);
+		// With it off nothing is written: the menu shows no Update item.
+		expect(existsSync(cacheFile(at))).toBe(false);
+	});
+
+	it("makes no request when the origin is not GitHub", async () => {
+		// The installation's origin is a local path — not GitHub.
+		const at = checkSetup(join(dir, "origin.git"));
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(0);
+		// The cache says the attempt was made, with no tag: the menu shows no Update item.
+		const cache = readFileSync(cacheFile(at), "utf8").split("\n");
+		expect(cache[1]).toBe("");
+	});
+
+	it.each([
+		["https://github.com/wpdas/full-rag.git", "https://github.com/wpdas/full-rag/releases/latest"],
+		["https://github.com/wpdas/full-rag", "https://github.com/wpdas/full-rag/releases/latest"],
+		["git@github.com:wpdas/full-rag.git", "https://github.com/wpdas/full-rag/releases/latest"],
+		[
+			"ssh://git@github.com/wpdas/full-rag.git",
+			"https://github.com/wpdas/full-rag/releases/latest",
+		],
+	])("builds the releases URL from the origin %j", async (remote, url) => {
+		const at = checkSetup(remote);
+		writeFileSync(join(state, "latest-redirect"), "https://example.invalid/releases/tag/v0.5.0\n");
+		await runCheck(at, "check_for_update");
+		const calls = curlCalls();
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toContain(` ${url}`);
+	});
+
+	it("the request holds no identifying data: the fixed flags and the releases URL only", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(
+			join(state, "latest-redirect"),
+			"https://github.com/wpdas/full-rag/releases/tag/v0.5.0\n",
+		);
+		await runCheck(at, "check_for_update");
+		// One request, exactly the flags of the check and the URL of the releases page: no API,
+		// no token, nothing about the installation — no version, no host, no query.
+		const calls = curlCalls();
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toBe(
+			"--silent --head --max-time 5 --output /dev/null --write-out %{redirect_url} https://github.com/wpdas/full-rag/releases/latest",
+		);
+		expect(calls[0]).not.toContain("0.1.0");
+		expect(calls[0]).not.toContain(hostname());
+		expect(calls[0]).not.toContain("?");
+	});
+
+	it("nothing waits when the server hangs", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		// The curl that hangs: it starts, says so, and sleeps — longer than any wait the caller
+		// could make. The real curl is bounded by --max-time 5; the fake ignores it, so the hang
+		// is visible.
+		writeTool(
+			"curl",
+			`#!/usr/bin/env bash\nprintf '%s\\n' started >>"$FULLRAG_TEST_STATE/curl-args"\nsleep 5\nexit 22\n`,
+		);
+		// The launch the session does: the check in the background, every descriptor on
+		// /dev/null. The caller leaves at once; the check hangs alone, bounded by its own curl.
+		const start = Date.now();
+		const child = spawn(
+			"/bin/bash",
+			[
+				"-c",
+				`. "${at}/scripts/check-update.sh"; ( check_for_update ) </dev/null >/dev/null 2>&1 &`,
+			],
+			{
+				cwd: at,
+				env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: dir, FULLRAG_TEST_STATE: state },
+				stdio: "ignore",
+			},
+		);
+		const closed = await new Promise<number | null>((done) => child.on("close", done));
+		const elapsed = Date.now() - start;
+		expect(closed).toBe(0);
+		// The caller did not wait for the hang: 5 s of sleep and it left in a fraction of a
+		// second.
+		expect(elapsed).toBeLessThan(2000);
+		// The check did start, and hung: curl said so before sleeping.
+		await waitUntil(() => existsSync(join(state, "curl-args")), "the check to start");
+		expect(readFileSync(join(state, "curl-args"), "utf8")).toContain("started");
+	});
+});
+
+describe("the launcher's menu round reads the update cache", () => {
+	/**
+	 * A temporary repository with a copy of the real launcher, a git dir holding the cache of the
+	 * given tag (null: no cache), a fake docker that says the service is up and logs every call,
+	 * and a fake curl that logs if it is ever called.
+	 */
+	function roundFake(cacheTag: string | null, name: string): string {
+		const fake = join(dir, name);
+		mkdirSync(join(fake, "scripts"), { recursive: true });
+		mkdirSync(join(fake, "bin"));
+		writeFileSync(
+			join(fake, "scripts", "fullrag"),
+			readFileSync(join(repo, "scripts", "fullrag"), "utf8"),
+		);
+		writeFileSync(
+			join(fake, "scripts", "check-update.sh"),
+			readFileSync(join(repo, "scripts", "check-update.sh"), "utf8"),
+		);
+		writeFileSync(join(fake, "package.json"), PACKAGE("0.1.0"));
+		git(fake, "init");
+		git(fake, "symbolic-ref", "HEAD", "refs/heads/main");
+		git(fake, "config", "user.name", "Test");
+		git(fake, "config", "user.email", "test@example.com");
+		if (cacheTag !== null) {
+			writeFileSync(join(fake, ".git", "fullrag-update"), `1700000000\n${cacheTag}\n`);
+		}
+		writeTool(
+			"docker",
+			`#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$DOCKER_LOG"
+cmd="\${1:-}"
+[ "$#" -gt 0 ] && shift
+if [ "$cmd" = compose ]; then
+	case "\${1:-}" in
+		ps) echo container; exit 0 ;;
+		exec) exit 0 ;;
+	esac
+fi
+if [ "$cmd" = inspect ]; then printf 'true'; exit 0; fi
+exit 0
+`,
+			join(fake, "bin"),
+		);
+		writeTool(
+			"curl",
+			`#!/usr/bin/env bash\nprintf '%s\\n' "$*" >>"$CURL_LOG"\nexit 22\n`,
+			join(fake, "bin"),
+		);
+		return fake;
+	}
+
+	function runRound(fake: string, args: string[]): Promise<RunResult> {
+		return new Promise((resolveRun, rejectRun) => {
+			const child = spawn("/bin/bash", [join(fake, "scripts", "fullrag"), ...args], {
+				cwd: fake,
+				env: {
+					PATH: `${join(fake, "bin")}:${process.env.PATH ?? ""}`,
+					HOME: dir,
+					DOCKER_LOG: join(fake, "docker-log"),
+					CURL_LOG: join(fake, "curl-log"),
+					FULLRAG_SESSION: "1",
+				},
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+			let output = "";
+			child.stdout.on("data", (chunk) => (output += String(chunk)));
+			child.stderr.on("data", (chunk) => (output += String(chunk)));
+			child.on("error", rejectRun);
+			child.on("close", (code) => resolveRun({ code: code ?? -1, output }));
+			child.stdin.end();
+		});
+	}
+
+	const roundDocker = (fake: string): string => readFileSync(join(fake, "docker-log"), "utf8");
+	const roundCurl = (fake: string): string | undefined =>
+		existsSync(join(fake, "curl-log")) ? readFileSync(join(fake, "curl-log"), "utf8") : undefined;
+
+	it("passes the newer cached tag to the program, and makes no request", async () => {
+		const fake = roundFake("v0.5.0", "round-newer");
+		const result = await runRound(fake, []);
+		expect(result.code).toBe(0);
+		// The program was run with FULLRAG_UPDATE: the menu shows the Update item with it.
+		expect(roundDocker(fake)).toContain("-e FULLRAG_UPDATE=v0.5.0");
+		expect(roundCurl(fake)).toBeUndefined();
+	});
+
+	it.each([
+		["the installed version", "v0.1.0"],
+		["an older version", "v0.0.9"],
+		["a malformed tag", "v1.2"],
+		["a tag without the v", "0.5.0"],
+		["an empty tag, as an offline check leaves", ""],
+		["no cache", null],
+	])("passes no tag with %s", async (_label, cacheTag) => {
+		const fake = roundFake(cacheTag, `round-${cacheTag ?? "none"}`);
+		const result = await runRound(fake, []);
+		expect(result.code).toBe(0);
+		expect(roundDocker(fake)).not.toContain("FULLRAG_UPDATE");
+		expect(roundCurl(fake)).toBeUndefined();
+	});
+
+	it("reads no cache for a one-shot command, and makes no request", async () => {
+		const fake = roundFake("v0.5.0", "round-oneshot");
+		const result = await runRound(fake, ["keys", "list"]);
+		expect(result.code).toBe(0);
+		expect(roundDocker(fake)).not.toContain("FULLRAG_UPDATE");
+		expect(roundCurl(fake)).toBeUndefined();
 	});
 });

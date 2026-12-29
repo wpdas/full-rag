@@ -371,6 +371,20 @@ describe("the launcher", () => {
 		expect(readState("clipboard")).toBe("frag_a");
 	});
 
+	it("makes no request for the update check: a one-shot command never checks", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool(
+			"curl",
+			`#!/usr/bin/env bash\nprintf '%s\\n' "$*" >>"$FULLRAG_TEST_STATE/curl-args"\nexit 22\n`,
+		);
+		touch("running");
+		const result = await runLauncher(["keys", "list"], { stdin: "" });
+		expect(result.code).toBe(0);
+		// The one-shot path has no menu to offer the update to: no request was made. Only the
+		// session checks, in the background, and `fullrag update`, which asks directly.
+		expect(stateExists("curl-args")).toBe(false);
+	}, 30_000);
+
 	it("uses no here-string or here-document, which bash before 5.1 writes to a file", () => {
 		const script = readFileSync(launcher, "utf8");
 		// The check works: the script is read, and holds the process substitution used instead.

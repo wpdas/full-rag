@@ -76,10 +76,12 @@ exits 1.
 `fullrag` alone on a terminal is a session: the menu comes back after every action —
 `Press Enter to go back to the menu` — and ends only with Quit, q or Esc in the menu, or Ctrl+D
 at the pause (exit 0), Ctrl+C (exit 130), or a TERM or HUP signal (143, 129). Esc or q in a list of keys (Rotate, Revoke) shows the
-menu again at once, with no pause. Every round runs the launcher again, fresh, so the delivery of a
-new key is the same one action has; the screen is cleared before the title, and what was on the
-screen before the session goes to the scrollback, never erased. `fullrag <command>`, and `fullrag`
-without a terminal, do not change: one action, the same output and the same exit codes.
+menu again at once, with no pause. The Update item — when a new release is cached, see
+[Update](#update) — runs the update from the session before the menu comes back. Every round runs
+the launcher again, fresh, so the delivery of a new key is the same one action has; the screen is
+cleared before the title, and what was on the screen before the session goes to the scrollback,
+never erased. `fullrag <command>`, and `fullrag` without a terminal, do not change: one action, the
+same output and the same exit codes.
 
 ### `keys create`
 
@@ -150,6 +152,45 @@ need Qdrant nor the rest of the configuration.
 
 Skips confirmations. Without a terminal, the commands that confirm (`rotate --finish`,
 `rotate --cancel`, `revoke`) require it.
+
+## Update
+
+```bash
+fullrag update [<tag>] [--yes]
+```
+
+Takes the installation to `<tag>` — the latest published release when it is omitted — and brings the
+service up on it. The update is one script on the host, `scripts/update.sh`: it refuses, changing
+nothing, a tag that does not look like `v0.0.0`, one not newer than the installed version, tracked
+files changed, HEAD not an ancestor of the tag, or another update running (a lock in the git dir; a
+stale one is taken over). It then backs up the collection and the keys strictly — a backup that is
+not whole fails, a missing keys file is fine — shows the releases in between, oldest first, their
+titles and notes (clean of control characters: they are text from the network), and the settings in
+the new `.env.example` that the current one does not have, and asks
+`Update to vX? A backup is saved first. [y/N]` — the default is no; `--yes` answers it, and without
+a terminal it is required. The repository goes to the tag by a fast-forward merge, the image is
+rebuilt while the old service runs, and the new one is brought up with a bounded wait on its
+healthcheck. Any failure or interruption after the merge goes back to the old version, with the
+service up again; if the way back fails too, the commands to do it by hand are printed. A release
+that needs new settings or a reindex is not refused: it is shown before the question. `.env` and the
+volumes are never written, and `docker compose down -v` never runs.
+
+The menu offers the update: the session checks for a new release once at its start, in the
+background, every descriptor on `/dev/null`, so nothing waits — at most one attempt a day, also when
+it failed. The check is the redirect of the releases page — `https://github.com/<owner>/<repo>/releases/latest` —
+which GitHub answers only when a release is published: no API, no token, nothing about the
+installation, and no identifying data in the request. The repository comes from the origin remote,
+in the https and ssh forms; not GitHub, no check. `UPDATE_CHECK=false` in `.env` turns it off; the
+setting is read by the command only, never by the service.
+
+The result is cached in the git dir (`fullrag-update`), written atomically. When the cached tag is
+newer than the installed one, the menu shows `Update (vX available)` as its first item — described
+`see what changed and install it`, with the selection still starting at `Create keys` — and choosing
+it runs the update from the session: the launcher runs `scripts/update.sh <tag>`, pauses, and when
+the version changed runs the new launcher in place of the session, so the session goes on with the
+new version; otherwise the menu comes back. The menu rounds read the cache and never ask, so the
+item appears at the next round when the check has just ended. No other command checks:
+`fullrag update` asks directly and shows the error when offline.
 
 ## Backups and restore
 

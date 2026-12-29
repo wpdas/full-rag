@@ -97,6 +97,12 @@ the keys file beside it; `make restore FILE=backups/<name>.snapshot` puts the co
 `make restore-keys FILE=backups/keys_<date>.json` puts the keys back. The documents and the keys are
 backed up and restored apart.
 
+**Updating.** `fullrag update` takes the installation to a new release: a backup of the collection and
+the keys first, the releases in between shown with their notes and the new settings, the image rebuilt
+while the old service runs, and the previous version back if anything fails. The `fullrag` menu offers
+the update when a new release is out; the check is one request a day, in the background, and
+`UPDATE_CHECK=false` in `.env` turns it off. See the [command reference](docs/CLI.md).
+
 **Production.** Each API key may make 300 requests per minute; change it with `RATE_LIMIT_PER_MINUTE`, and
 make bulk scripts wait when they get a 429. The `fullrag` command manages the API keys kept as hashes
 in a file — `KEYS_FILE`, `data/keys.json` by default — that the service rereads without a restart;
