@@ -6,17 +6,53 @@
 # bash 3.2 (macOS) and Linux; the POSIX tools only. No jq, no new dependency.
 
 # The value of a variable: environment first, then .env, then the default. The reading snapshot.sh
-# does: .env is read with sed, never sourced.
+# does: .env is read with sed, never sourced. Spaces around the = are allowed, as Compose allows
+# them when it reads .env.
+# Every tool here is guarded: the round of a session reads this with a PATH of its own, and the
+# terminal must never see an error of the update machinery.
 setting() {
 	local value="${!1:-}"
-	if [ -z "$value" ] && [ -f .env ]; then value="$(sed -n "s/^$1=//p" .env | tail -n 1)"; fi
+	if [ -z "$value" ] && [ -f .env ]; then
+		value="$(
+			sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env 2>/dev/null |
+				tail -n 1 2>/dev/null
+		)"
+	fi
 	printf '%s' "${value:-${2:-}}"
 }
 
-# UPDATE_CHECK=false in .env — or in the environment — turns the background check off. The service
-# never reads it: only the command does, so config.ts does not read it either.
+# UPDATE_CHECK in .env — or in the environment — turns the background check off: false, 0, no and
+# off, in any case. The value is read as Compose reads it: quotes, spaces around it, a trailing
+# comment and CR are accepted. The service never reads it: only the command does, so config.ts
+# does not read it either.
 update_check_enabled() {
-	[ "$(setting UPDATE_CHECK true)" != false ]
+	local value
+	value="$(setting UPDATE_CHECK true)"
+	# The value is read as Compose reads it: CR and spaces around it removed, a quoted value
+	# loses its quotes, an unquoted one loses a trailing comment. A tool missing degrades to
+	# the default — on — and prints nothing.
+	value="$(
+		printf '%s' "$value" |
+			tr -d '\r' 2>/dev/null |
+			sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' 2>/dev/null
+	)"
+	case "$value" in
+		'"'*)
+			value="$(printf '%s' "$value" | sed -e 's/^"//' -e 's/"$//' 2>/dev/null)"
+			;;
+		"'"*)
+			value="$(printf '%s' "$value" | sed -e "s/^'//" -e "s/'$//" 2>/dev/null)"
+			;;
+		*)
+			# Not quoted: a trailing comment is not part of the value.
+			value="$(printf '%s' "$value" | sed -e 's/[[:space:]]*#.*$//' 2>/dev/null)"
+			;;
+	esac
+	value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' 2>/dev/null)"
+	case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]' 2>/dev/null)" in
+		false | 0 | no | off) return 1 ;;
+	esac
+	return 0
 }
 
 # --- The latest release ------------------------------------------------------------------------------
@@ -53,7 +89,8 @@ latest_release_tag() {
 		url="https://github.com/$owner/$repository/releases/latest"
 	fi
 	local redirect release
-	redirect="$(curl --silent --head --max-time 5 --output /dev/null --write-out '%{redirect_url}' "$url")" || return 1
+	# --disable first: a ~/.curlrc could break the check or send credentials with it.
+	redirect="$(curl --disable --silent --head --max-time 5 --output /dev/null --write-out '%{redirect_url}' "$url")" || return 1
 	# No redirect: no published release, or the check could not reach the address.
 	if [ -z "$redirect" ]; then return 1; fi
 	release="${redirect##*/releases/tag/}"
@@ -97,7 +134,9 @@ version_cmp() { # $1 and $2, x.y.z with an optional v: echoes 1, 0 or -1, the fi
 # The last check in the git dir (`git rev-parse --git-path fullrag-update`): the time of the last
 # attempt and the tag it found, empty when there is none, written atomically. At most one attempt
 # a day, also when it failed; UPDATE_CHECK=false turns the check off. The menu rounds read the
-# cache and never ask; the session checks once, in the background, at its start.
+# cache and never ask; the session checks once, in the background, at its start. A failed check
+# keeps the tag the cache knew and renews only the time: offline, the menu still shows the update
+# it knows, and shows none when there is none known.
 
 update_cache_file() { # the path of the cache; fails when there is no git dir
 	git rev-parse --git-path fullrag-update 2>/dev/null
@@ -107,10 +146,15 @@ update_cache_write() { # $1 = the time of the attempt, $2 = the tag found: writt
 	local file tmp
 	file="$(update_cache_file)" || return 1
 	tmp="$file.tmp.$$"
-	{
+	if {
 		printf '%s\n' "$1"
 		printf '%s\n' "$2"
-	} >"$tmp" && mv -f "$tmp" "$file"
+	} >"$tmp" && mv -f "$tmp" "$file"; then
+		return 0
+	fi
+	# The write failed: nothing of the attempt is left behind.
+	rm -f "$tmp"
+	return 1
 }
 
 cached_update_tag() { # the tag of the last check; empty when there is none or no cache
@@ -121,17 +165,60 @@ cached_update_tag() { # the tag of the last check; empty when there is none or n
 	printf '%s' "$tag"
 }
 
+# The age of the check lock, in seconds: 0 when it cannot be read. The modification time is asked
+# of three tools, in order, and the first that answers with a number wins — as the update's lock
+# does (a different lock, in a different file: the two never mix).
+lock_age_seconds() { # $1 = the lock dir
+	local t now
+	now="$(date +%s)"
+	for t in "$(date -r "$1" +%s 2>/dev/null || true)" \
+		"$(stat -f %m "$1" 2>/dev/null || true)" \
+		"$(stat -c %Y "$1" 2>/dev/null || true)"; do
+		case "$t" in
+			"" | *[!0-9]*) ;;
+			*)
+				printf '%s' "$((now - t))"
+				return 0
+				;;
+		esac
+	done
+	printf '%s' 0
+}
+
 check_for_update() { # the check itself: never fails, never waits longer than curl's --max-time
 	update_check_enabled || return 0
-	local file now last tag=""
+	local file now last old_tag tag lock
 	file="$(update_cache_file)" || return 0
 	now="$(date +%s)"
 	last="$(sed -n '1p' "$file" 2>/dev/null || true)"
-	case "$last" in "" | *[!0-9]*) last=0 ;; esac
+	case "$last" in
+		"" | *[!0-9]*) last=0 ;;
+		# 10# forces decimal: a cached time like 0899 is not octal.
+		*) last=$((10#$last)) ;;
+	esac
+	# A time in the future — a clock that went back, or a hand-edited cache — counts as never:
+	# the check runs.
+	if [ "$last" -gt "$now" ]; then last=0; fi
 	if [ "$((now - last))" -lt 86400 ]; then return 0; fi
-	# The attempt: the redirect request of latest_release_tag. The time is written whatever the
-	# result, so a failed check also waits a day.
+	# One check at a time, even with several sessions open at once: an mkdir lock beside the
+	# cache, taken over when it is older than a minute. Without the lock, no request.
+	lock="${file}-check.lock"
+	if ! mkdir "$lock" 2>/dev/null; then
+		if [ "$(lock_age_seconds "$lock")" -le 60 ]; then return 0; fi
+		rm -rf "$lock"
+		mkdir "$lock" 2>/dev/null || return 0
+	fi
+	# The attempt is recorded BEFORE the request: the time of this attempt and the tag of the
+	# last one, so a failed check keeps the update it knows and renews only the time — and if
+	# the cache cannot be written, no request is made at all.
+	old_tag="$(cached_update_tag 2>/dev/null || true)"
+	if ! update_cache_write "$now" "$old_tag"; then
+		rmdir "$lock" 2>/dev/null || true
+		return 0
+	fi
 	tag="$(latest_release_tag 2>/dev/null || true)"
-	update_cache_write "$now" "$tag" || true
+	# A tag found replaces the old one; a failed check keeps it, as above.
+	if [ -n "$tag" ]; then update_cache_write "$now" "$tag" || true; fi
+	rmdir "$lock" 2>/dev/null || true
 	return 0
 }

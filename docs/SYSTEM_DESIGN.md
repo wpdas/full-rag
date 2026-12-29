@@ -227,12 +227,15 @@ prints it for the operator when the files are half updated), with the service up
 back's commands run in their own process group, where the terminal's signals do not reach — a second
 Ctrl+C cannot cancel the compose that brings the service back — and the image of the running service
 is tagged back, so the service comes up without the registry; `.env` and the volumes are never
-written. The check for a new release is the redirect of the GitHub releases page — published
-releases only, no API, no token, nothing about the installation leaving the machine — made at most
-once a day by the menu session alone, in the background with every descriptor on `/dev/null`, and
-cached in the git dir; `UPDATE_CHECK=false` turns it off. When the cached tag is newer than the
-installed one, the menu shows the Update item first — choosing it answers a reserved exit code the
-session reads — and the session runs the update, then execs the new launcher in place of itself.
+written. It needs git and curl besides Docker. The check for a new release is the redirect of the
+GitHub releases page — published releases only, no API, no token, nothing about the installation
+leaving the machine, and no check at all from an origin whose address holds a token — made at most
+once a day by the menu session alone, one request even with several sessions open at once (an
+`mkdir` lock beside the cache), in the background with every descriptor on `/dev/null`, and cached in
+the git dir; `UPDATE_CHECK=false` turns it off, and hides the cached item too. When the cached tag
+is newer than the installed one, the menu shows the Update item first — choosing it answers a
+reserved exit code the session reads — and the session runs the update, then execs the new launcher
+in place of itself.
 The script and the launcher are read before the update replaces them: the script is functions with
 its call last, and the session's post-update code is a function parsed before its loop.
 

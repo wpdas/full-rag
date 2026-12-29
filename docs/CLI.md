@@ -160,17 +160,18 @@ fullrag update [<tag>] [--yes]
 ```
 
 Takes the installation to `<tag>` — the latest published release when it is omitted — and brings the
-service up on it. The update is one script on the host, `scripts/update.sh`: it refuses, changing
-nothing, a tag that does not look like `v0.0.0`, one not newer than the installed version, tracked
-files changed, HEAD not an ancestor of the tag, or another update running (a lock in the git dir; a
-stale one without a record is taken over, and a stale one holding the record of the last update says
-it did not finish — the machine went down mid-update — and prints the two ways out). It then backs up
-the collection and the keys strictly — a backup that is not whole fails, a missing keys file is fine —
-shows the releases in between, oldest first, their titles and notes (clean of control characters: they
-are text from the network), and the settings in the new `.env.example` that the current one does not
-have, and asks `Update to vX? A backup is saved first. [y/N]` — the default is no; `--yes` answers it,
-and without a terminal it is required. The repository goes to the tag by a fast-forward merge, the
-image is rebuilt while the old service runs, and the new one is brought up with a bounded wait on its
+service up on it; it needs git and curl besides Docker. The update is one script on the host,
+`scripts/update.sh`: it refuses, changing nothing, a tag that does not look like `v0.0.0`, one not
+newer than the installed version, tracked files changed, HEAD not an ancestor of the tag, or another
+update running (a lock in the git dir; a stale one without a record is taken over, and a stale one
+holding the record of the last update says it did not finish — the machine went down mid-update — and
+prints the two ways out). It then shows the releases in between, oldest first, their titles and notes
+(clean of control characters: they are text from the network), and the settings in the new
+`.env.example` that the current one does not have, and asks `Update to vX? A backup is saved first.
+[y/N]` — the default is no; `--yes` answers it, and without a terminal it is required. After the
+answer comes the backup: the collection and the keys, strictly — a backup that is not whole fails, a
+missing keys file is fine. Then the repository goes to the tag by a fast-forward merge, the image is
+rebuilt while the old service runs, and the new one is brought up with a bounded wait on its
 healthcheck. Any failure or interruption after the merge goes back to the old version, with the
 service up again: the way back's commands run where the terminal's signals do not reach — a second
 Ctrl+C cannot stop it — the code is verified back before the service, and the image of the running
@@ -181,20 +182,28 @@ written, and `docker compose down -v` never runs.
 
 The menu offers the update: the session checks for a new release once at its start, in the
 background, every descriptor on `/dev/null`, so nothing waits — at most one attempt a day, also when
-it failed. The check is the redirect of the releases page — `https://github.com/<owner>/<repo>/releases/latest` —
-which GitHub answers only when a release is published: no API, no token, nothing about the
-installation, and no identifying data in the request. The repository comes from the origin remote,
-in the https and ssh forms; not GitHub, no check. `UPDATE_CHECK=false` in `.env` turns it off; the
-setting is read by the command only, never by the service.
+it failed, and one request even with several sessions open at once (an `mkdir` lock beside the
+cache; without it, no request; the attempt is written before the request, so a cache that cannot be
+written makes none either). The check is the redirect of the releases page —
+`https://github.com/<owner>/<repo>/releases/latest` — which GitHub answers only when a release is
+published: no API, no token, nothing about the installation, and no identifying data in the request;
+`curl --disable` reads no `~/.curlrc` that could break it or send credentials. The repository comes
+from the origin remote, in the https and ssh forms; not GitHub — nor an address that holds a token —
+no check. `UPDATE_CHECK=false` in `.env` turns it off — also `0`, `no` or `off`, in any case, and
+quotes, spaces, a trailing comment and CR, as Compose reads them — and hides the item the cache
+already holds; the setting is read by the command only, never by the service.
 
-The result is cached in the git dir (`fullrag-update`), written atomically. When the cached tag is
-newer than the installed one, the menu shows `Update (vX available)` as its first item — described
-`see what changed and install it`, with the selection still starting at `Create keys` — and choosing
-it runs the update from the session: the launcher runs `scripts/update.sh <tag>`, pauses, and when
-the version changed runs the new launcher in place of the session, so the session goes on with the
-new version; otherwise the menu comes back. The menu rounds read the cache and never ask, so the
-item appears at the next round when the check has just ended. No other command checks:
-`fullrag update` asks directly and shows the error when offline.
+The result is cached in the git dir (`fullrag-update`), written atomically. A failed check renews
+only the time: the update the cache knows stays known — offline, the menu still shows it — and when
+nothing was known, none is shown. When the cached tag is newer than the installed one, the menu shows
+`Update (vX available)` as its first item — described `see what changed and install it`, with the
+selection still starting at `Create keys` — and choosing it runs the update from the session: the
+launcher runs `scripts/update.sh <tag>`, pauses, and when the version changed runs the new launcher
+in place of the session, so the session goes on with the new version; otherwise the menu comes back.
+A cancelled or failed update brings the menu back too; when the cache changed under the round and
+the version is no longer known, the session says so and pauses. The menu rounds read the cache and
+never ask, so the item appears at the next round when the check has just ended. No other command
+checks: `fullrag update` asks directly and shows the error when offline.
 
 ## Backups and restore
 

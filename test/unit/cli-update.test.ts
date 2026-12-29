@@ -660,6 +660,42 @@ describe("the update script", () => {
 		expect(control).toEqual([]);
 	});
 
+	it("removes the C1 controls even when one match ends where the next begins", async () => {
+		setup();
+		// The fourth release: the notes hold the bytes C2 C2 9B 9B. In them, one pass of the
+		// removal takes the second sequence and leaves C2 9B — itself a C1 control — behind:
+		// the removal must repeat until nothing changes.
+		writeFileSync(join(upstream, "package.json"), PACKAGE("0.4.0"));
+		writeFileSync(
+			join(dir, "notes.bin"),
+			Buffer.from([
+				// "Fourth release\n"
+				0x46, 0x6f, 0x75, 0x72, 0x74, 0x68, 0x20, 0x72, 0x65, 0x6c, 0x65, 0x61, 0x73, 0x65, 0x0a,
+				// C2 C2 9B 9B
+				0xc2, 0xc2, 0x9b, 0x9b,
+				// "tail\n"
+				0x74, 0x61, 0x69, 0x6c, 0x0a,
+			]),
+		);
+		git(upstream, "add", ".");
+		git(upstream, "commit", "-m", "fourth release");
+		git(upstream, "tag", "-a", "v0.4.0", "-F", join(dir, "notes.bin"));
+		git(upstream, "push", "--quiet", "origin", "HEAD", "v0.4.0");
+		const result = await update(["v0.4.0", "--yes"]);
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("Fourth release");
+		// The notes around the sequence stay, and none of its bytes reaches the terminal.
+		expect(result.output).toContain("tail");
+		expect(result.output).not.toContain("\u009b");
+		const control = [...result.output].filter((character) => {
+			const code = character.codePointAt(0) ?? 0;
+			return (
+				(code < 32 || code === 127 || (code >= 128 && code <= 159)) && code !== 9 && code !== 10
+			);
+		});
+		expect(control).toEqual([]);
+	});
+
 	it("updates to the latest release when no tag is given", async () => {
 		setup();
 		writeFileSync(join(state, "latest-redirect"), "https://example.invalid/releases/tag/v0.3.0\n");
@@ -1364,6 +1400,159 @@ describe("the update check and its cache", () => {
 		expect(existsSync(cacheFile(at))).toBe(false);
 	});
 
+	it.each([
+		["UPDATE_CHECK=false", false],
+		["UPDATE_CHECK=FALSE", false],
+		["UPDATE_CHECK=False", false],
+		["UPDATE_CHECK=0", false],
+		["UPDATE_CHECK=no", false],
+		["UPDATE_CHECK=NO", false],
+		["UPDATE_CHECK=off", false],
+		["UPDATE_CHECK=OFF", false],
+		['UPDATE_CHECK="false"', false],
+		["UPDATE_CHECK='false'", false],
+		['UPDATE_CHECK="OFF"', false],
+		["UPDATE_CHECK=false # turn the check off", false],
+		["UPDATE_CHECK=off # even with a comment", false],
+		["UPDATE_CHECK = false", false],
+		["UPDATE_CHECK= false", false],
+		["UPDATE_CHECK=false ", false],
+		["UPDATE_CHECK=false\r", false],
+		["UPDATE_CHECK=true", true],
+		["UPDATE_CHECK=1", true],
+		["UPDATE_CHECK=yes", true],
+		["UPDATE_CHECK=on", true],
+		["UPDATE_CHECK=TRUE", true],
+		["UPDATE_CHECK=0no", true],
+	])("reads the line %j as %s", async (line, enabled) => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(at, ".env"), `${line}\n`);
+		const result = await runCheck(at, "update_check_enabled && printf on || printf off");
+		expect(result.code).toBe(0);
+		expect(result.output.trim()).toBe(enabled ? "on" : "off");
+	});
+
+	it("keeps the known tag when the check fails: offline, the update it knows still shows", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-fails"), "");
+		// The clock is fixed: the cache knows v0.5.0 from two days ago.
+		writeTool("date", "#!/usr/bin/env bash\nprintf '%s\\n' 1700000000\n");
+		writeFileSync(cacheFile(at), `${1_700_000_000 - 2 * 86_400}\nv0.5.0\n`);
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(1);
+		// The attempt happened and failed: the time is the new attempt's, and the tag is
+		// still the one the cache knew — a failed check renews only the time.
+		const cache = readFileSync(cacheFile(at), "utf8").split("\n");
+		expect(cache[0]).toBe("1700000000");
+		expect(cache[1]).toBe("v0.5.0");
+	});
+
+	it("leaves the tag empty when the check fails and nothing was known", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-fails"), "");
+		writeTool("date", "#!/usr/bin/env bash\nprintf '%s\\n' 1700000000\n");
+		// An attempt of two days ago, with no tag.
+		writeFileSync(cacheFile(at), `${1_700_000_000 - 2 * 86_400}\n\n`);
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(1);
+		const cache = readFileSync(cacheFile(at), "utf8").split("\n");
+		expect(cache[0]).toBe("1700000000");
+		expect(cache[1]).toBe("");
+	});
+
+	it("makes one request between two checks started together", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		// The slow curl: it hangs, so the second check meets the first one's lock.
+		writeTool(
+			"curl",
+			`#!/usr/bin/env bash\nprintf '%s\\n' "$*" >>"$FULLRAG_TEST_STATE/curl-args"\nsleep 2\ncat "$FULLRAG_TEST_STATE/latest-redirect"\n`,
+		);
+		const results = await Promise.all([
+			runCheck(at, "check_for_update"),
+			runCheck(at, "check_for_update"),
+		]);
+		expect(results.every((result) => result.code === 0)).toBe(true);
+		// The lock let one of them make the request, and only one.
+		expect(curlCalls()).toHaveLength(1);
+		expect(readFileSync(cacheFile(at), "utf8").split("\n")[1]).toBe("v0.5.0");
+	});
+
+	it("makes no request while another check holds the lock", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		// The lock of another check, young: it is not taken over, and no request is made.
+		const lock = `${cacheFile(at)}-check.lock`;
+		mkdirSync(lock);
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(0);
+		// The lock is untouched: it is not stale.
+		expect(existsSync(lock)).toBe(true);
+	});
+
+	it("takes the check lock over when it is older than a minute", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		const lock = `${cacheFile(at)}-check.lock`;
+		mkdirSync(lock);
+		touchOld(lock, 120);
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(1);
+		// The check ran, and the lock went away with it.
+		expect(existsSync(lock)).toBe(false);
+		expect(readFileSync(cacheFile(at), "utf8").split("\n")[1]).toBe("v0.5.0");
+	});
+
+	it("makes no request when the cache cannot be written", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		// The cache path is a folder that cannot be written into: the atomic write cannot
+		// rename into it, so the attempt cannot be recorded — and without the record, no
+		// request is made. (mv over a writable folder would move the file into it.)
+		mkdirSync(cacheFile(at));
+		chmodSync(cacheFile(at), 0o555);
+		const result = await runCheck(at, "check_for_update");
+		chmodSync(cacheFile(at), 0o755); // the cleanup can remove it again
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(0);
+		// Nothing of the failed attempt is left behind: no lock, no temp file.
+		expect(existsSync(`${cacheFile(at)}-check.lock`)).toBe(false);
+		const leftover = readdirSync(join(at, ".git")).filter((name) =>
+			name.startsWith("fullrag-update.tmp"),
+		);
+		expect(leftover).toEqual([]);
+	});
+
+	it("checks when the cached time is in the future: a clock that went back must not stop it", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		writeTool("date", "#!/usr/bin/env bash\nprintf '%s\\n' 1700000000\n");
+		// The cache says the last attempt was in the future: it counts as never.
+		writeFileSync(cacheFile(at), "1700003600\nv0.5.0\n");
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(curlCalls()).toHaveLength(1);
+		expect(readFileSync(cacheFile(at), "utf8").split("\n")[0]).toBe("1700000000");
+	});
+
+	it("reads a cached time like 0899 as decimal, not octal", async () => {
+		const at = checkSetup("https://github.com/wpdas/full-rag");
+		writeFileSync(join(state, "latest-redirect"), "https://github.com/x/y/releases/tag/v0.5.0\n");
+		writeTool("date", "#!/usr/bin/env bash\nprintf '%s\\n' 1700000000\n");
+		// 0899 is not a valid octal number: read as decimal it is an old time, and the check
+		// runs; read as octal it would be an arithmetic error — and the check prints nothing
+		// when it runs, so any output is the error.
+		writeFileSync(cacheFile(at), "0899\nv0.5.0\n");
+		const result = await runCheck(at, "check_for_update");
+		expect(result.code).toBe(0);
+		expect(result.output).toBe("");
+		expect(curlCalls()).toHaveLength(1);
+	});
+
 	it("makes no request when the origin is not GitHub", async () => {
 		// The installation's origin is a local path — not GitHub.
 		const at = checkSetup(join(dir, "origin.git"));
@@ -1400,11 +1589,12 @@ describe("the update check and its cache", () => {
 		);
 		await runCheck(at, "check_for_update");
 		// One request, exactly the flags of the check and the URL of the releases page: no API,
-		// no token, nothing about the installation — no version, no host, no query.
+		// no token, nothing about the installation — no version, no host, no query. --disable
+		// comes first: a ~/.curlrc could break the check or send credentials with it.
 		const calls = curlCalls();
 		expect(calls).toHaveLength(1);
 		expect(calls[0]).toBe(
-			"--silent --head --max-time 5 --output /dev/null --write-out %{redirect_url} https://github.com/wpdas/full-rag/releases/latest",
+			"--disable --silent --head --max-time 5 --output /dev/null --write-out %{redirect_url} https://github.com/wpdas/full-rag/releases/latest",
 		);
 		expect(calls[0]).not.toContain("0.1.0");
 		expect(calls[0]).not.toContain(hostname());
@@ -1498,7 +1688,11 @@ exit 0
 		return fake;
 	}
 
-	function runRound(fake: string, args: string[]): Promise<RunResult> {
+	function runRound(
+		fake: string,
+		args: string[],
+		env: Record<string, string> = {},
+	): Promise<RunResult> {
 		return new Promise((resolveRun, rejectRun) => {
 			const child = spawn("/bin/bash", [join(fake, "scripts", "fullrag"), ...args], {
 				cwd: fake,
@@ -1508,6 +1702,7 @@ exit 0
 					DOCKER_LOG: join(fake, "docker-log"),
 					CURL_LOG: join(fake, "curl-log"),
 					FULLRAG_SESSION: "1",
+					...env,
 				},
 				stdio: ["pipe", "pipe", "pipe"],
 			});
@@ -1530,6 +1725,29 @@ exit 0
 		expect(result.code).toBe(0);
 		// The program was run with FULLRAG_UPDATE: the menu shows the Update item with it.
 		expect(roundDocker(fake)).toContain("-e FULLRAG_UPDATE=v0.5.0");
+		expect(roundCurl(fake)).toBeUndefined();
+	});
+
+	it("hides the cached item with UPDATE_CHECK=false in .env, and the rest still works", async () => {
+		// The check is off: the round does not read the cache at all — the item the cache
+		// holds is hidden, too.
+		const fake = roundFake("v0.5.0", "round-off-env-file");
+		writeFileSync(join(fake, ".env"), "UPDATE_CHECK=false\n");
+		const result = await runRound(fake, []);
+		expect(result.code).toBe(0);
+		// The round ran the program — the service check and the menu round happened —
+		// without the Update item.
+		expect(roundDocker(fake)).toContain("node dist/cli/main.js");
+		expect(roundDocker(fake)).not.toContain("FULLRAG_UPDATE");
+		expect(roundCurl(fake)).toBeUndefined();
+	});
+
+	it("hides the cached item with UPDATE_CHECK=false in the environment, too", async () => {
+		const fake = roundFake("v0.5.0", "round-off-env");
+		const result = await runRound(fake, [], { UPDATE_CHECK: "false" });
+		expect(result.code).toBe(0);
+		expect(roundDocker(fake)).toContain("node dist/cli/main.js");
+		expect(roundDocker(fake)).not.toContain("FULLRAG_UPDATE");
 		expect(roundCurl(fake)).toBeUndefined();
 	});
 

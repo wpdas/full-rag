@@ -185,7 +185,9 @@ new_settings() {
 # sequence cannot reach the terminal. The C1 controls too (U+0080 to U+009F, in UTF-8 the bytes
 # C2 80 to C2 9F): some terminals obey U+009B as an escape sequence. They go as the whole
 # two-byte sequences, never as the single bytes, which are UTF-8 continuations of accented
-# letters and dashes: those stay.
+# letters and dashes: those stay. The removal repeats until nothing changes: one match can end
+# where the next begins — in the bytes C2 C2 9B 9B, a single pass removes the second sequence
+# and leaves C2 9B, itself a C1 control, behind.
 show_releases() {
 	local t raw contents title body
 	# The pattern of the C1 sequences, as bytes: the shell's printf writes them (\302 is C2),
@@ -201,7 +203,8 @@ show_releases() {
 		contents="$(
 			printf '%s\n' "$raw" |
 				LC_ALL=C tr -d '\001-\010\013-\037\177' |
-				LC_ALL=C awk -v c1="$c1" '{ gsub(c1, ""); print }'
+				LC_ALL=C awk -v c1="$c1" '
+					{ s = $0; n = gsub(c1, "", s); while (n > 0) { n = gsub(c1, "", s) } print s }'
 		)"
 		if [ -z "$contents" ]; then
 			printf '\n%s\n' "$t"

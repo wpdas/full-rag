@@ -126,7 +126,18 @@ if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; th
 		local tag version_before version_after pause_status=0
 		tag="$(cached_update_tag 2>/dev/null || true)"
 		if [ -z "$tag" ] || ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-			# The cache changed under the round: nothing to update to; the menu again.
+			# The cache changed under the round: there is no version to update to. Say so,
+			# and pause — never return in silence.
+			printf 'The new version is no longer known; try "fullrag update".\n'
+			printf 'Press Enter to go back to the menu: '
+			paused=true
+			read -r _ || pause_status=$?
+			paused=false
+			if [ "$pause_status" != 0 ]; then
+				printf '\n'
+				exit 0
+			fi
+			# The menu again.
 			return 0
 		fi
 		version_before="$(package_version 2>/dev/null || printf unknown)"
@@ -248,10 +259,11 @@ for var in TERM COLORTERM NO_COLOR; do
 	fi
 done
 # The menu round of a session reads the update cache — and never asks: the session's background
-# check is the only thing that makes the request, at most one a day. A cached tag newer than the
-# installed one becomes FULLRAG_UPDATE for the program, which validates it again before printing
-# it. One-shot commands do not read it: they have no menu to offer the update to.
-if [ "${FULLRAG_SESSION:-}" = 1 ] && [ "$#" -eq 0 ]; then
+# check is the only thing that makes the request, at most one a day. UPDATE_CHECK=false asks the
+# round not to read the cache at all: the item the cache holds is hidden, too. A cached tag newer
+# than the installed one becomes FULLRAG_UPDATE for the program, which validates it again before
+# printing it. One-shot commands do not read it: they have no menu to offer the update to.
+if [ "${FULLRAG_SESSION:-}" = 1 ] && [ "$#" -eq 0 ] && update_check_enabled; then
 	cached="$(cached_update_tag 2>/dev/null || true)"
 	if [ -n "$cached" ] && [[ "$cached" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 		installed="$(package_version 2>/dev/null || true)"
