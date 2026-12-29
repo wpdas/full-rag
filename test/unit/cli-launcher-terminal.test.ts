@@ -461,9 +461,13 @@ describe("the launcher interrupted while the program runs", () => {
 		);
 	// The interrupt arrives while the fake program runs, and the child leaves with the code of
 	// the signal; the stdout is whole once it has gone.
-	const interruptDuring = async (args: string[], signal: NodeJS.Signals = "SIGINT") => {
+	const interruptDuring = async (
+		args: string[],
+		signal: NodeJS.Signals = "SIGINT",
+		extra: Record<string, string> = {},
+	) => {
 		const child = spawn("/bin/bash", [launcher, ...args], {
-			env: env(),
+			env: env(extra),
 			detached: true,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
@@ -507,6 +511,92 @@ describe("the launcher interrupted while the program runs", () => {
 		expect(handoffs()).toEqual([]);
 		expect(stdout).not.toContain("may exist");
 		expect(stdout).not.toContain("Not copied");
+	});
+
+	it.each(["--finish", "--cancel"])(
+		"says nothing of keys when `keys rotate %s` is interrupted",
+		async (flag) => {
+			writeTool("docker", stayingProgram(false));
+			const { code, stdout } = await interruptDuring(["keys", "rotate", "app", flag]);
+			expect(code).toBe(130);
+			expect(stdout).not.toContain("may exist");
+		},
+	);
+
+	it.each([
+		["keys rotate", ["keys", "rotate", "app"], {}],
+		["a menu round", [], { FULLRAG_SESSION: "1" }],
+	])("warns when %s, which can create a key, is interrupted", async (_, args, extra) => {
+		writeTool("docker", stayingProgram(false));
+		const { code, stdout } = await interruptDuring(args, "SIGINT", extra);
+		expect(code).toBe(130);
+		expect(stdout).toContain("A new key may exist");
+	});
+
+	it("writes no cursor sequence on TERM when stdout is not a terminal", async () => {
+		writeTool("docker", stayingProgram(false));
+		const { code, stdout } = await interruptDuring(["keys", "list"], "SIGTERM");
+		expect(code).toBe(143);
+		expect(stdout).not.toContain("\x1b");
+	});
+});
+
+// The real program shows the cursor by itself when it is signalled, which hides whether the
+// launcher does. This fake one hides the cursor and never shows it again, so only the launcher can.
+describe.skipIf(!hasPython)("the cursor the program left hidden", () => {
+	const hidingProgram = (then: string) =>
+		FAKE_DOCKER.replace(
+			"shift; shift # node dist/cli/main.js",
+			// A function: in a replacement string, `$$` would become a single `$`.
+			() => `printf '%s\\n' "$$" "$PPID" >"$S/pids"; printf '\\033[?25lHIDDEN'; ${then}`,
+		);
+	const pids = async (): Promise<number[]> => {
+		const deadline = Date.now() + 10_000;
+		while (!existsSync(join(state, "pids")) || read("pids").split("\n").length < 3) {
+			if (Date.now() > deadline) throw new Error("the program never ran");
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		return read("pids").split("\n").filter(Boolean).map(Number);
+	};
+	const shownLast = (output: string) =>
+		output.lastIndexOf("\x1b[?25h") > output.lastIndexOf("\x1b[?25l");
+
+	it.each([
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] as const)("is shown by the launcher on %s, exit %i", async (signal, code) => {
+		writeTool("docker", hidingProgram("exec sleep 30"));
+		const running = runPty({
+			argv: ["/bin/bash", launcher, "keys", "list"],
+			env: env(),
+			steps: [{ expect: "HIDDEN", send: "" }],
+		});
+		const [program, launcherPid] = await pids();
+		await new Promise((r) => setTimeout(r, 500)); // the program is `sleep` now
+		process.kill(launcherPid as number, signal);
+		process.kill(program as number, signal);
+		const result = await running;
+		expect(result.code).toBe(code);
+		expect(shownLast(result.output)).toBe(true);
+	});
+
+	it.each([
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] as const)("is shown by the session on %s to it alone, exit %i", async (signal, code) => {
+		writeTool("docker", hidingProgram('while [ ! -e "$S/finish" ]; do sleep 0.05; done; exit 0'));
+		const running = runPty({
+			argv: ["/bin/bash", "-c", `echo $$ >"$S/session-pid"; exec /bin/bash "$0"`, launcher],
+			env: env(),
+			steps: [{ expect: "HIDDEN", send: "" }],
+		});
+		await pids();
+		process.kill(Number(read("session-pid")), signal);
+		await new Promise((r) => setTimeout(r, 500));
+		writeFileSync(join(state, "finish"), "");
+		const result = await running;
+		expect(result.code).toBe(code);
+		expect(shownLast(result.output)).toBe(true);
 	});
 });
 

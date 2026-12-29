@@ -390,6 +390,55 @@ describe("the launcher", () => {
 		expect(readState("clipboard")).toBe("frag_a");
 	});
 
+	// A DEBUG trap, loaded through BASH_ENV, sends the launcher an INT before the N-th command it
+	// runs inside `drop_name`: every point where an interrupt can land while the list of
+	// undelivered keys is rebuilt, one run for each.
+	it("names the keys left whenever Ctrl+C lands while the list is rebuilt", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "app-search\tfrag_a\napp-index\tfrag_b\n");
+		const interrupter = join(state, "interrupter.sh");
+		writeFileSync(
+			interrupter,
+			`__n=0
+__stop() {
+	[ "\${FUNCNAME[1]:-}" = drop_name ] || return 0
+	__n=$((__n + 1))
+	if [ "$__n" = "$STOP_AT" ]; then
+		printf '%s' "$1" >"$FULLRAG_TEST_STATE/stopped-in"
+		kill -INT $$
+	fi
+}
+set -T
+trap '__stop "\${1:-}"' DEBUG
+`,
+		);
+
+		let firstKey = 0;
+		for (let stopAt = 1; stopAt <= 60; stopAt++) {
+			rmSync(join(state, "stopped-in"), { force: true });
+			const result = await runLauncher(["keys", "create"], {
+				stdin: "\n\n",
+				env: { BASH_ENV: interrupter, STOP_AT: String(stopAt) },
+			});
+			// Past the last command of the last call: the delivery ran whole.
+			if (!stateExists("stopped-in")) {
+				expect(result.code).toBe(0);
+				break;
+			}
+			expect(result.code, `stop ${stopAt}`).toBe(130);
+			expect(result.stdout, `stop ${stopAt}`).not.toContain("may exist");
+			// While the first key is dropped, the second never reached the operator.
+			if (readState("stopped-in") === "app-search") {
+				firstKey += 1;
+				expect(result.stdout, `stop ${stopAt}`).toMatch(/Not copied: .*app-index/);
+			}
+		}
+		// The interrupter did fire inside the function, or this test proves nothing.
+		expect(firstKey).toBeGreaterThan(3);
+	}, 60_000);
+
 	it("makes no request for the update check: a one-shot command never checks", async () => {
 		writeTool("docker", FAKE_DOCKER);
 		writeTool(
