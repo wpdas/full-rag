@@ -71,8 +71,10 @@ repo_git_dir() {
 # One update at a time: a lock made with mkdir under the git dir, removed by a trap when the
 # script ends — and then only when the pid inside is ours. The lock is live when its pid exists —
 # kill -0 says so, or the kill is refused for permission — and ps shows update.sh in its args: a
-# pid reused by another program is not an update. A dead or unrelated owner's lock is taken over,
-# by an atomic mv to a unique name — only one process can win it. A lock without a pid may be an
+# pid reused by another program is not an update. A live pid whose ps fails or answers nothing is
+# busy too — it cannot be judged dead. A dead or unrelated owner's lock is taken over, by an
+# atomic mv to a unique name — only one process can win it; the pid inside the moved folder is
+# then checked against the one judged, or the lock goes back. A lock without a pid may be an
 # update starting, about to write it: it is busy while it is young.
 
 dir_age_seconds() { # $1 = the directory: its age in seconds, 0 when it cannot be read. The time
@@ -88,11 +90,15 @@ dir_age_seconds() { # $1 = the directory: its age in seconds, 0 when it cannot b
 }
 
 lock_owner_is_live() { # $1 = the pid of the lock's owner: exists — kill -0 says so, or EPERM —
-	local pid="$1" # and ps shows update.sh: a pid reused by another program is no update
+	local pid="$1" shown # and ps shows update.sh: a pid reused by another program is no update
 	if ! kill -0 "$pid" 2>/dev/null; then
 		[[ "$(kill -0 "$pid" 2>&1)" == *ermit* ]] || return 1
 	fi
-	case "$(ps -p "$pid" -o args= 2>/dev/null || true)" in
+	# -ww: the whole command line, never truncated. A live pid whose ps fails or answers nothing
+	# is busy, not dead: it cannot be judged.
+	shown="$(ps -ww -p "$pid" -o args= 2>/dev/null)" || return 0
+	[ -n "$shown" ] || return 0
+	case "$shown" in
 		*update.sh*) return 0 ;;
 	esac
 	return 1
@@ -114,6 +120,13 @@ acquire_lock() {
 		fi
 		# The owner is gone — or the pid is a live program that is not an update: taken over.
 		mv "$lockdir" "$stale" 2>/dev/null || fail "another update is taking the lock; try again"
+		# The lock may have changed hands while it was being judged: the pid inside the moved
+		# folder must be the one that was judged — or the lock goes back, and the update says
+		# busy.
+		if [ "$(cat "$stale/pid" 2>/dev/null || true)" != "$pid" ]; then
+			mv "$stale" "$lockdir" 2>/dev/null || :
+			fail "another update is taking the lock; try again"
+		fi
 		rm -rf "$stale"
 		mkdir "$lockdir" 2>/dev/null || fail "another update is taking the lock; try again"
 	fi
@@ -135,18 +148,19 @@ write_marker() { # the old commit and the target tag, written atomically
 
 # tree_is <sha>: true only when git exits 0, HEAD is that commit and the tree is clean.
 tree_is() { # $1 = the commit or the tag
-	local want
+	local want st
 	want="$(git rev-parse --quiet --verify "$1^{commit}" 2>/dev/null)" || return 1
 	[ "$(git rev-parse HEAD 2>/dev/null)" = "$want" ] || return 1
-	[ -z "$(git status --porcelain --untracked-files=no)" ] || return 1
-	return 0
+	# A git status that fails is not a clean tree: its empty output must not pass for one.
+	st="$(git status --porcelain --untracked-files=no)" || return 1
+	[ -z "$st" ]
 }
 
 # The way out of a swap that did not end: each block starts with the cd to the repository and ends
 # with the rm of the marker, so whichever one is run, it ends clean.
 check_marker() {
 	[ -f "$marker" ] || return 0
-	local old target up="docker compose up -d --build --wait --wait-timeout 180"
+	local old target
 	old="$(sed -n '1p' "$marker" 2>/dev/null || true)"
 	target="$(sed -n '2p' "$marker" 2>/dev/null || true)"
 	# A marker that cannot be read — or that holds a commit the repository does not know: say so,
@@ -159,14 +173,30 @@ check_marker() {
 	printf 'update: the last update did not finish: it went from %s to %s.\n' "$old" "$target" >&2
 	if tree_is "$target"; then
 		printf 'update: The repository is at %s, the tree is clean. Two ways out:\n' "$target" >&2
-		printf 'update:   to finish:\nupdate:     cd %s\nupdate:     %s\nupdate:     rm %s\nupdate:   to go back:\nupdate:     cd %s\nupdate:     git reset --keep %s\nupdate:     %s\nupdate:     rm %s\n' \
-			"$PWD" "$up" "$marker" "$PWD" "$old" "$up" "$marker" >&2
+		printf 'update:   to finish:\n' >&2
+		by_hand ""
+		printf 'update:   to go back:\n' >&2
+		by_hand "git reset --keep $old"
 	elif tree_is "$old"; then
-		printf 'update: The code is the old one, the tree is clean. One way out:\nupdate:     cd %s\nupdate:     %s\nupdate:     rm %s\n' \
-			"$PWD" "$up" "$marker" >&2
+		printf 'update: The code is the old one, the tree is clean. One way out:\n' >&2
+		by_hand ""
 	else
-		printf 'update: The repository is not clean: the tree has changes, or HEAD is elsewhere. One way out: put the code and the service back to the old version — git reset --hard discards the changes in tracked files; the tree was clean before the update.\nupdate:     cd %s\nupdate:     git reset --hard %s\nupdate:     %s\nupdate:     rm %s\n' \
-			"$PWD" "$old" "$up" "$marker" >&2
+		local st short
+		if ! st="$(git status --porcelain --untracked-files=no 2>/dev/null)"; then
+			printf 'update: the state of the tree is unknown: git status failed. The marker stays: %s\n' "$marker" >&2
+			exit 1
+		fi
+		if [ -z "$st" ]; then
+			# A clean tree with HEAD elsewhere: someone moved HEAD on purpose — the code is
+			# neither the old commit nor the target: no reset, put the service in step.
+			short="$(git rev-parse --short HEAD 2>/dev/null || printf '%s' HEAD)"
+			printf 'update: The code is at %s, neither of the two: HEAD is elsewhere, the tree is clean. One way out: put the service up at the current code.\n' "$short" >&2
+			by_hand ""
+		else
+			printf 'update: The repository is not clean: the tree has changes — git status shows new files that the update may have left.\n' >&2
+			printf 'update: One way out: put the code and the service back to the old version — git reset --hard discards the changes in tracked files; the tree was clean before the update.\n' >&2
+			by_hand "git reset --hard $old"
+		fi
 	fi
 	exit 1
 }
@@ -316,8 +346,13 @@ save_old_image() {
 	local base="$old_image_name"
 	case "${base##*:}" in */*) : ;; *) base="${base%:*}" ;; esac
 	saved_image_name="$base:before-update"
-	if run_detached "$update_log" docker tag "$old_image_id" "$saved_image_name"; then
+	# Docker's error is hidden — /dev/null, not the log, or a later way back would print it —
+	# and one line says what the operator needs to know: without the second name, going back
+	# would rebuild the old image.
+	if docker tag "$old_image_id" "$saved_image_name" >/dev/null 2>&1; then
 		saved_image=true
+	else
+		printf 'update: the old image could not be kept; going back would rebuild it.\n' >&2
 	fi
 	return 0
 }
@@ -326,6 +361,17 @@ save_old_image() {
 
 print_backup() { # the backup paths, for every message of the way back
 	[ -n "$backup_list" ] && printf 'update: Backup: %s\n' "$backup_list" >&2 || :
+}
+
+# The commands to do it by hand, as the operator pastes them: every block starts with the cd to
+# the repository and ends with the rm of the marker; the commands are joined with &&, one per
+# line, indented and without the update: prefix. $1 = the git command between them, empty when
+# there is none.
+by_hand() { # $1 = the git command of the block, empty when there is none
+	printf '  cd %q && \\\n' "$PWD" >&2
+	if [ -n "$1" ]; then printf '  %s && \\\n' "$1" >&2; fi
+	printf '  docker compose up -d --build --wait --wait-timeout 180 && \\\n' >&2
+	printf '  rm %q\n' "$marker" >&2
 }
 
 # The signal caught during the merge: the merge has ended, so the way back starts now.
@@ -348,19 +394,27 @@ rollback() { # $1 = what failed, $2 = the exit code: goes back to the old versio
 	# The code is back only when HEAD is the old commit and the tree is clean — tree_is. The
 	# script never runs --hard: the tree was clean before the update, so the operator can.
 	if ! tree_is "$old_sha"; then
-		printf 'update: %s. The files are half updated; the way back did not finish.\nupdate: The tree was clean before the update. Do it by hand:\nupdate:   git reset --hard %s\nupdate:   docker compose up -d --build --wait --wait-timeout 180\n' \
-			"$what" "$old_sha" >&2
+		printf 'update: %s. The files are half updated; the way back did not finish.\nupdate: The tree was clean before the update. Do it by hand:\n' \
+			"$what" >&2
+		by_hand "git reset --hard $old_sha"
 		print_backup
 		exit "$code"
 	fi
-	# The service back on the old image, without the registry: the old image kept its second name
-	# through the build — put the name back, then bring the service up without a build. Without the
-	# old image — no service ran, the tag failed — straight to a build: the bad image is never
-	# brought up again first, and the build's result alone decides what is said.
+	# The service back on the old image, without the registry: the old image kept its second
+	# name through the build. Whatever up_started is — the build may have moved the name
+	# already — with a saved image the name goes back through it. The second name and the
+	# marker go away only when that worked; when the tag fails and up had not begun, say so
+	# and keep both. Without the saved image, or when the name could not be put back, straight
+	# to a build: the bad image is never brought up again first.
+	local name_back=false
+	if [ "$saved_image" = true ]; then
+		if run_detached "$update_log" docker tag "$saved_image_name" "$old_image_name"; then
+			name_back=true
+		fi
+	fi
 	if [ "$up_started" = true ]; then
 		local up_ok=false
-		if [ "$saved_image" = true ] &&
-			run_detached "$update_log" docker tag "$saved_image_name" "$old_image_name" &&
+		if [ "$name_back" = true ] &&
 			run_detached "$update_log" docker compose up -d --wait --wait-timeout 180; then
 			up_ok=true
 		fi
@@ -368,14 +422,22 @@ rollback() { # $1 = what failed, $2 = the exit code: goes back to the old versio
 			run_detached "$update_log" docker compose up -d --build --wait --wait-timeout 180 && up_ok=true
 		fi
 		if [ "$up_ok" != true ]; then
-			printf 'update: %s. The code is back, but the service is not up. Do it by hand:\nupdate:   docker compose up -d --build --wait --wait-timeout 180\n' "$what" >&2
+			printf 'update: %s. The code is back, but the service is not up. Do it by hand:\n' "$what" >&2
+			by_hand ""
 			print_backup
 			exit "$code"
 		fi
+	elif [ "$saved_image" = true ] && [ "$name_back" != true ]; then
+		printf 'update: %s. The old image could not be put back under its name. The marker and the second name stay.\n' "$what" >&2
+		print_backup
+		exit "$code"
 	fi
-	# The way back ended well — HEAD, clean tree, the service up when it had to be: the marker
-	# goes away, and the old image no longer needs its second name — a failed removal is no error.
-	rm -f "$marker"
+	# The way back ended well — HEAD, clean tree, the service up when it had to be. The marker
+	# goes away when there was no saved image or its name was put back; the old image no
+	# longer needs its second name — a failed removal is no error.
+	if [ "$saved_image" != true ] || [ "$name_back" = true ]; then
+		rm -f "$marker"
+	fi
 	if [ "$saved_image" = true ]; then
 		docker rmi "$saved_image_name" >/dev/null 2>&1 || :
 	fi
@@ -433,7 +495,11 @@ main() {
 	fi
 
 	# Tracked files changed: the merge would mix them with the update. Untracked files are fine.
-	if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+	# A git status that fails is not a clean tree: the update stops instead of guessing.
+	local tree_state
+	tree_state="$(git status --porcelain --untracked-files=no)" ||
+		fail "could not check the tree: git status failed"
+	if [ -n "$tree_state" ]; then
 		fail "there are uncommitted changes; commit or discard them first"
 	fi
 
@@ -478,10 +544,16 @@ main() {
 		# A merge can fail half way: git writes the files, then cannot move the ref. Saying
 		# "nothing was changed" then would be a lie.
 		if tree_is "$old_sha"; then
+			# Git refused the merge cleanly: nothing was touched, the swap never began. The
+			# marker and the second name go away before "nothing was changed" is said, so the
+			# next run does not report an unfinished update.
+			rm -f "$marker"
+			[ "$saved_image" = true ] && docker rmi "$saved_image_name" >/dev/null 2>&1 || :
 			fail "the merge to $tag failed; nothing was changed"
 		fi
-		printf 'update: the merge to %s failed with the files half updated.\nupdate: The tree was clean before the update. Do it by hand:\nupdate:   git reset --hard %s\nupdate:   docker compose up -d --build --wait --wait-timeout 180\n' \
-			"$tag" "$old_sha" >&2
+		printf 'update: the merge to %s failed with the files half updated.\nupdate: The tree was clean before the update. Do it by hand:\n' \
+			"$tag" >&2
+		by_hand "git reset --hard $old_sha"
 		print_backup
 		exit 1
 	fi

@@ -29,11 +29,34 @@ let upstream: string;
 let state: string;
 let bin: string;
 
+/** The children the tests started: every test ends what it started — a child still running when
+ * the test ends is killed, so no job is left behind. */
+const started: ChildProcess[] = [];
+
+function track<T extends ChildProcess>(child: T): T {
+	started.push(child);
+	child.on("close", () => {
+		const at = started.indexOf(child);
+		if (at >= 0) started.splice(at, 1);
+	});
+	return child;
+}
+
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "fullrag-update-"));
+	// The path holds a space: the printed repair commands quote it with %q, and every test runs
+	// paths with a space in them, as the operator's own paths may hold one.
+	dir = mkdtempSync(join(tmpdir(), "fullrag update-"));
 });
 
 afterEach(() => {
+	for (const child of started) {
+		try {
+			child.kill("SIGKILL");
+		} catch {
+			// already gone
+		}
+	}
+	started.length = 0;
 	rmSync(dir, { recursive: true, force: true });
 });
 
@@ -84,8 +107,10 @@ if [ "$cmd" = compose ]; then
 			count=0
 			if [ -f "$state/up-count" ]; then count="$(cat "$state/up-count")"; fi
 			printf '%s\\n' "$((count + 1))" >"$state/up-count"
-			# Only the first up fails: the one of the way back must succeed.
+			# Only the first up fails: the one of the way back must succeed. Or the second
+			# one — the way back's up without a build fails, and the fallback build succeeds.
 			if [ -e "$state/up-fails" ] && [ "$count" = 0 ]; then exit 1; fi
+			if [ -e "$state/second-up-fails" ] && [ "$count" = 1 ]; then exit 1; fi
 			if [ -e "$state/wayback-up-fails" ] && [ "$count" != 0 ]; then exit 1; fi
 			if [ -e "$state/python-sleep" ]; then
 				# A sleep that, unlike a shell's, can be interrupted: a program resets the
@@ -124,9 +149,13 @@ elif [ "$cmd" = inspect ]; then
 	exit 0
 elif [ "$cmd" = tag ]; then
 	ensure_image_store
-	if [ -e "$state/tag-fails" ]; then exit 1; fi
 	src="\${1:-}"
 	dst="\${2:-}"
+	# The failure as the containerd store answers it: an id the store no longer knows.
+	if [ -e "$state/tag-fails" ]; then
+		printf 'Error response from daemon: No such image: %s\\n' "$src" >&2
+		exit 1
+	fi
 	# The source: a name in the store, or the id the service name points to. Once the name moved
 	# to the new image, the id of the old one is unknown: "No such image", as on containerd.
 	id=""
@@ -298,16 +327,18 @@ interface Running {
 
 function runUpdate(args: string[], options: RunOptions = {}): Running {
 	const at = options.at ?? install;
-	const child = spawn("/bin/bash", [join(at, "scripts", "update.sh"), ...args], {
-		cwd: at,
-		env: {
-			PATH: `${bin}:${process.env.PATH ?? ""}`,
-			FULLRAG_TEST_STATE: state,
-			HOME: dir,
-			...options.env,
-		},
-		stdio: ["pipe", "pipe", "pipe"],
-	});
+	const child = track(
+		spawn("/bin/bash", [join(at, "scripts", "update.sh"), ...args], {
+			cwd: at,
+			env: {
+				PATH: `${bin}:${process.env.PATH ?? ""}`,
+				FULLRAG_TEST_STATE: state,
+				HOME: dir,
+				...options.env,
+			},
+			stdio: ["pipe", "pipe", "pipe"],
+		}),
+	);
 	let output = "";
 	child.stdout.on("data", (chunk) => (output += String(chunk)));
 	child.stderr.on("data", (chunk) => (output += String(chunk)));
@@ -343,17 +374,42 @@ const dockerLines = (): string[] => dockerArgs().split("\n").filter(Boolean);
 /** The marker of the swap in the installation's git dir. */
 const markerFile = (): string => join(install, ".git", "fullrag-update.unfinished");
 
+/** The lines of one block of the printed commands: the indented lines after the given prose
+ * line — without the update: prefix — up to the next prose line, as the operator pastes them. */
+function printedBlock(output: string, prose: string): string[] {
+	const lines = output.split("\n");
+	const start = lines.findIndex((line) => line.includes(prose));
+	if (start < 0) throw new Error(`the output holds no ${JSON.stringify(prose)}`);
+	const block: string[] = [];
+	for (const line of lines.slice(start + 1)) {
+		if (line.startsWith("update:")) break;
+		if (line.trim() !== "") block.push(line.trim());
+	}
+	if (block.length === 0) throw new Error(`the block after ${JSON.stringify(prose)} is empty`);
+	return block;
+}
+
+/** A path as bash's printf %q writes it: the spaces of a temporary path escaped with a
+ * backslash — the test paths hold a space. */
+function shellQuoted(path: string): string {
+	const result = spawnSync("/bin/bash", ["-c", 'printf %q "$1"', "--", path], {
+		encoding: "utf8",
+	});
+	if (result.status !== 0) throw new Error(`printf %q failed: ${result.stderr}`);
+	return result.stdout;
+}
+
 /**
- * The commands the marker's way out printed — the lines at the fixed indent — run in the
- * installation, as the operator would run them. The status is not the check: running both blocks
- * of the "two ways out" ends with the second `rm` of a marker the first one already removed. What
- * decides is the state they leave behind.
+ * The commands the marker's way out printed — the indented lines, without the update: prefix —
+ * run in the installation, as the operator would paste them, one block after the other. The
+ * status is not the check: running both blocks of the "two ways out" ends with the second `rm`
+ * of a marker the first one already removed. What decides is the state they leave behind.
  */
 function repairWithPrintedCommands(output: string): void {
 	const commands = output
 		.split("\n")
-		.filter((line) => line.startsWith("update:     "))
-		.map((line) => line.slice("update:     ".length));
+		.filter((line) => line.trim() !== "" && !line.startsWith("update:"))
+		.map((line) => line.trim());
 	expect(commands.length).toBeGreaterThan(0);
 	spawnSync("/bin/bash", ["-c", commands.join("\n")], {
 		cwd: install,
@@ -363,6 +419,20 @@ function repairWithPrintedCommands(output: string): void {
 			HOME: dir,
 		},
 	});
+}
+
+/** One block of the printed commands, run alone in the installation, as the operator would
+ * paste it: the exit code it ends with. */
+function runPrintedBlock(output: string, prose: string): number {
+	const result = spawnSync("/bin/bash", ["-c", printedBlock(output, prose).join("\n")], {
+		cwd: install,
+		env: {
+			PATH: `${bin}:${process.env.PATH ?? ""}`,
+			FULLRAG_TEST_STATE: state,
+			HOME: dir,
+		},
+	});
+	return result.status ?? -1;
 }
 
 /** Ages a path, for the minute limit of a lock without a pid. Negative: the path is dated in
@@ -389,6 +459,37 @@ function realTool(name: string): string {
 	const result = spawnSync("/bin/bash", ["-c", `command -v ${name}`], { encoding: "utf8" });
 	if (result.status !== 0) throw new Error(`${name} not found: ${result.stderr}`);
 	return result.stdout.trim();
+}
+
+/** A fake git whose `status` fails, every time: the state of the tree is unknown. */
+function fakeGitStatusFails(): void {
+	writeTool(
+		"git",
+		`#!/usr/bin/env bash
+if [ "\${1:-}" = status ]; then
+	exit 128
+fi
+exec "${realGit()}" "$@"
+`,
+	);
+}
+
+/** A fake git whose `status` fails once the merge has run: before it, the status is the real
+ * one; after it, git status exits 128 — a failed status is not a clean tree, whatever its empty
+ * output says. */
+function fakeGitStatusFailsAfterMerge(): void {
+	writeTool(
+		"git",
+		`#!/usr/bin/env bash
+if [ "\${1:-}" = merge ]; then
+	printf 'x\\n' >"$FULLRAG_TEST_STATE/saw-merge"
+fi
+if [ "\${1:-}" = status ] && [ -e "$FULLRAG_TEST_STATE/saw-merge" ]; then
+	exit 128
+fi
+exec "${realGit()}" "$@"
+`,
+	);
 }
 
 describe("the update script", () => {
@@ -550,6 +651,20 @@ describe("the update script", () => {
 		noLock();
 	});
 
+	it("refuses when git status fails: the state of the tree is unknown", async () => {
+		setup();
+		// A git status that fails is not a clean tree: the update stops instead of guessing —
+		// the empty output of a failed status must not pass for "nothing changed".
+		fakeGitStatusFails();
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("git status failed");
+		expect(head()).toBe(before);
+		noDocker();
+		noLock();
+	});
+
 	it("refuses when HEAD is not an ancestor of the tag", async () => {
 		setup();
 		git(install, "checkout", "--quiet", "-b", "own");
@@ -576,7 +691,7 @@ describe("the update script", () => {
 			join(holder, "update.sh"),
 			"#!/usr/bin/env bash\nsleep 30 &\ntrap 'kill $! 2>/dev/null' TERM\nwait\n",
 		);
-		const child = spawn("/bin/bash", [join(holder, "update.sh")], { stdio: "ignore" });
+		const child = track(spawn("/bin/bash", [join(holder, "update.sh")], { stdio: "ignore" }));
 		try {
 			const lock = join(install, ".git", "fullrag-update.lock");
 			mkdirSync(lock);
@@ -633,6 +748,59 @@ describe("the update script", () => {
 		expect(result.code).toBe(0);
 		expect(result.output).toContain("Updated to v0.3.0.");
 		expect(existsSync(lock)).toBe(false);
+	});
+
+	it("puts the lock back when its pid changed during the takeover", async () => {
+		setup();
+		const lock = join(install, ".git", "fullrag-update.lock");
+		mkdirSync(lock);
+		writeFileSync(join(lock, "pid"), "999999");
+		// The fake mv: while the lock is being moved, a new owner writes its pid — the lock
+		// changed hands during the takeover. The move goes through, but the pid inside the
+		// moved folder is not the one that was judged: the lock goes back, and the update
+		// says busy.
+		const newOwner = String(process.pid);
+		writeTool(
+			"mv",
+			[
+				"#!/usr/bin/env bash",
+				`mv_real="${realTool("mv")}"`,
+				`case "$*" in *takeover*) printf '%s' "${newOwner}" >"$1/pid" ;; esac`,
+				`exec "$mv_real" "$@"`,
+				"",
+			].join("\n"),
+		);
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("another update is taking the lock");
+		// The lock is back, with the new owner's pid: nothing was taken over, nothing ran.
+		expect(existsSync(join(lock, "pid"))).toBe(true);
+		expect(readFileSync(join(lock, "pid"), "utf8")).toBe(newOwner);
+		expect(head()).toBe(before);
+		noDocker();
+	});
+
+	it.each([
+		["fails", "#!/usr/bin/env bash\nexit 1\n"],
+		["answers nothing", "#!/usr/bin/env bash\nexit 0\n"],
+	])("treats a live pid whose ps %s as busy, not dead", async (_label, ps) => {
+		setup();
+		const lock = join(install, ".git", "fullrag-update.lock");
+		mkdirSync(lock);
+		// The test runner itself: alive. A live pid whose ps fails or answers nothing cannot
+		// be judged dead — the lock is busy, and not taken over.
+		writeFileSync(join(lock, "pid"), String(process.pid));
+		writeTool("ps", ps);
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("another update is running");
+		expect(result.output).toContain(`(pid ${process.pid})`);
+		// The lock is untouched: no takeover, no update.
+		expect(readFileSync(join(lock, "pid"), "utf8")).toBe(String(process.pid));
+		expect(head()).toBe(before);
+		noDocker();
 	});
 
 	it("requires --yes without a terminal", async () => {
@@ -713,6 +881,36 @@ describe("the update script", () => {
 		noLock();
 	});
 
+	it("brings the service up with a build when the way back's up fails, and the image was saved", async () => {
+		setup();
+		// The update's up fails; the way back's up — without a build — fails too; the
+		// fallback build succeeds. The saved image is there: its name goes back through the
+		// second name, and the way back ends well.
+		writeFileSync(join(state, "up-fails"), "");
+		writeFileSync(join(state, "second-up-fails"), "");
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("bringing the new version up failed");
+		expect(result.output).toContain("The previous version is back.");
+		expect(head()).toBe(before);
+		// The update's up, the way back's up without a build, and the fallback: up with a
+		// build — the code back before every one of them.
+		const ups = dockerLines().filter((line) => line.includes("compose up"));
+		expect(ups).toHaveLength(3);
+		expect(ups[1]).toContain("compose up -d --wait --wait-timeout 180");
+		expect(ups[2]).toContain("compose up -d --build --wait --wait-timeout 180");
+		expect(ups[1]?.startsWith(before)).toBe(true);
+		expect(ups[2]?.startsWith(before)).toBe(true);
+		// The name put back through the saved image, and the second name removed.
+		const tagLines = dockerLines().filter((line) => line.includes(" tag "));
+		expect(tagLines).toHaveLength(2);
+		expect(tagLines[1]).toBe(`${before} tag fullrag-rag-api:before-update fullrag-rag-api`);
+		expect(dockerArgs()).toContain("rmi fullrag-rag-api:before-update");
+		expect(existsSync(markerFile())).toBe(false);
+		noLock();
+	});
+
 	it("goes straight to a build when the old image is not there, and the result decides what is said", async () => {
 		setup();
 		// The tag fails — before the merge and on the way back — so the old image has no second
@@ -726,6 +924,10 @@ describe("the update script", () => {
 		expect(result.code).toBe(1);
 		expect(result.output).toContain("the service is not up");
 		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
+		// The first docker tag failed: Docker's error is hidden, and one line says what the
+		// operator needs to know — the old image could not be kept, going back rebuilds it.
+		expect(result.output).toContain("the old image could not be kept; going back would rebuild it");
+		expect(result.output).not.toContain("No such image");
 		expect(head()).toBe(before);
 		// The only up of the way back is the one with a build: the bad image is never brought
 		// up again first.
@@ -790,7 +992,14 @@ describe("the update script", () => {
 		expect(head()).toBe(before);
 		expect(dockerArgs()).toContain("compose build\n");
 		expect(dockerArgs()).not.toContain("compose up");
-		// The build had begun: the image had kept its second name, and the way back that ended
+		// The build had begun — it moved the name to the new image already, though the up had
+		// not begun: whatever up_started is, the way back puts the name back through the
+		// second name, and the name ends on the old image id.
+		expect(dockerArgs()).toContain("tag fullrag-rag-api:before-update fullrag-rag-api");
+		expect(readFileSync(join(state, "image-tags"), "utf8")).toContain(
+			"fullrag-rag-api sha256:old-image-id",
+		);
+		// The image had kept its second name through the build, and the way back that ended
 		// well removes it. The marker is gone with it.
 		expect(dockerArgs()).toContain("rmi fullrag-rag-api:before-update");
 		expect(existsSync(markerFile())).toBe(false);
@@ -967,6 +1176,26 @@ describe("the update script", () => {
 		expect(existsSync(markerFile())).toBe(true);
 	});
 
+	it("does not say nothing was changed when git status fails after the merge", async () => {
+		setup();
+		// The real <branch>.lock: git writes the files, then cannot move the ref — and from
+		// there on, git status fails: tree_is must not take the empty output of a failed
+		// status for a clean tree, or "nothing was changed" would be said of a half-updated
+		// repository.
+		const branch = git(install, "symbolic-ref", "--short", "HEAD").trim();
+		writeFileSync(join(install, ".git", "refs", "heads", `${branch}.lock`), "");
+		fakeGitStatusFailsAfterMerge();
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("half updated");
+		expect(result.output).not.toContain("nothing was changed");
+		// The ref never moved: HEAD is still the old commit, the files the new ones. The swap
+		// began and did not end: the marker stays.
+		expect(head()).toBe(before);
+		expect(existsSync(markerFile())).toBe(true);
+	});
+
 	it("reports the marker on a second run after a half-updated merge failure", async () => {
 		setup();
 		// The same real <branch>.lock, run twice: the first run fails half way and leaves the
@@ -986,7 +1215,7 @@ describe("the update script", () => {
 		expect(second.output).not.toContain("Already up to date");
 		expect(second.output).toContain("not clean");
 		expect(second.output).toContain(`git reset --hard ${before}`);
-		expect(second.output).toContain(markerFile());
+		expect(second.output).toContain(shellQuoted(markerFile()));
 		// Nothing was touched: HEAD is still the old commit, the files still the new ones, and
 		// the marker stays until the operator runs the printed commands.
 		expect(head()).toBe(before);
@@ -1028,11 +1257,12 @@ describe("the update script", () => {
 		// not the wrapper — and the way back runs with the output closed.
 		const fifo = join(dir, "out.fifo");
 		spawnSync("mkfifo", [fifo]);
-		const wrapper = spawn(
-			"/bin/bash",
-			[
-				"-c",
-				`set -m
+		const wrapper = track(
+			spawn(
+				"/bin/bash",
+				[
+					"-c",
+					`set -m
 bash "$0" v0.3.0 --yes >"$1" 2>&1 &
 pid=$!
 set +m
@@ -1040,18 +1270,19 @@ printf 'PID:%s\\n' "$pid"
 wait "$pid"
 printf 'EXIT:%s\\n' "$?"
 `,
-				join(install, "scripts", "update.sh"),
-				fifo,
-			],
-			{
-				cwd: install,
-				env: {
-					PATH: `${bin}:${process.env.PATH ?? ""}`,
-					FULLRAG_TEST_STATE: state,
-					HOME: dir,
+					join(install, "scripts", "update.sh"),
+					fifo,
+				],
+				{
+					cwd: install,
+					env: {
+						PATH: `${bin}:${process.env.PATH ?? ""}`,
+						FULLRAG_TEST_STATE: state,
+						HOME: dir,
+					},
+					stdio: ["pipe", "pipe", "pipe"],
 				},
-				stdio: ["pipe", "pipe", "pipe"],
-			},
+			),
 		);
 		let wrapperOutput = "";
 		wrapper.stdout.on("data", (chunk) => (wrapperOutput += String(chunk)));
@@ -1215,7 +1446,7 @@ exec "${realGit()}" "$@"
 		expect(second.output).toContain("did not finish");
 		expect(second.output).toContain("to finish");
 		expect(second.output).toContain("to go back");
-		expect(second.output).toContain(`rm ${markerFile()}`);
+		expect(second.output).toContain(`rm ${shellQuoted(markerFile())}`);
 		// The lock of the killed run is gone, taken over; the marker stays for the operator.
 		noLock();
 		expect(existsSync(markerFile())).toBe(true);
@@ -1237,6 +1468,10 @@ exec "${realGit()}" "$@"
 		expect(result.output).toContain("to go back");
 		expect(result.output).toContain(`git reset --keep ${oldSha}`);
 		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
+		// The commands are pasteable: indented, without the update: prefix, joined with &&,
+		// the paths quoted with %q — the test path holds a space.
+		expect(result.output).toContain(`cd ${shellQuoted(install)}`);
+		expect(result.output).toContain(`rm ${shellQuoted(markerFile())}`);
 		// The printed commands run in the repository, as the operator would run them: both
 		// blocks, and they end clean — the code at the old commit, the marker gone.
 		repairWithPrintedCommands(result.output);
@@ -1267,11 +1502,67 @@ exec "${realGit()}" "$@"
 		const result = await update(["v0.2.0", "--yes"]);
 		expect(result.code).toBe(1);
 		expect(result.output).toContain("not clean");
+		// The dirty case says what git status shows: new files that the update may have left.
+		expect(result.output).toContain("git status shows new files that the update may have left");
 		expect(result.output).toContain("discards the changes in tracked files");
 		expect(result.output).toContain(`git reset --hard ${oldSha}`);
 		repairWithPrintedCommands(result.output);
 		expect(head()).toBe(oldSha);
 		expect(readFileSync(join(install, ".env.example"), "utf8")).toBe("PORT=3333\nLOG_LEVEL=info\n");
+		expect(existsSync(markerFile())).toBe(false);
+	});
+
+	it("does not offer --hard when HEAD is elsewhere with a clean tree", async () => {
+		setup();
+		// HEAD at a third release, clean: neither the old commit of the marker nor its target.
+		git(install, "fetch", "--quiet", "origin", "refs/tags/v0.3.0:refs/tags/v0.3.0");
+		git(install, "checkout", "--quiet", "v0.3.0");
+		const oldSha = git(install, "rev-parse", "v0.1.0^{commit}").trim();
+		writeFileSync(markerFile(), `${oldSha}\nv0.2.0\n`);
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		// No --hard: the tree is clean, HEAD is elsewhere on purpose — the code is where it
+		// is, and the way out says so and puts the service up at the current code.
+		expect(result.output).not.toContain("git reset --hard");
+		const short = git(install, "rev-parse", "--short", "HEAD").trim();
+		expect(result.output).toContain(short);
+		expect(result.output).toContain("neither of the two");
+		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
+		// The run changes nothing: the marker stays for the operator.
+		expect(existsSync(markerFile())).toBe(true);
+		noDocker();
+	});
+
+	it("runs the finish block alone: the exit code is 0 and the up ran", async () => {
+		setup();
+		// HEAD at the tag, clean: the marker's way out offers to finish — up at the target
+		// code — and to go back. The finish block, run alone as the operator would paste it.
+		git(install, "fetch", "--quiet", "origin", "refs/tags/v0.2.0:refs/tags/v0.2.0");
+		git(install, "reset", "--hard", "v0.2.0");
+		const oldSha = git(install, "rev-parse", "v0.1.0^{commit}").trim();
+		writeFileSync(markerFile(), `${oldSha}\nv0.2.0\n`);
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(runPrintedBlock(result.output, "to finish:")).toBe(0);
+		// The up ran — at the target code — and the marker went away with the block.
+		expect(existsSync(join(state, "docker-args"))).toBe(true);
+		expect(dockerArgs()).toContain("compose up -d --build --wait --wait-timeout 180\n");
+		expect(head()).toBe(git(install, "rev-parse", "v0.2.0^{commit}").trim());
+		expect(existsSync(markerFile())).toBe(false);
+	});
+
+	it("runs the go-back block alone: the exit code is 0, the up ran and the code is old", async () => {
+		setup();
+		git(install, "fetch", "--quiet", "origin", "refs/tags/v0.2.0:refs/tags/v0.2.0");
+		git(install, "reset", "--hard", "v0.2.0");
+		const oldSha = git(install, "rev-parse", "v0.1.0^{commit}").trim();
+		writeFileSync(markerFile(), `${oldSha}\nv0.2.0\n`);
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(runPrintedBlock(result.output, "to go back:")).toBe(0);
+		expect(existsSync(join(state, "docker-args"))).toBe(true);
+		expect(dockerArgs()).toContain("compose up -d --build --wait --wait-timeout 180\n");
+		expect(head()).toBe(oldSha);
 		expect(existsSync(markerFile())).toBe(false);
 	});
 
@@ -1313,37 +1604,55 @@ exec "${realGit()}" "$@"
 		setup();
 		// The merge waits for a file to appear: the test decides when it ends. A signal during
 		// the merge only records: the way back starts after the merge ended, never in the
-		// middle of it — the broken code would have raced the merge.
+		// middle of it — the broken code would have raced the merge. The loop has a limit in
+		// time — thirty seconds — so it ends by itself even if the test never releases the
+		// merge: no job is left running, and the merge never runs late.
 		writeTool(
 			"git",
 			`#!/usr/bin/env bash
 if [ "\${1:-}" = merge ]; then
 	printf 'started\\n' >>"$FULLRAG_TEST_STATE/merge-started"
-	while [ ! -e "$FULLRAG_TEST_STATE/merge-release" ]; do sleep 0.1; done
+	i=0
+	while [ ! -e "$FULLRAG_TEST_STATE/merge-release" ] && [ "$i" -lt 300 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	if [ ! -e "$FULLRAG_TEST_STATE/merge-release" ]; then exit 1; fi
 fi
 exec "${realGit()}" "$@"
 `,
 		);
 		const before = head();
 		const running = runUpdate(["v0.3.0", "--yes"]);
-		await waitUntil(() => existsSync(join(state, "merge-started")), "the merge to start");
-		running.child.kill("SIGINT");
-		let exited = false;
-		running.done.then(() => {
-			exited = true;
-		});
-		await new Promise((resolveSleep) => setTimeout(resolveSleep, 700));
-		expect(exited).toBe(false);
-		// The merge ends well; now the way back starts.
-		writeFileSync(join(state, "merge-release"), "");
-		const result = await running.done;
-		expect(result.code).toBe(130);
-		expect(result.output).toContain("the update was interrupted");
-		expect(result.output).toContain("The previous version is back.");
-		expect(head()).toBe(before);
-		// The build never began: the merge ended first, then the way back.
-		expect(dockerArgs()).not.toContain("compose build");
-		expect(existsSync(markerFile())).toBe(false);
+		try {
+			await waitUntil(() => existsSync(join(state, "merge-started")), "the merge to start");
+			running.child.kill("SIGINT");
+			let exited = false;
+			running.done.then(() => {
+				exited = true;
+			});
+			await new Promise((resolveSleep) => setTimeout(resolveSleep, 700));
+			expect(exited).toBe(false);
+			// The merge ends well; now the way back starts.
+			writeFileSync(join(state, "merge-release"), "");
+			const result = await running.done;
+			expect(result.code).toBe(130);
+			expect(result.output).toContain("the update was interrupted");
+			expect(result.output).toContain("The previous version is back.");
+			expect(head()).toBe(before);
+			// The build never began: the merge ended first, then the way back.
+			expect(dockerArgs()).not.toContain("compose build");
+			expect(existsSync(markerFile())).toBe(false);
+		} finally {
+			// The test ends what it started: the merge is released — the fake git never runs
+			// past its limit — and the update is ended if it still runs.
+			writeFileSync(join(state, "merge-release"), "");
+			try {
+				running.child.kill("SIGKILL");
+			} catch {
+				// the child already ended
+			}
+		}
 	});
 
 	it("merges with --no-overwrite-ignore, so an ignored file is not overwritten", async () => {
@@ -1372,6 +1681,35 @@ exec "${realGit()}" "$@"
 		expect(readFileSync(join(install, "local-note.txt"), "utf8")).toBe("mine\n");
 		expect(head()).toBe(before);
 		expect(readFileSync(gitLog, "utf8")).toContain("merge --ff-only --no-overwrite-ignore v0.4.0");
+	});
+
+	it("removes the marker and the second name when the merge was refused cleanly", async () => {
+		setup();
+		// A fourth release tracks the file the installation ignores and has its own version
+		// of: git refuses the merge before it touches anything — a clean refusal, the tree
+		// stays clean, "nothing was changed" is true.
+		writeFileSync(join(upstream, "local-note.txt"), "theirs\n");
+		git(upstream, "add", "local-note.txt");
+		git(upstream, "commit", "-m", "track the local note");
+		git(upstream, "tag", "-a", "v0.4.0", "-m", "Fourth release");
+		git(upstream, "push", "--quiet", "origin", "HEAD", "v0.4.0");
+		writeFileSync(join(install, ".gitignore"), "local-note.txt\n");
+		writeFileSync(join(install, "local-note.txt"), "mine\n");
+		const before = head();
+		const first = await update(["v0.4.0", "--yes"]);
+		expect(first.code).toBe(1);
+		expect(first.output).toContain("nothing was changed");
+		// The swap never began: the marker and the second name go away before the message —
+		// the next run must not report an unfinished update.
+		expect(existsSync(markerFile())).toBe(false);
+		expect(dockerArgs()).toContain("rmi fullrag-rag-api:before-update");
+		// The second run finds no marker: the merge is refused again, cleanly.
+		const second = await update(["v0.4.0", "--yes"]);
+		expect(second.code).toBe(1);
+		expect(second.output).not.toContain("did not finish");
+		expect(second.output).toContain("nothing was changed");
+		expect(existsSync(markerFile())).toBe(false);
+		expect(head()).toBe(before);
 	});
 
 	it("refuses the second of two updates started together", async () => {
@@ -1532,17 +1870,19 @@ describe("the launcher's update handling", () => {
 		env: Record<string, string> = {},
 	): Promise<RunResult> {
 		return new Promise((resolveRun, rejectRun) => {
-			const child = spawn("/bin/bash", [join(fake, "scripts", "fullrag"), ...args], {
-				cwd: fake,
-				env: {
-					PATH: `${join(fake, "bin")}:${process.env.PATH ?? ""}`,
-					HOME: dir,
-					UPDATE_LOG: join(dir, "update-args"),
-					DOCKER_LOG: join(dir, "docker-log"),
-					...env,
-				},
-				stdio: ["pipe", "pipe", "pipe"],
-			});
+			const child = track(
+				spawn("/bin/bash", [join(fake, "scripts", "fullrag"), ...args], {
+					cwd: fake,
+					env: {
+						PATH: `${join(fake, "bin")}:${process.env.PATH ?? ""}`,
+						HOME: dir,
+						UPDATE_LOG: join(dir, "update-args"),
+						DOCKER_LOG: join(dir, "docker-log"),
+						...env,
+					},
+					stdio: ["pipe", "pipe", "pipe"],
+				}),
+			);
 			let output = "";
 			child.stdout.on("data", (chunk) => (output += String(chunk)));
 			child.stderr.on("data", (chunk) => (output += String(chunk)));
@@ -1630,16 +1970,18 @@ describe("the update check and its cache", () => {
 		env: Record<string, string> = {},
 	): Promise<RunResult> {
 		return new Promise((resolveRun, rejectRun) => {
-			const child = spawn("/bin/bash", ["-c", `. "${at}/scripts/check-update.sh"; ${code}`], {
-				cwd: at,
-				env: {
-					PATH: `${bin}:${process.env.PATH ?? ""}`,
-					HOME: dir,
-					FULLRAG_TEST_STATE: state,
-					...env,
-				},
-				stdio: ["pipe", "pipe", "pipe"],
-			});
+			const child = track(
+				spawn("/bin/bash", ["-c", `. "${at}/scripts/check-update.sh"; ${code}`], {
+					cwd: at,
+					env: {
+						PATH: `${bin}:${process.env.PATH ?? ""}`,
+						HOME: dir,
+						FULLRAG_TEST_STATE: state,
+						...env,
+					},
+					stdio: ["pipe", "pipe", "pipe"],
+				}),
+			);
 			let output = "";
 			child.stdout.on("data", (chunk) => (output += String(chunk)));
 			child.stderr.on("data", (chunk) => (output += String(chunk)));
@@ -1932,9 +2274,12 @@ describe("the update check and its cache", () => {
 		// The check reads the cache — the old time — and waits inside the read.
 		const running = runCheck(at, "check_for_update");
 		// What the other session writes when it finishes: the time of its attempt and the
-		// tag it found.
+		// tag it found. The time is thirty seconds ago: recent enough to wait a day — and
+		// never in the future of the check's now, which it caught before waiting inside the
+		// read: a second boundary crossed in between would make a now-time future, and a
+		// future time counts as never.
 		await waitUntil(() => existsSync(join(state, "sed-read-done")), "the check to read the cache");
-		writeFileSync(cacheFile(at), `${Math.floor(Date.now() / 1000)}\nv0.5.0\n`);
+		writeFileSync(cacheFile(at), `${Math.floor(Date.now() / 1000) - 30}\nv0.5.0\n`);
 		const result = await running;
 		expect(result.code).toBe(0);
 		// The time read again, with the lock held, is the other check's — recent: this one
@@ -2048,17 +2393,19 @@ describe("the update check and its cache", () => {
 		// The launch the session does: the check in the background, every descriptor on
 		// /dev/null. The caller leaves at once; the check hangs alone, bounded by its own curl.
 		const start = Date.now();
-		const child = spawn(
-			"/bin/bash",
-			[
-				"-c",
-				`. "${at}/scripts/check-update.sh"; ( check_for_update ) </dev/null >/dev/null 2>&1 &`,
-			],
-			{
-				cwd: at,
-				env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: dir, FULLRAG_TEST_STATE: state },
-				stdio: "ignore",
-			},
+		const child = track(
+			spawn(
+				"/bin/bash",
+				[
+					"-c",
+					`. "${at}/scripts/check-update.sh"; ( check_for_update ) </dev/null >/dev/null 2>&1 &`,
+				],
+				{
+					cwd: at,
+					env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: dir, FULLRAG_TEST_STATE: state },
+					stdio: "ignore",
+				},
+			),
 		);
 		const closed = await new Promise<number | null>((done) => child.on("close", done));
 		const elapsed = Date.now() - start;
@@ -2129,18 +2476,20 @@ exit 0
 		env: Record<string, string> = {},
 	): Promise<RunResult> {
 		return new Promise((resolveRun, rejectRun) => {
-			const child = spawn("/bin/bash", [join(fake, "scripts", "fullrag"), ...args], {
-				cwd: fake,
-				env: {
-					PATH: `${join(fake, "bin")}:${process.env.PATH ?? ""}`,
-					HOME: dir,
-					DOCKER_LOG: join(fake, "docker-log"),
-					CURL_LOG: join(fake, "curl-log"),
-					FULLRAG_SESSION: "1",
-					...env,
-				},
-				stdio: ["pipe", "pipe", "pipe"],
-			});
+			const child = track(
+				spawn("/bin/bash", [join(fake, "scripts", "fullrag"), ...args], {
+					cwd: fake,
+					env: {
+						PATH: `${join(fake, "bin")}:${process.env.PATH ?? ""}`,
+						HOME: dir,
+						DOCKER_LOG: join(fake, "docker-log"),
+						CURL_LOG: join(fake, "curl-log"),
+						FULLRAG_SESSION: "1",
+						...env,
+					},
+					stdio: ["pipe", "pipe", "pipe"],
+				}),
+			);
 			let output = "";
 			child.stdout.on("data", (chunk) => (output += String(chunk)));
 			child.stderr.on("data", (chunk) => (output += String(chunk)));

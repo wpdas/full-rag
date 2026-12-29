@@ -162,9 +162,11 @@ fullrag update [<tag>] [--yes]
 Takes the installation to `<tag>` — the latest published release when it is omitted — and brings the
 service up on it; it needs git and curl besides Docker. The update is one script on the host,
 `scripts/update.sh`: it refuses, changing nothing, a tag that does not look like `v0.0.0`, one not
-newer than the installed version, tracked files changed, HEAD not an ancestor of the tag, or
-another update running — a lock in the git dir, live while the pid it holds is an update (its args
-show `update.sh`) and taken over from a dead or unrelated one; a lock without a pid is busy while
+newer than the installed version, tracked files changed (a `git status` that fails is not a clean
+tree), HEAD not an ancestor of the tag, or another update running — a lock in the git dir, live
+while the pid it holds is an update (its args show `update.sh`; a live pid whose `ps` fails or
+answers nothing is busy too) and taken over from a dead or unrelated one — the pid inside the moved
+folder is checked against the one judged, or the lock goes back; a lock without a pid is busy while
 it is young. It then shows the releases in between, oldest first, their titles and notes (clean of
 control characters: they are text from the network), and the settings in the new `.env.example`
 that the current one does not have, and asks `Update to vX? A backup is saved first. [y/N]` — the
@@ -172,27 +174,34 @@ default is no; `--yes` answers it, and without a terminal it is required. After 
 the backup: the collection and the keys, strictly — a backup that is not whole fails, a missing
 keys file is fine. Then the image of the running service gets its second name
 (`<name>:before-update`) — the build gives the name to the new image, and the containerd image
-store loses the old image's id with it — and a marker of the swap (`fullrag-update.unfinished`:
-the old commit and the target tag) is written just before the repository goes to the tag by a
-fast-forward merge; the image is rebuilt while the old service runs, and the new one is brought up
-with a bounded wait on its healthcheck. Any failure or interruption after the merge goes back to
-the old version, with the service up again: the way back's commands run where the terminal's
-signals do not reach — a second Ctrl+C cannot stop it — the code is verified back before the
-service, and the old image keeps its second name through the build, so the way back puts the name
-back and the service comes up without a build; without the old image — no service ran, the tag
-failed — it goes straight to a build, never bringing the bad image up again first. When the way
-back cannot finish, the commands to do it by hand are printed, with the backup paths. The marker
-is removed only at a full success, or after a way back that is verified — HEAD, clean tree, the
-service up when it had to be; every other exit leaves it, and the next run finds it, before
-"Already up to date" could say otherwise, and prints the way out by the real state of the
-repository: finish the update or go back, when HEAD is the tag and the tree is clean; put the
-service in step with the code, when HEAD is the old commit and the tree is clean; or
-`git reset --hard` to the old commit — discarding the changes in tracked files — when the tree is
-dirty or HEAD is elsewhere. Each block of commands starts with the cd to the repository and ends
-with the rm of the marker. A marker that cannot be read says so, and prints only its path and a
-`git status` hint. A release that needs new settings or a reindex is not refused: it is shown
-before the question. `.env` and the volumes are never written, and `docker compose down -v` never
-runs.
+store loses the old image's id with it; when the tag fails, one line says the old image could not
+be kept and going back would rebuild it, and Docker's error stays hidden — and a marker of the
+swap (`fullrag-update.unfinished`: the old commit and the target tag) is written just before the
+repository goes to the tag by a fast-forward merge; the image is rebuilt while the old service
+runs, and the new one is brought up with a bounded wait on its healthcheck. Any failure or
+interruption after the merge goes back to the old version, with the service up again: the way
+back's commands run where the terminal's signals do not reach — a second Ctrl+C cannot stop it —
+the code is verified back before the service, and the old image keeps its second name through the
+build — whatever the update had reached, the build may have moved the name already — so the way
+back puts the name back through it and the service comes up without a build; when the name could
+not be put back and the service had not been brought up again, the way back says so and keeps the
+marker and the second name; without the saved image — no service ran, the tag failed — it goes
+straight to a build, never bringing the bad image up again first. When the way back cannot finish,
+the commands to do it by hand are printed, with the backup paths. The marker is removed only at a
+full success, after a way back that is verified — HEAD, clean tree, the service up when it had to
+be — or when git refused the merge cleanly and the swap never began; every other exit leaves it,
+and the next run finds it, before "Already up to date" could say otherwise, and prints the way out
+by the real state of the repository: finish the update or go back, when HEAD is the tag and the
+tree is clean; put the service in step with the code, when HEAD is the old commit and the tree is
+clean; put the service up at the code that is there — no reset, HEAD is elsewhere on purpose — when
+HEAD is neither of the two with a clean tree; or `git reset --hard` to the old commit — discarding
+the changes in tracked files, which `git status` shows as new files the update may have left — when
+the tree is dirty. Each block of commands starts with the cd to the repository and ends with the
+rm of the marker; the commands are joined with `&&`, one per line, indented and without the
+`update:` prefix, the paths quoted for the shell: they can be pasted. A marker that cannot be read
+says so, and prints only its path and a `git status` hint. A release that needs new settings or a
+reindex is not refused: it is shown before the question. `.env` and the volumes are never written,
+and `docker compose down -v` never runs.
 
 The menu offers the update: the session checks for a new release once at its start, in the
 background, every descriptor on `/dev/null`, so nothing waits — at most one attempt a day, also when
