@@ -12,6 +12,8 @@ an LLM or an agent.
 
 - **Multi-tenant**: each API key is limited to its tenants and may be read-only, and Qdrant itself
   refuses reads without one
+- **Keys from the command line**: `fullrag` creates, rotates and revokes API keys without a restart, and
+  copies a new key to your clipboard without showing it. The service keeps only hashes of them
 - **Bring your own model**: any OpenAI-compatible embedding server; `bge-m3` by default, chosen for Portuguese
 - **Files, URLs or plain text**: PDF, HTML, Markdown and text, uploaded or fetched from a public URL, with a
   registry to add more formats. Pages are read without running their JavaScript
@@ -69,7 +71,7 @@ that only searches takes `Search only`, which is read-only. Keep keys on the app
 ## Admin panel
 
 To turn the panel on, set `ENABLE_ADMIN=true` and an `ADMIN_KEY` of at least 24 characters, different
-from the application keys in `API_KEYS`, and restart. It lives at `http://localhost:3333/admin` and
+from the application keys, and restart. It lives at `http://localhost:3333/admin` and
 signs in with that key — the application keys do not work there. From it you list the tenants, add a
 file, a text or several URLs, replace and delete documents, and test a search with its scores.
 
