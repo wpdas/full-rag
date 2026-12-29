@@ -1,0 +1,904 @@
+import { type FileHandle, open } from "node:fs/promises";
+import { type ApiKey, type KeyAccess, parseApiKeys } from "../config.js";
+import { authorizeOperator } from "../middlewares/auth.js";
+import { hashKey, type KeyStore, KeyStoreError, type UndoOutcome } from "../services/key-store.js";
+import type { AuthorizedTenant } from "../utils/tenant.js";
+import { TENANT_ID_PATTERN } from "../utils/tenant.js";
+import { VERSION } from "../version.js";
+import { parseArgs, UsageError } from "./args.js";
+import { colorMode, dim, gradientAt, LOGO_COLORS, style } from "./color.js";
+import type { CliIo, KeyReader } from "./io.js";
+import { Interrupted, pick } from "./menu.js";
+import { titleLines } from "./title.js";
+
+/** What the command asks for in `keys create`: one key, or a pair of them. */
+type CreateAccess = "pair" | KeyAccess;
+
+/** The limit of a key name: TENANT_ID_PATTERN allows one start and at most 63 more. */
+const NAME_MAX = 64;
+
+/** What the command needs from the outside world; the tests replace the pieces. */
+export interface CliDeps {
+	io: CliIo;
+	keys: KeyReader;
+	env: NodeJS.ProcessEnv;
+	store: KeyStore;
+	/** Counts the documents of a tenant; only `tenants list` uses it. */
+	countDocuments(tenant: AuthorizedTenant): Promise<number>;
+}
+
+/** A failure the command expects: one line on stderr, exit code 1. */
+export class ExpectedFailure extends Error {}
+
+const isYes = (answer: string): boolean => /^(y|yes)$/i.test(answer.trim());
+
+const firstLine = (error: unknown): string =>
+	(error instanceof Error ? error.message : String(error)).split("\n")[0] ?? String(error);
+
+/** A message: stdout in a terminal, stderr without one, so scripts read only the data. */
+const say = (io: CliIo, text: string): void => {
+	if (io.tty) io.out(text);
+	else io.err(text);
+};
+
+/** Runs the command: the exit code of the process. */
+export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
+	try {
+		return await dispatch(argv, deps);
+	} catch (error) {
+		if (error instanceof UsageError) {
+			deps.io.err(`${error.message}\n`);
+			return 2;
+		}
+		if (error instanceof ExpectedFailure || error instanceof KeyStoreError) {
+			deps.io.err(`${error.message}\n`);
+			return 1;
+		}
+		if (error instanceof Interrupted) {
+			return 130;
+		}
+		// Anything else is a bug, not an expected failure: one opaque line, like the service.
+		deps.io.err("fullrag: unexpected error.\n");
+		return 1;
+	}
+}
+
+async function dispatch(argv: readonly string[], deps: CliDeps): Promise<number> {
+	// Alone in a terminal: the menu. Not a terminal: the help.
+	if (argv.length === 0) {
+		if (deps.io.interactive) return runMenu(deps);
+		deps.io.out(helpText([]));
+		return 0;
+	}
+	const [first, ...rest] = argv;
+	if (first === "--version") {
+		deps.io.out(`${VERSION}\n`);
+		return 0;
+	}
+	if (first === undefined) throw new UsageError(`Unknown command. Run \`fullrag help\`.`);
+	if (first === "--help" || first === "-h" || first === "help") return helpCommand(rest, deps);
+	if (first === "keys") return keysCommand(rest, deps);
+	if (first === "tenants") return tenantsCommand(rest, deps);
+	throw new UsageError(`Unknown command "${first}". Run \`fullrag help\`.`);
+}
+
+// --- help -------------------------------------------------------------------------------
+
+function helpCommand(path: readonly string[], deps: CliDeps): number {
+	// `help`, `help keys`, `help keys create`, ...: the path is validated, then its help prints.
+	const [first, second] = path;
+	if (first !== undefined) {
+		if (first !== "keys" && first !== "tenants") {
+			throw new UsageError(`Unknown command "${first}". Run \`fullrag help\`.`);
+		}
+		if (second !== undefined) {
+			const known = first === "keys" ? ["create", "list", "rotate", "revoke"] : ["list"];
+			if (!known.includes(second)) {
+				throw new UsageError(`Unknown command "${second}". Run \`fullrag ${first} help\`.`);
+			}
+		}
+	}
+	deps.io.out(helpText(path));
+	return 0;
+}
+
+/** The help of a command path: `[]` the general one, `["keys"]`, `["keys", "create"]`, ... */
+function helpText(path: readonly string[]): string {
+	if (path.length === 0) {
+		return `fullrag — manage the API keys of the Full RAG service.
+
+Usage:
+  fullrag                 a menu, in a terminal
+  fullrag <command>       run a command
+
+Commands:
+  keys create             create API keys
+  keys list               list the API keys
+  keys rotate <name>      rotate a key; --finish ends it, --cancel undoes it
+  keys revoke <name>      revoke a key
+  tenants list            list the tenants, with their documents and keys
+  help [command]          show this help
+
+Options:
+  -h, --help              show the help of a command
+  --version               show the version
+
+Run \`fullrag\` alone in a terminal for the menu. The full reference is in docs/CLI.md.
+`;
+	}
+	const [first, second] = path;
+	if (first === "keys") {
+		if (second === undefined) {
+			return `fullrag keys — manage the API keys kept in a file of hashes.
+
+Usage:
+  fullrag keys <command>
+
+Commands:
+  create                  create API keys
+  list                    list the API keys
+  rotate <name>           rotate a key; --finish ends it, --cancel undoes it
+  revoke <name>           revoke a key
+
+Run \`fullrag keys <command> --help\` for the details of each one.
+`;
+		}
+		if (second === "create") {
+			return `fullrag keys create — create API keys.
+
+Usage:
+  fullrag keys create [--tenant a[,b]] [--access pair|read|write] [--name n] [--show] [--yes]
+
+Creates one key, or a pair when the access is "pair": <name>-search reads and <name>-index
+writes. The names come from --name, or from the first tenant. What is missing is asked in a
+terminal. The new keys are copied to the clipboard without being shown; --show prints them as
+"name<TAB>key" lines on stdout instead, and without a terminal it is required.
+`;
+		}
+		if (second === "list") {
+			return `fullrag keys list — list the API keys.
+
+Usage:
+  fullrag keys list
+
+The keys of API_KEYS appear as ".env entry <n>", without a date; a pending rotation is
+marked.
+`;
+		}
+		if (second === "rotate") {
+			return `fullrag keys rotate — rotate a key.
+
+Usage:
+  fullrag keys rotate <name> [--show] [--yes]
+  fullrag keys rotate <name> --finish [--yes]
+  fullrag keys rotate <name> --cancel [--yes]
+
+Creates and copies the new value; the old one still works until the rotation is finished.
+Run \`fullrag keys rotate <name> --finish\` once the application uses the new one. \`--cancel\`
+is the way out when the new value was lost: the new key stops working and the old one goes
+on alone. Both ask for confirmation.
+`;
+		}
+		if (second === "revoke") {
+			return `fullrag keys revoke — revoke a key.
+
+Usage:
+  fullrag keys revoke <name> [--yes]
+
+Shows the tenants and the access, and asks for confirmation (the default is no). The keys of
+API_KEYS are removed in .env, followed by \`make up\`.
+`;
+		}
+	}
+	if (first === "tenants") {
+		return `fullrag tenants — the tenants of the service.
+
+Usage:
+  fullrag tenants <command>
+
+Commands:
+  list                    list the tenants, with their documents and keys
+
+If Qdrant or the configuration fails, the tenants still show, with "?" as the document count.
+`;
+	}
+	throw new UsageError(`Unknown command. Run \`fullrag help\`.`);
+}
+
+// --- keys -------------------------------------------------------------------------------
+
+async function keysCommand(rest: readonly string[], deps: CliDeps): Promise<number> {
+	const [sub, ...args] = rest;
+	if (sub === undefined || sub === "--help" || sub === "-h" || sub === "help") {
+		deps.io.out(helpText(["keys", ...(sub === "help" ? args : [])]));
+		return 0;
+	}
+	switch (sub) {
+		case "create":
+			return keysCreate(args, deps);
+		case "list":
+			return keysList(args, deps);
+		case "rotate":
+			return keysRotate(args, deps);
+		case "revoke":
+			return keysRevoke(args, deps);
+		case "import":
+			return keysImport(deps);
+		case "export":
+			return keysExport(deps);
+		default:
+			throw new UsageError(`Unknown command "${sub}". Run \`fullrag keys help\`.`);
+	}
+}
+
+/** The new keys must reach the operator: the clipboard of the launcher, or --show. */
+function requireDelivery(deps: CliDeps, show: boolean): string | undefined {
+	const handoff = deps.env.FULLRAG_HANDOFF;
+	if (show) return undefined;
+	if (handoff === undefined || !deps.io.interactive) {
+		throw new ExpectedFailure(
+			"The new key needs a terminal to copy it to: run with --show to print it.",
+		);
+	}
+	return handoff;
+}
+
+/**
+ * Claims the handoff file of the launcher — `wx`, mode 0600 — BEFORE any change of the store:
+ * if it cannot be opened, nothing was created.
+ */
+async function claimHandoff(path: string): Promise<FileHandle> {
+	try {
+		return await open(path, "wx", 0o600);
+	} catch {
+		throw new ExpectedFailure(
+			"The handoff file could not be opened: nothing was created. Run the command again.",
+		);
+	}
+}
+
+/**
+ * Writes the claimed handoff file and closes it. If the write fails, `undo` takes back what
+ * this call created — the records it made and no others — and the operator is told what
+ * happened, naming the keys, and the command exits 1. Answers undefined when the keys
+ * reached the file.
+ */
+async function handoffOutcome(
+	io: CliIo,
+	handle: FileHandle,
+	created: ReadonlyArray<{ name: string; key: string }>,
+	undo: () => Promise<UndoOutcome>,
+	messages: {
+		undone: (created: ReadonlyArray<{ name: string; key: string }>, outcome: UndoOutcome) => string;
+		lost: (names: string) => string;
+	},
+): Promise<number | undefined> {
+	let written = false;
+	try {
+		await handle.writeFile(
+			`${created.map(({ name, key }) => `${name}\t${key}`).join("\n")}\n`,
+			"utf8",
+		);
+		written = true;
+	} catch {
+		// The write failed: below, undo and tell.
+	}
+	await handle.close().catch(() => {});
+	if (written) return undefined;
+	const names = created.map(({ name }) => name).join(", ");
+	try {
+		const outcome = await undo();
+		say(io, `${messages.undone(created, outcome)}\n`);
+	} catch {
+		say(io, `${messages.lost(names)}\n`);
+	}
+	return 1;
+}
+
+/** Delivers the new keys: on stdout with --show, or the message when the launcher reads them
+ * from the handoff file. */
+async function deliver(
+	deps: CliDeps,
+	created: ReadonlyArray<{ name: string; key: string }>,
+	show: boolean,
+	message: string,
+): Promise<number> {
+	if (show) {
+		// With --show and no terminal, stdout has only the keys: scripts read it.
+		for (const { name, key } of created) deps.io.out(`${name}\t${key}\n`);
+		if (deps.io.tty) deps.io.out(`${message}\n`);
+		else deps.io.err(`${message}\n`);
+		return 0;
+	}
+	say(deps.io, `${message}\n`);
+	return 0;
+}
+
+async function keysCreate(args: readonly string[], deps: CliDeps): Promise<number> {
+	const { options, flags, rest } = parseArgs(args, ["tenant", "access", "name"], ["show", "yes"]);
+	if (flags.has("help")) {
+		deps.io.out(helpText(["keys", "create"]));
+		return 0;
+	}
+	if (rest.length > 0) throw new UsageError(`Unexpected argument "${rest[0]}".`);
+	const show = flags.has("show");
+	// Refused BEFORE changing anything: the keys are shown only once, so they must have a way
+	// out — the clipboard of the launcher, or --show.
+	const handoff = requireDelivery(deps, show);
+
+	const tenants = await resolveTenants(options.tenant, deps);
+	const access = await resolveAccess(options.access, deps);
+
+	// The names: a pair gives <base>-search and <base>-index; a single key gives <base>. The
+	// base is --name or the first tenant, plus the suffix for a single key without --name.
+	const first = tenants[0];
+	if (first === undefined) throw new ExpectedFailure("At least one tenant is required.");
+	let base =
+		options.name ??
+		(access === "pair" ? first : `${first}${access === "read" ? "-search" : "-index"}`);
+	if (options.name !== undefined && !TENANT_ID_PATTERN.test(options.name)) {
+		throw new UsageError(`Invalid name "${options.name}".`);
+	}
+	// The names are checked against the limit before anything is created.
+	base = await resolveBaseName(base, access, deps);
+
+	// The handoff file is claimed before the first change: if it cannot be opened, nothing
+	// changes, and if the write fails once the keys exist, this call takes them back.
+	const claimed = handoff !== undefined ? await claimHandoff(handoff) : undefined;
+	for (;;) {
+		const requests =
+			access === "pair"
+				? [
+						{ name: `${base}-search`, tenants, access: "read" as KeyAccess },
+						{ name: `${base}-index`, tenants, access: "write" as KeyAccess },
+					]
+				: [{ name: base, tenants, access }];
+		try {
+			const created = await deps.store.create(requests);
+			const names = created.map(({ name }) => name).join(", ");
+			const plural = created.length === 1 ? "key" : "keys";
+			if (claimed !== undefined) {
+				const failure = await handoffOutcome(
+					deps.io,
+					claimed,
+					created,
+					// The undo acts on what this call created: the hash of each key says it,
+					// inside the program only — a hash is never printed.
+					() =>
+						deps.store.revokeCreated(
+							created.map(({ name, key }) => ({ name, hash: hashKey(key) })),
+						),
+					{
+						undone: (_made, outcome) => {
+							const revoked = outcome.done;
+							const left = outcome.leftAlone;
+							const revokedText =
+								revoked.length > 0
+									? `the new ${revoked.length === 1 ? "key" : "keys"} ${revoked.join(", ")} ${revoked.length === 1 ? "was" : "were"} revoked`
+									: "";
+							const leftText =
+								left.length > 0
+									? `the ${left.length === 1 ? "key" : "keys"} ${left.join(", ")} ${left.length === 1 ? "is" : "are"} no longer ${left.length === 1 ? "the one" : "the ones"} created, and ${left.length === 1 ? "was" : "were"} left alone`
+									: "";
+							const undone =
+								revokedText.length > 0 && leftText.length > 0
+									? `${revokedText}; ${leftText}`
+									: revokedText || leftText;
+							const again =
+								revoked.length > 0 ? ` Create ${revoked.length === 1 ? "it" : "them"} again.` : "";
+							return `The handoff file could not be written: ${undone}.${again}`;
+						},
+						lost: (taken) =>
+							`The handoff file could not be written, and revoking ${taken} failed too. The ${plural} exist: revoke ${taken} with \`fullrag keys revoke\` and create new ones.`,
+					},
+				);
+				if (failure !== undefined) return failure;
+			}
+			return await deliver(deps, created, show, `Created ${created.length} ${plural}: ${names}.`);
+		} catch (error) {
+			// A taken name explains itself and, in a terminal, asks for another one.
+			if (error instanceof KeyStoreError && error.code === "name_taken" && deps.io.interactive) {
+				say(deps.io, `${error.message}\n`);
+				// The new base goes through the same check of the limit: one over it explains
+				// itself and asks again, instead of failing the create.
+				base = await resolveBaseName(await askName(deps), access, deps);
+				continue;
+			}
+			throw error;
+		}
+	}
+}
+
+/** The base name, checked against the name limit before anything is created: a name over the
+ * limit explains the limit, and in a terminal asks for another base name. */
+async function resolveBaseName(base: string, access: CreateAccess, deps: CliDeps): Promise<string> {
+	for (;;) {
+		const names = access === "pair" ? [`${base}-search`, `${base}-index`] : [base];
+		const long = names.find((name) => name.length > NAME_MAX);
+		if (long === undefined) return base;
+		if (!deps.io.interactive) {
+			throw new ExpectedFailure(
+				`The name "${long}" is over the limit of ${NAME_MAX} characters for a name: use --name with a shorter name, or a shorter tenant id.`,
+			);
+		}
+		say(deps.io, `A name may have at most ${NAME_MAX} characters, and "${long}" is longer.\n`);
+		base = await askName(deps);
+	}
+}
+
+/** The tenants of --tenant, or the question, in a terminal. */
+async function resolveTenants(given: string | undefined, deps: CliDeps): Promise<string[]> {
+	if (given !== undefined) return splitTenants(given);
+	if (!deps.io.interactive) {
+		throw new ExpectedFailure("keys create needs --tenant without a terminal.");
+	}
+	const answer = await ask(deps, "Tenant id(s), comma separated: ", (value) => splitTenants(value));
+	return answer;
+}
+
+function splitTenants(given: string): string[] {
+	const tenants = given
+		.split(",")
+		.map((tenant) => tenant.trim())
+		.filter(Boolean);
+	if (tenants.length === 0) throw new UsageError("List at least one tenant id.");
+	for (const tenant of tenants) {
+		if (!TENANT_ID_PATTERN.test(tenant)) {
+			throw new UsageError(`Invalid tenant id "${tenant}".`);
+		}
+	}
+	return tenants;
+}
+
+const ACCESS_CHOICES = [
+	{ label: "One key to search, another to index (recommended for applications)", value: "pair" },
+	{ label: "Search only", value: "read" },
+	{ label: "Search, add, replace and delete", value: "write" },
+] as const;
+
+/** The access of --access, or the arrow menu of the choices, in a terminal. */
+async function resolveAccess(given: string | undefined, deps: CliDeps): Promise<CreateAccess> {
+	if (given !== undefined) {
+		if (given === "pair" || given === "read" || given === "write") return given;
+		throw new UsageError(`Unknown access "${given}": it must be "pair", "read" or "write".`);
+	}
+	if (!deps.io.interactive) {
+		throw new ExpectedFailure("keys create needs --access without a terminal.");
+	}
+	say(deps.io, "What should the key do?\n");
+	// The question is an interface, like the menu: without a terminal on stdout it goes to
+	// stderr, so the keys of --show stay the only thing on stdout.
+	const io = deps.io.tty ? deps.io : { ...deps.io, out: deps.io.err };
+	const chosen = await pick(
+		io,
+		deps.keys,
+		ACCESS_CHOICES.map((choice) => choice.label),
+		colorMode(deps.env, deps.io.tty),
+	);
+	if (chosen === null) throw new ExpectedFailure("Cancelled.");
+	const choice = ACCESS_CHOICES[chosen];
+	if (choice === undefined) throw new ExpectedFailure("Cancelled.");
+	return choice.value;
+}
+
+async function askName(deps: CliDeps): Promise<string> {
+	return ask(deps, "Choose another base name: ", (value) => {
+		if (!TENANT_ID_PATTERN.test(value)) {
+			throw new ExpectedFailure(`Invalid name "${value}".`);
+		}
+		return value;
+	});
+}
+
+/** Asks until the answer parses; an invalid answer explains itself and asks again — a question
+ * never leaves with a usage error; the input ending cancels the command. */
+async function ask<T>(deps: CliDeps, question: string, parse: (value: string) => T): Promise<T> {
+	for (;;) {
+		say(deps.io, question);
+		const line = await deps.io.line();
+		if (line === null) throw new ExpectedFailure("Cancelled.");
+		const value = line.trim();
+		if (value.length > 0) {
+			try {
+				return parse(value);
+			} catch (error) {
+				if (error instanceof ExpectedFailure || error instanceof UsageError) {
+					say(deps.io, `${error.message}\n`);
+					continue;
+				}
+				throw error;
+			}
+		}
+	}
+}
+
+/** The keys of API_KEYS, or none when the setting is absent or invalid: the keys commands
+ * never need the rest of the configuration, so an invalid API_KEYS only leaves them out. */
+function readApiKeys(deps: CliDeps): ApiKey[] {
+	const raw = deps.env.API_KEYS;
+	if (raw === undefined || raw === "") return [];
+	try {
+		return parseApiKeys(raw);
+	} catch {
+		deps.io.err("API_KEYS is set but invalid; only the keys of the file are listed.\n");
+		return [];
+	}
+}
+
+/** A table with the width of each column the longest cell of it. */
+function table(rows: readonly (readonly string[])[]): string {
+	const widths = (rows[0] ?? []).map((_, column) =>
+		Math.max(...rows.map((row) => (row[column] ?? "").length)),
+	);
+	return `${rows
+		.map((row) =>
+			row
+				.map((cell, column) => cell.padEnd(widths[column] ?? 0))
+				.join("  ")
+				.trimEnd(),
+		)
+		.join("\n")}\n`;
+}
+
+async function keysList(args: readonly string[], deps: CliDeps): Promise<number> {
+	const { flags, rest } = parseArgs(args, [], []);
+	if (flags.has("help")) {
+		deps.io.out(helpText(["keys", "list"]));
+		return 0;
+	}
+	if (rest.length > 0) throw new UsageError(`Unexpected argument "${rest[0]}".`);
+	const records = await deps.store.list();
+	const rows: string[][] = [["NAME", "TENANTS", "ACCESS", "ORIGIN", "CREATED"]];
+	readApiKeys(deps).forEach((apiKey, index) => {
+		const tenants = apiKey.tenants === "*" ? "*" : [...apiKey.tenants].join(", ");
+		rows.push([`.env entry ${index + 1}`, tenants, apiKey.access, ".env", "—"]);
+	});
+	for (const record of records) {
+		const access = record.rotating ? `${record.access} (rotating)` : record.access;
+		rows.push([
+			record.name,
+			record.tenants.join(", "),
+			access,
+			"file",
+			record.created_at.slice(0, 10),
+		]);
+	}
+	if (rows.length === 1) {
+		say(deps.io, "No keys. Create one with `fullrag keys create`.\n");
+		return 0;
+	}
+	deps.io.out(table(rows));
+	return 0;
+}
+
+async function keysRotate(args: readonly string[], deps: CliDeps): Promise<number> {
+	const { flags, rest } = parseArgs(args, [], ["finish", "cancel", "show", "yes"]);
+	if (flags.has("help")) {
+		deps.io.out(helpText(["keys", "rotate"]));
+		return 0;
+	}
+	if (rest.length !== 1) {
+		throw new UsageError(
+			rest.length === 0
+				? "keys rotate needs the name of the key."
+				: `Unexpected argument "${rest[0]}".`,
+		);
+	}
+	const name = rest[0];
+	if (name === undefined) throw new UsageError("keys rotate needs the name of the key.");
+	if (flags.has("finish") && flags.has("cancel")) {
+		throw new UsageError("keys rotate: --finish and --cancel are exclusive.");
+	}
+	if (flags.has("finish")) return finishRotation(name, flags.has("yes"), deps);
+	if (flags.has("cancel")) return cancelRotation(name, flags.has("yes"), deps);
+	const show = flags.has("show");
+	const handoff = requireDelivery(deps, show);
+	// The handoff file is claimed before the rotation: if it cannot be opened, nothing changes,
+	// and if the write fails once the new value exists, the rotation is cancelled back.
+	const claimed = handoff !== undefined ? await claimHandoff(handoff) : undefined;
+	const rotated = await deps.store.rotate(name);
+	if (claimed !== undefined) {
+		const failure = await handoffOutcome(
+			deps.io,
+			claimed,
+			[rotated],
+			// The undo acts on what this call created: the new hash says it, inside the
+			// program only — a hash is never printed.
+			() => deps.store.undoRotation(name, hashKey(rotated.key)),
+			{
+				undone: (_made, outcome) =>
+					outcome.done.length > 0
+						? `The handoff file could not be written: the rotation of ${name} was cancelled and the old key works. Rotate again when ready.`
+						: `The handoff file could not be written: the rotation of ${name} is no longer the one started, and was left alone.`,
+				// Only `--cancel`: the new value was never delivered, so `--finish` would stop
+				// the old key — the only one the application uses.
+				lost: (names) =>
+					`The handoff file could not be written and cancelling the rotation of ${names} failed too. The old key still works: cancel the rotation with \`fullrag keys rotate ${names} --cancel\`. Do not finish it: the new value was never delivered, and finishing it would cut the only key the application uses.`,
+			},
+		);
+		if (failure !== undefined) return failure;
+	}
+	return deliver(
+		deps,
+		[rotated],
+		show,
+		`The old key of "${name}" still works; run \`fullrag keys rotate ${name} --finish\` once the application uses the new one.`,
+	);
+}
+
+/** Cancels a pending rotation: the way out when a rotated key was lost. */
+async function cancelRotation(name: string, yes: boolean, deps: CliDeps): Promise<number> {
+	if (!yes) {
+		if (!deps.io.interactive) {
+			throw new ExpectedFailure("Cancelling a rotation needs confirmation: run with --yes.");
+		}
+		say(
+			deps.io,
+			`Cancel the rotation of "${name}"? The new key stops working and the old one goes on alone. [y/N] `,
+		);
+		const answer = await deps.io.line();
+		if (answer === null) throw new ExpectedFailure("Cancelled.");
+		if (!isYes(answer)) {
+			say(deps.io, "Cancelled.\n");
+			return 0;
+		}
+	}
+	await deps.store.cancelRotation(name);
+	say(
+		deps.io,
+		`The rotation of "${name}" is cancelled: the new key no longer works and the old one keeps working.\n`,
+	);
+	return 0;
+}
+
+async function finishRotation(name: string, yes: boolean, deps: CliDeps): Promise<number> {
+	if (!yes) {
+		if (!deps.io.interactive) {
+			throw new ExpectedFailure("Finishing a rotation needs confirmation: run with --yes.");
+		}
+		say(deps.io, `Finish the rotation of "${name}"? The old key stops working. [y/N] `);
+		const answer = await deps.io.line();
+		if (answer === null) throw new ExpectedFailure("Cancelled.");
+		if (!isYes(answer)) {
+			say(deps.io, "Cancelled.\n");
+			return 0;
+		}
+	}
+	await deps.store.finishRotation(name);
+	say(deps.io, `The rotation of "${name}" is finished: the old key no longer works.\n`);
+	return 0;
+}
+
+async function keysRevoke(args: readonly string[], deps: CliDeps): Promise<number> {
+	const { flags, rest } = parseArgs(args, [], ["yes"]);
+	if (flags.has("help")) {
+		deps.io.out(helpText(["keys", "revoke"]));
+		return 0;
+	}
+	if (rest.length !== 1) {
+		throw new UsageError(
+			rest.length === 0
+				? "keys revoke needs the name of the key."
+				: `Unexpected argument "${rest[0]}".`,
+		);
+	}
+	const name = rest[0];
+	if (name === undefined) throw new UsageError("keys revoke needs the name of the key.");
+	// The keys of API_KEYS are not in the file: they are removed in .env, with a restart.
+	const envEntry = /^\.env entry (\d+)$/.exec(name);
+	if (envEntry !== null) {
+		throw new ExpectedFailure(
+			`The key of .env entry ${envEntry[1]} is set in API_KEYS in .env: remove it there and run \`make up\`.`,
+		);
+	}
+	const records = await deps.store.list();
+	const record = records.find((candidate) => candidate.name === name);
+	if (record === undefined) {
+		throw new KeyStoreError("not_found", `No key named "${name}".`);
+	}
+	const yes = flags.has("yes");
+	if (!yes) {
+		if (!deps.io.interactive) {
+			throw new ExpectedFailure("Revoke needs confirmation: run with --yes.");
+		}
+		const what = record.access === "write" ? "search, add, replace and delete" : "only search";
+		say(
+			deps.io,
+			`Key "${name}" may ${what} ${record.tenants.join(", ")}. Revoke it? The key stops working at once. [y/N] `,
+		);
+		const answer = await deps.io.line();
+		if (answer === null) throw new ExpectedFailure("Cancelled.");
+		if (!isYes(answer)) {
+			say(deps.io, "Cancelled.\n");
+			return 0;
+		}
+	}
+	await deps.store.revoke(name);
+	say(deps.io, `Revoked "${name}".\n`);
+	return 0;
+}
+
+/** Hidden: the backup writes the keys file out through it. A missing file is no keys: empty. */
+async function keysExport(deps: CliDeps): Promise<number> {
+	// The keys as the service reads them: normalized, and valid by construction.
+	const records = await deps.store.load();
+	if (records.length === 0) return 0;
+	deps.io.out(`${JSON.stringify({ version: 1, keys: records }, null, "\t")}\n`);
+	return 0;
+}
+
+/** Hidden: `make restore-keys` sends the backup file in; the store validates and writes it.
+ * The whole input is read at once: a backup arrives in chunks of any size. */
+async function keysImport(deps: CliDeps): Promise<number> {
+	const text = await deps.io.readAll();
+	if (text.trim().length === 0) {
+		throw new ExpectedFailure("The keys to import are empty: send the backup file.");
+	}
+	const count = await deps.store.importText(text);
+	say(
+		deps.io,
+		`Imported ${count} ${count === 1 ? "key" : "keys"}: the service rereads the file without a restart.\n`,
+	);
+	return 0;
+}
+
+// --- tenants ----------------------------------------------------------------------------
+
+async function tenantsCommand(rest: readonly string[], deps: CliDeps): Promise<number> {
+	const [sub, ...args] = rest;
+	if (sub === undefined || sub === "--help" || sub === "-h" || sub === "help") {
+		deps.io.out(helpText(["tenants", ...(sub === "help" ? args : [])]));
+		return 0;
+	}
+	if (sub !== "list") {
+		throw new UsageError(`Unknown command "${sub}". Run \`fullrag tenants help\`.`);
+	}
+	return tenantsList(args, deps);
+}
+
+async function tenantsList(args: readonly string[], deps: CliDeps): Promise<number> {
+	const { flags, rest } = parseArgs(args, [], []);
+	if (flags.has("help")) {
+		deps.io.out(helpText(["tenants", "list"]));
+		return 0;
+	}
+	if (rest.length > 0) throw new UsageError(`Unexpected argument "${rest[0]}".`);
+	const apiKeys = readApiKeys(deps);
+	const records = await deps.store.list();
+	// The tenants: the ones named in API_KEYS and the ones of the stored keys, unique. "*" is
+	// not a name; a tenant reached only through "*" opens by name but is not listed.
+	const names = new Set<string>();
+	for (const apiKey of apiKeys) {
+		if (apiKey.tenants !== "*") {
+			for (const tenant of apiKey.tenants) names.add(tenant);
+		}
+	}
+	for (const record of records) {
+		for (const tenant of record.tenants) names.add(tenant);
+	}
+	const ordered = [...names].sort();
+	if (ordered.length === 0) {
+		say(deps.io, "No tenants. Create a key with `fullrag keys create`.\n");
+		return 0;
+	}
+	// The documents: one count per tenant through Qdrant. If Qdrant or the configuration
+	// fails, the tenants still show, with `?` as the count and one line on stderr.
+	let failed: string | null = null;
+	const rows: string[][] = [["TENANT", "DOCUMENTS", "KEYS"]];
+	for (const name of ordered) {
+		let count = "?";
+		if (failed === null) {
+			try {
+				count = String(await deps.countDocuments(authorizeOperator(name)));
+			} catch (error) {
+				failed = firstLine(error);
+				count = "?";
+			}
+		}
+		// The names of the keys of the tenant, with their access; the keys of API_KEYS as
+		// `.env entry <n>`.
+		const keys: string[] = [];
+		apiKeys.forEach((apiKey, index) => {
+			if (apiKey.tenants === "*" || [...apiKey.tenants].includes(name)) {
+				keys.push(`.env entry ${index + 1} (${apiKey.access})`);
+			}
+		});
+		for (const record of records) {
+			if (record.tenants.includes(name)) keys.push(`${record.name} (${record.access})`);
+		}
+		rows.push([name, count, keys.join(", ")]);
+	}
+	deps.io.out(table(rows));
+	if (failed !== null) {
+		deps.io.err(`The documents could not be counted: ${failed}\n`);
+	}
+	return 0;
+}
+
+// --- the menu ----------------------------------------------------------------------------
+
+/**
+ * The reserved exit codes of the menu round. The launcher's session loop (`scripts/fullrag`,
+ * which runs the menu as a child round marked `FULLRAG_SESSION=1` and passes `FULLRAG_MENU=1`
+ * to the program) reads them to decide what comes next: quit ends the session, the way back
+ * shows the menu again at once. The launcher names the same two constants in its own comment.
+ * Without `FULLRAG_MENU=1` — `pnpm cli`, the tests — the menu answers 0, as before: the codes
+ * belong to the session, not to the program.
+ */
+const MENU_QUIT = 10;
+const MENU_BACK = 11;
+
+/** What the menu round answers for `code`: the reserved one with FULLRAG_MENU=1, 0 without it. */
+function menuExit(deps: CliDeps, code: number): number {
+	return deps.env.FULLRAG_MENU === "1" ? code : 0;
+}
+
+const MENU_ITEMS = [
+	{ label: "Create keys", description: "create one key, or a pair to search and index" },
+	{ label: "List keys", description: "show the keys, their tenants and access" },
+	{ label: "Rotate a key", description: "give a key a new value" },
+	{ label: "Revoke a key", description: "stop a key from working" },
+	{ label: "List tenants", description: "show the tenants and their documents" },
+	{ label: "Help", description: "show the help of the command" },
+	{ label: "Quit", description: "leave the menu" },
+] as const;
+
+/** `fullrag` alone in a terminal: the title, the version and the menu. */
+async function runMenu(deps: CliDeps): Promise<number> {
+	const { io, keys } = deps;
+	const mode = colorMode(deps.env, io.tty);
+	// Every round the title lands on the first row of a clean screen: the cursor home and the
+	// screen cleared below it — never `\x1b[3J`, which would erase the operator's history.
+	// TERM=dumb gets nothing of it; NO_COLOR does clear, it is about color. Only the menu
+	// clears: no other command does.
+	if (deps.env.TERM !== "dumb") io.out("\x1b[H\x1b[J");
+	// The title: the ASCII art in a gradient over the lines, or one plain line under 64
+	// columns. 0 or unknown columns are treated as 80 by the io.
+	if (io.columns < 64) {
+		io.out("FULL RAG\n");
+	} else {
+		const lines = titleLines();
+		lines.forEach((line, index) => {
+			io.out(`${style(line, gradientAt(LOGO_COLORS, index / (lines.length - 1)), mode)}\n`);
+		});
+	}
+	io.out(`${dim(`v${VERSION} · API keys and tenants`, mode)}\n\n`);
+	const chosen = await pick(io, keys, MENU_ITEMS, mode);
+	// q or Esc in the menu leaves it: that is the Quit (MENU_QUIT, named in scripts/fullrag).
+	if (chosen === null) return menuExit(deps, MENU_QUIT);
+	const action = MENU_ITEMS[chosen]?.label ?? "Quit";
+	switch (action) {
+		case "Create keys":
+			return keysCreate([], deps);
+		case "List keys":
+			return keysList([], deps);
+		case "Rotate a key":
+			return pickStoredKey(deps, "rotate");
+		case "Revoke a key":
+			return pickStoredKey(deps, "revoke");
+		case "List tenants":
+			return tenantsList([], deps);
+		case "Help":
+			io.out(helpText([]));
+			return 0;
+		case "Quit":
+			return menuExit(deps, MENU_QUIT);
+	}
+}
+
+/** Rotate and Revoke let the user pick from the stored keys. */
+async function pickStoredKey(deps: CliDeps, action: "rotate" | "revoke"): Promise<number> {
+	const views = await deps.store.list();
+	if (views.length === 0) {
+		say(deps.io, "There are no stored keys.\n");
+		return 0;
+	}
+	const names = views.map((view) => view.name);
+	const chosen = await pick(deps.io, deps.keys, names, colorMode(deps.env, deps.io.tty));
+	// Esc or q in the list of keys: went back without doing anything — the session shows the
+	// menu again at once, with no pause (MENU_BACK, named in scripts/fullrag too).
+	if (chosen === null) return menuExit(deps, MENU_BACK);
+	const name = names[chosen];
+	if (name === undefined) return 0;
+	return action === "rotate" ? keysRotate([name], deps) : keysRevoke([name], deps);
+}

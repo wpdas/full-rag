@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { QdrantClient } from "@qdrant/js-client-rest";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
+import { KeyStore } from "../../src/services/key-store.js";
 import { VectorStore, type VectorStoreOptions } from "../../src/services/vector-store.js";
 import { FakeEmbeddingProvider, makePdf } from "../helpers/fixtures.js";
 
@@ -25,10 +29,10 @@ const storeOptions: VectorStoreOptions = {
 };
 const qdrant = new QdrantClient({ url, ...(apiKey && { apiKey }), checkCompatibility: false });
 const embeddings = new FakeEmbeddingProvider();
+const store = new VectorStore(storeOptions);
 let app: FastifyInstance;
 
 beforeAll(async () => {
-	const store = new VectorStore(storeOptions);
 	await store.ensureCollection();
 	const config = loadConfig({
 		API_KEYS: `${KEYS.a}:tenant-a,${KEYS.b}:tenant-b,${KEYS.admin}:*,${KEYS.ro}:tenant-a:read`,
@@ -124,6 +128,89 @@ describe("isolation", () => {
 
 	it("is also enforced by Qdrant itself", async () => {
 		await expect(qdrant.scroll(collection, { limit: 1 })).rejects.toThrow();
+	});
+});
+
+describe("stored keys", () => {
+	// A file of hashes of its own, kept in a temporary folder: the app below reads the keys
+	// from it, and nothing here touches the `data/` folder or the keys of the environment.
+	let dir: string;
+	let keyStore: KeyStore;
+	let storedApp: FastifyInstance;
+	let writeKey = "";
+	let readKey = "";
+
+	beforeAll(async () => {
+		dir = await mkdtemp(join(tmpdir(), "fullrag-api-keys-"));
+		keyStore = new KeyStore(join(dir, "keys.json"));
+		const created = await keyStore.create([
+			{ name: "stored-write", tenants: ["tenant-a"], access: "write" },
+			{ name: "stored-read", tenants: ["tenant-b"], access: "read" },
+		]);
+		const write = created[0];
+		const read = created[1];
+		if (write === undefined || read === undefined) throw new Error("the two keys were created");
+		writeKey = write.key;
+		readKey = read.key;
+		// No API_KEYS: the only keys of this app are the stored ones.
+		const config = loadConfig({
+			EMBEDDING_BASE_URL: "http://unused.test",
+			LOG_LEVEL: "silent",
+			CHUNK_MAX_CHARS: "100",
+			CHUNK_OVERLAP_CHARS: "20",
+			MAX_UPLOAD_MB: "0.1",
+		});
+		storedApp = await buildApp({ config, store, embeddings, keysStore: keyStore });
+	});
+	afterAll(async () => {
+		await storedApp?.close();
+		await rm(dir, { recursive: true, force: true });
+	});
+
+	const callStored = async (method: Method, path: string, body?: object, key = writeKey) => {
+		const response = await storedApp.inject({
+			method,
+			url: path,
+			headers: { "x-api-key": key },
+			...(body !== undefined && { payload: body }),
+		});
+		return { status: response.statusCode, body: response.json() };
+	};
+
+	it("keeps a stored key within its tenant on every route", async () => {
+		// A document of tenant-b, made with the admin key of the app above: the two apps share
+		// the collection, so the stored key can meet it.
+		const secret = await create("tenant-b", "O limite secreto do cartão é 5000.");
+		const id = secret.doc_id;
+		// The stored write key is of tenant-a: search, list, add, replace and delete in
+		// tenant-b are refused, as for a key of the environment.
+		for (const response of [
+			await callStored("GET", "/v1/documents?tenant_id=tenant-b"),
+			await callStored("DELETE", `/v1/documents/${id}?tenant_id=tenant-b`),
+			await callStored("POST", "/v1/documents", { tenant_id: "tenant-b", content: "x" }),
+			await callStored("PUT", `/v1/documents/${id}`, { tenant_id: "tenant-b", content: "x" }),
+			await callStored("POST", "/v1/retrieve", { tenant_id: "tenant-b", query: "x" }),
+		]) {
+			expect(response).toMatchObject({
+				status: 403,
+				body: { error: { code: "tenant_forbidden" } },
+			});
+		}
+		// It works on its own tenant: the refusals above are the access check, not a missing key.
+		expect((await callStored("GET", "/v1/documents?tenant_id=tenant-a")).status).toBe(200);
+		expect(
+			(await callStored("POST", "/v1/retrieve", { tenant_id: "tenant-a", query: "x" })).status,
+		).toBe(200);
+
+		// The stored read key reads tenant-b and cannot write to it.
+		expect(
+			(await callStored("POST", "/v1/retrieve", { tenant_id: "tenant-b", query: "x" }, readKey))
+				.status,
+		).toBe(200);
+		expect(
+			(await callStored("POST", "/v1/documents", { tenant_id: "tenant-b", content: "x" }, readKey))
+				.status,
+		).toBe(403);
 	});
 });
 

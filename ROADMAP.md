@@ -68,7 +68,7 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 
 ## Next: command line
 
-- [ ] **`fullrag` command** ([#17](https://github.com/wpdas/full-rag/issues/17)): create, list, rotate and revoke API keys, and list the tenants, on the
+- [x] **`fullrag` command** ([#17](https://github.com/wpdas/full-rag/issues/17)): create, list, rotate and revoke API keys, and list the tenants, on the
   machine that runs the service. No editing of `.env` and no restart; the keys are stored as hashes
 
 ## Next: admin panel

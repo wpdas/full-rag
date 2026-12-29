@@ -21,7 +21,9 @@ flowchart LR
     web["Public web"]
     provider["Embedding provider<br/>(OpenAI-compatible)"]
     qdrant[("Qdrant")]
+    keys[("Keys file<br/>(hashes)")]
 
+    keys -.->|"rereads, at most 1/s"| auth
     client -->|"HTTP + x-api-key"| auth
     operator -->|"HTTP + session cookie"| admin
     operator -->|"GET /admin"| pages
@@ -120,9 +122,11 @@ search, so `top_k` counts only results of the tenant.
 
 **Isolation in three layers.** Forgetting a filter is the typical flaw of a shared collection:
 
-1. Services accept only the `AuthorizedTenant` type, and only two functions produce it, one per kind
-   of caller: `authorizeTenant` for the API keys of `/v1` and `authorizeAdminTenant` for the sessions
-   of the panel. A route that skips the check does not compile.
+1. Services accept only the `AuthorizedTenant` type, and only three functions produce it, one per kind
+   of caller: `authorizeTenant` for the API keys of `/v1`, `authorizeAdminTenant` for the sessions of
+   the panel, and `authorizeOperator` for the `fullrag` command, which runs on the machine that runs
+   the service and is no HTTP route. A route that skips the check does not compile, and no route in
+   `src/routes` or `src/app.ts` imports `authorizeOperator` — a test checks that.
 2. One function builds all the filters, and the tenant is not optional in it.
 3. The collection uses Qdrant's strict mode with `require_tenant_filter`, so the database refuses
    searches and listings without a tenant. It does not cover writes or reads by point id; the service
@@ -163,6 +167,53 @@ access (reject with 403 `read_only_key` when a read-only key calls a route that 
 before the body is read. Unknown keys share one counter (`invalid`) so they cannot create counters or
 use up the budget of a valid key. The hooks are added to the whole `/v1` scope, not to each route, so
 a new route cannot be left without a limit.
+
+**API keys may also live in a file of hashes.** Besides `API_KEYS`, the service reads the keys from a
+JSON file (`KEYS_FILE`, `data/keys.json` by default) that keeps only SHA-256 hashes, never the keys: a
+leak of the file does not leak a key. Unsalted SHA-256 is enough: the keys have 256 random bits. One
+class, the key store, is the only writer of the file: every change takes a lock (`<file>.lock`, a
+random token inside, retried for 5 s, taken over by rename when older than 30 s — the rename removes
+the lock only while the token read before it is still the one at the lock, putting back any other,
+so a lock created in between is never stolen), reads the file again, writes a temp file with mode
+0600, fsyncs it and renames it over the file — the rename
+commits only while the lock still holds the change's token, so concurrent changes lose nothing, a
+failed write leaves the previous file intact, an invalid file is never overwritten, and a change
+whose lock was taken over stops instead of overwriting the taker's work. The service notices changes
+without a restart: the identify hook refreshes at most once per second with one `stat`, on a
+monotonic clock so a clock moved back cannot delay a revocation, loading the file when its inode,
+mtime or size changed, and requests that arrive during a refresh wait for the same promise; a missing
+file means no keys, an invalid one keeps the last good keys with one error per change of the file, and
+one that cannot be read is read again at the next refresh, so a revoked key stops as soon as the read
+works. A stored key lists the tenants it may use — never `*` — and may be read-only like an `API_KEYS`
+key; rotating it lets both values work until the rotation is finished (`--finish`) or cancelled
+(`--cancel`, the way out when the new value was lost), and both share one rate limit counter
+(`stored-<id>`).
+
+**The `fullrag` command manages the keys from the machine that runs the service.** It is two pieces:
+a launcher, `scripts/fullrag`, a bash script that works with bash 3.2 and Linux, and the program, in
+TypeScript, that runs inside the rag-api container (`src/cli/`, built to `dist/cli/main.js`). The
+launcher finds the repository by following its own symlink, checks the service is running, and runs
+the program with `docker compose exec`, so the machine needs only Docker. `fullrag` alone on a
+terminal is a session: the launcher loops, each round running itself again as a child process, so
+the one-shot path — the service check, the handoff, the traps, the delivery — is fresh every round
+and the parent holds no key; the menu round answers reserved exit codes for the quit and for the
+way back, and Ctrl+C ends the session only after the child has said what it has to say. A new key
+never appears on the screen or in a log: the launcher passes the program a random handoff file in
+the container's `/dev/shm`, the program claims it before its first change — a failure there creates
+nothing — and writes `name<TAB>key` lines there with mode 0600; if the write fails afterwards the
+program takes back the keys it created — in one change, leaving a record another change owns — and
+the launcher reads and removes the file, keeping it and saying how to replace the
+key when the read itself fails. The key only ever lives in a shell variable and in pipes — never in
+an argument, an environment variable, a file on the host or a log — and is copied to the clipboard
+(`pbcopy`, `wl-copy`, `xclip`, `xsel`, or the OSC 52 sequence over SSH) without being shown; `s` shows
+it if the copy failed, and keys interrupted before being copied are named with how to replace them.
+`--show` prints the keys as `name<TAB>key` lines instead, which is required when there is no terminal.
+The keys commands read only the keys file and `API_KEYS`, never Qdrant or the rest of the
+configuration; `tenants list` counts documents through Qdrant and still shows the tenants with `?` if
+it fails. `make backup` also saves the keys file, and `make restore-keys` puts one back through the
+hidden `keys import` / `keys export`, run with `docker compose run` so it works while the service
+restarts, validated and written with the lock and rename of the key store. The full reference is in
+[CLI.md](CLI.md).
 
 **Every /v1 route declares the access it needs.** A key may be read-only: the third part of an
 `API_KEYS` entry, `key:tenants:read`, limits it to searching and listing. Each /v1 route declares what
@@ -211,9 +262,11 @@ it works from `src/` and from `dist/` alike. When it is missing the service stil
 answers 503 `panel_not_built`, with a warning at the start. A single file that cannot be read is
 left out the same way, with a warning naming it, and the rest of the panel is still served.
 
-**The tenant list comes from `API_KEYS`, not from Qdrant.** Reading the tenants from the collection
-would need a query without a tenant, which the collection refuses on purpose. The names in the
-configuration are the ones the operator set up; each count is still its own read of one tenant.
+**The tenant list comes from `API_KEYS` and the keys file, not from Qdrant.** Reading the tenants from
+the collection would need a query without a tenant, which the collection refuses on purpose. The names
+in the configuration and in the stored keys are the ones the operator set up; the list is evaluated
+per request, after a refresh, so a new key shows without a restart; each count is still its own read
+of one tenant.
 
 **Chunk pages are a range, not a cursor.** An ordered scroll of Qdrant returns no page cursor, and
 the `chunk_index` of a document are consecutive, so `[from, from + limit)` is exactly one page. The
@@ -221,10 +274,13 @@ points come back unordered, so the page is sorted in the store.
 
 ## Security
 
-- API keys come from the environment, are compared in constant time and are limited to tenants. A key
-  with `*` reaches all of them and is meant for administration. A key may be read-only
-  (`key:tenants:read`): it may search and list, and every write is refused with `read_only_key` before
-  the body is read.
+- API keys come from the environment or from a file of hashes (`KEYS_FILE`), are compared in constant
+  time and are limited to tenants. The file keeps only SHA-256 hashes, never keys, and is written with
+  mode 0600; a leak of it does not leak a key. A key with `*` reaches all of them and is meant for
+  administration — the file never lists `*`. A key may be read-only (`key:tenants:read` in `API_KEYS`,
+  `access: "read"` in the file): it may search and list, and every write is refused with
+  `read_only_key` before the body is read. Rotating a key lets the old value work until the rotation
+  is finished.
 - The panel is off by default, and it does not keep `/admin` out of the public proxies and tunnels:
   whoever runs the service must publish only `/v1`, `/health` and, if they wish, `/llms.txt` —
   optional and safe to publish; to offer it publicly, add it to the paths the proxy or tunnel
@@ -260,3 +316,6 @@ points come back unordered, so the page is sorted in the store.
   instances, each has its own counter; the limit is not shared.
 - **Admin sessions are in memory.** A restart ends every session, and with several instances each
   one has its own: a session created on one instance is not valid on another.
+- **Keys change within a second.** The service rereads the keys file at most once per second, so a key
+  created, rotated or revoked takes up to one second to take effect. The lock of the file is on the
+  local filesystem: sharing the file between machines would need a lock that is shared.

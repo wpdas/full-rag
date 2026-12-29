@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# The `fullrag` command: manages the API keys of the service from any folder, on the machine that
+# runs the service. It is the launcher; the program is in TypeScript and runs inside the container.
+#
+#   fullrag keys create
+#   fullrag keys list
+#   ...
+#
+# The launcher finds the repository by following its own symlink (no `readlink -f`, so it works
+# with bash 3.2 on macOS), runs the program in the rag-api container, and copies a new key to the
+# clipboard without showing it: the key only ever lives in a shell variable and in pipes, never in
+# an argument, an environment variable, a file on the host or a log. `printf` is a builtin, so it
+# does not show in the process list. No here-string or here-document is used: bash before 5.1
+# writes them to a temporary file, and the keys would touch the host's disk.
+set -euo pipefail
+
+# --- Find the repository, following the symlink that points here -----------------------------
+self="$0"
+while [ -L "$self" ]; do
+	dir="$(cd -P "$(dirname "$self")" && pwd)"
+	target="$(readlink "$self")"
+	case "$target" in
+		/*) self="$target" ;;
+		*) self="$dir/$target" ;;
+	esac
+done
+repo="$(cd -P "$(dirname "$self")/.." && pwd)"
+cd "$repo"
+
+# --- The service must be running -------------------------------------------------------------
+container="$(docker compose ps -q rag-api 2>/dev/null || true)"
+running=false
+if [ -n "$container" ]; then
+	state="$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || true)"
+	[ "$state" = "true" ] && running=true
+fi
+if [ "$running" != true ]; then
+	echo "The service is not running. Run 'make up' in $repo and try again." >&2
+	exit 1
+fi
+
+# --- The session: `fullrag` alone on a terminal comes back to the menu, round after round -----
+# Each round runs this same launcher as a child process, marked with FULLRAG_SESSION=1, so the
+# one-shot path below — the handoff, the traps and the delivery of the keys — stays exactly as
+# it is and is fresh in every round. The parent holds no key: it reads the exit code of the
+# child. The session ends with Quit — or q/Esc in the menu —, Ctrl+D at the pause, Ctrl+C, or a
+# TERM or HUP signal. `fullrag <command>`, and `fullrag` without a terminal, never come here: same
+# output, same exit codes, one action.
+if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; then
+	# The reserved exit codes of the menu round, as MENU_QUIT and MENU_BACK in src/cli/run.ts:
+	# the child marks the round with FULLRAG_MENU=1 to the program (below), which answers them.
+	MENU_QUIT=10
+	MENU_BACK=11
+	# The signals that end the session. They are handlers, not `trap '' INT`: an ignored signal
+	# is inherited by the child, which then could not trap it. Bash runs the handler when the
+	# round — the child — ends, so the messages of the child come out whole, before the shell
+	# prompt; this works on bash 3.2. A signal that reaches the session alone — the round did
+	# not get it — waits for the round to end, and the session then leaves with the code of the
+	# signal. The parent holds no key, so there is nothing to clean.
+	paused=false
+	session_interrupted() {
+		# Ctrl+C at the `Press Enter` pause: end with a newline and nothing else printed.
+		if [ "$paused" = true ]; then
+			printf '\n'
+		fi
+		exit 130
+	}
+	trap 'session_interrupted' INT
+	# TERM and HUP end the session the same way: when the round ends.
+	trap 'exit 143' TERM
+	trap 'exit 129' HUP
+	# Push what is on the screen into the scrollback, so the operator loses nothing: as many
+	# newlines as the terminal has rows. 24 when the rows are unknown or 0. A dumb terminal has
+	# no scrollback to push into: nothing is pushed.
+	if [ "${TERM:-}" != dumb ]; then
+		size="$(stty size 2>/dev/null || true)"
+		rows="${size%% *}"
+		case "$rows" in
+			"" | *[!0-9]* | 0) rows=24 ;;
+		esac
+		while [ "$rows" -gt 0 ]; do
+			printf '\n'
+			rows=$((rows - 1))
+		done
+	fi
+	while :; do
+		status=0
+		# The round runs the repository's own launcher, by its absolute path: `$self` may be
+		# relative to the folder the operator started from — `bash ./fullrag` inside `scripts` —
+		# and this shell is in the repository now, where that relative path is not the launcher.
+		FULLRAG_SESSION=1 "$repo/scripts/fullrag" || status=$?
+		case "$status" in
+			# The menu was left with Quit, q or Esc: the session ends, in success.
+			"$MENU_QUIT") exit 0 ;;
+			# Interrupted with HUP, INT or TERM: the child said what it had to say, and the
+			# code of the signal goes on.
+			129 | 130 | 143) exit "$status" ;;
+			# Went back without doing anything — Esc or q in a list of keys: the menu again
+			# at once, with no pause.
+			"$MENU_BACK") ;;
+			# Done, in success or in failure: the operator reads the result, then the menu.
+			*)
+				printf 'Press Enter to go back to the menu: '
+				paused=true
+				pause_status=0
+				read -r _ || pause_status=$?
+				paused=false
+				# The input ended there — Ctrl+D, or the terminal closed: a newline, so the
+				# prompt of the shell starts on its own line, and then exit 0.
+				if [ "$pause_status" != 0 ]; then
+					printf '\n'
+					exit 0
+				fi
+				;;
+		esac
+	done
+fi
+
+# --- The handoff file: the program writes the new keys there, inside the container ------------
+handoff="/dev/shm/fullrag-${RANDOM}-${RANDOM}"
+# An exec that needs no input reads from /dev/null, or it swallows what the user typed ahead.
+cleanup() { docker compose exec -T rag-api </dev/null rm -f "$handoff" 2>/dev/null || true; }
+# The keys not copied yet: the traps name them when the operator interrupts the delivery.
+undelivered=()
+# The handoff was read and the names are in: an interrupt then knows the whole delivery, and an
+# empty list means every key was delivered (or none existed) — not that a key was lost.
+handoff_read=false
+report_undelivered() { # says which keys were not copied, and how to replace them
+	if [ "${#undelivered[@]}" -gt 0 ]; then
+		local list
+		list="$(printf '%s, ' "${undelivered[@]}")"
+		list="${list%, }"
+		printf 'Not copied: %s.\n' "$list"
+	elif [ "$handoff_read" = true ]; then
+		# Nothing left to say: the keys reached the operator, or none were created. Saying
+		# otherwise would make the operator revoke or cancel a key that is fine.
+		return 0
+	else
+		# The handoff was not read yet: the names are unknown, but the keys may exist.
+		printf 'A new key may exist and was not delivered. `fullrag keys list` shows the names.\n'
+	fi
+	printf 'If it was a new key, revoke it with `fullrag keys revoke <name>` and create another. If it was a rotation, run `fullrag keys rotate <name> --cancel`: the old key still works.\n'
+}
+trap 'cleanup; report_undelivered; exit 130' INT
+trap 'cleanup; report_undelivered; exit 143' TERM
+# A closed terminal removes the handoff file too, as an interrupt does.
+trap 'cleanup; report_undelivered; exit 129' HUP
+
+# --- Run the program in the container ---------------------------------------------------------
+# `-T` when stdin or stdout is not a terminal, so the program sees a TTY only when it should.
+exec_args=(exec)
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+	exec_args+=(-T)
+fi
+exec_args+=(-e "FULLRAG_HANDOFF=$handoff")
+# The menu round of a session: the program answers the reserved exit codes of the session
+# (MENU_QUIT and MENU_BACK, named in src/cli/run.ts too), so the parent tells the quit from
+# the way back from the done.
+if [ "${FULLRAG_SESSION:-}" = 1 ]; then
+	exec_args+=(-e FULLRAG_MENU=1)
+fi
+# The host's terminal settings go with it, only the ones that are set: docker sets TERM=xterm
+# inside the container, and without the host's the menu would never have color.
+for var in TERM COLORTERM NO_COLOR; do
+	if [ -n "${!var:-}" ]; then
+		exec_args+=(-e "$var=${!var}")
+	fi
+done
+exec_args+=(rag-api node dist/cli/main.js "$@")
+status=0
+if [ -t 0 ]; then
+	docker compose "${exec_args[@]}" || status=$?
+else
+	# Without a terminal the program reads no questions: it must not swallow the input.
+	docker compose "${exec_args[@]}" </dev/null || status=$?
+fi
+
+# --- Read the handoff the program wrote, then remove it --------------------------------------
+# A missing handoff is a successful, empty answer: the program creates the file before it changes
+# the keys, so no file means no key was created. Any other failure may mean a key exists that
+# was never delivered: the file is kept, and the operator is told how to replace the key.
+read_status=0
+keys="$(docker compose exec -T rag-api </dev/null sh -c 'if [ -e "$1" ]; then cat "$1"; fi' sh "$handoff")" ||
+	read_status=$?
+if [ "$read_status" != 0 ]; then
+	echo "The new key could not be read: it may exist and was not delivered. 'fullrag keys list' shows its name. If it was a new key, revoke it with \`fullrag keys revoke <name>\` and create another. If it was a rotation, run \`fullrag keys rotate <name> --cancel\`: the old key still works." >&2
+	exit 1
+fi
+# The names, as soon as the handoff is read and before the file is removed: an interrupt from
+# here on names them.
+while IFS=$'\t' read -r name key; do
+	[ -n "$name" ] || continue
+	undelivered+=("$name")
+done < <(printf '%s\n' "$keys")
+# The handoff is read, with its names — there may be none: from here an interrupt knows the
+# whole delivery, and an empty list is silence, not a false alarm.
+handoff_read=true
+cleanup
+
+# --- Copy each new key to the clipboard, one at a time, without showing it -------------------
+# The terminal for the OSC 52 sequence: overridable for the tests, since /dev/tty cannot be
+# captured. It is a path, never the key.
+tty_device="${FULLRAG_TTY:-/dev/tty}"
+
+copy_with_tool() { # $1 = the tool, $2 = the key: the key goes in through a pipe, never an argument
+	case "$1" in
+		pbcopy) printf '%s' "$2" | pbcopy ;;
+		wl-copy) printf '%s' "$2" | wl-copy ;;
+		xclip) printf '%s' "$2" | xclip -selection clipboard ;;
+		xsel) printf '%s' "$2" | xsel --input --clipboard ;;
+	esac
+}
+
+send_osc52() { # $1 = the key: the sequence goes to the terminal, through a pipe
+	local b64
+	b64="$(printf '%s' "$1" | base64 | tr -d '\n')"
+	printf '\033]52;c;%s\a' "$b64" >"$tty_device"
+}
+
+copy_key() { # $1 = the name, $2 = the key
+	local name="$1" key="$2" tool=""
+	if [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ]; then
+		# Not over SSH: the first available clipboard tool.
+		if command -v pbcopy >/dev/null 2>&1; then
+			tool=pbcopy
+		elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then
+			tool=wl-copy
+		elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then
+			tool=xclip
+		elif [ -n "${DISPLAY:-}" ] && command -v xsel >/dev/null 2>&1; then
+			tool=xsel
+		fi
+	fi
+	if [ -n "$tool" ] && copy_with_tool "$tool" "$key"; then
+		printf 'Key "%s" copied to the clipboard. It cannot be shown again: paste it now.\n' "$name"
+		return 0
+	fi
+	# Over SSH, without those tools, or the tool failed: the OSC 52 sequence to the terminal.
+	if send_osc52 "$key"; then
+		printf 'Sent to the clipboard of your terminal. Paste it now. If nothing came, type s to show it.\n'
+	else
+		printf 'Could not copy the key. It is not lost: type s to show it.\n'
+		# Nothing was delivered: the caller keeps the name undelivered until `s` shows it.
+		return 1
+	fi
+}
+
+drop_name() { # removes a name from the undelivered list: it reached the operator
+	local target="$1" pending kept=()
+	if [ "${#undelivered[@]}" -gt 0 ]; then
+		for pending in "${undelivered[@]}"; do
+			[ "$pending" = "$target" ] || kept+=("$pending")
+		done
+	fi
+	undelivered=()
+	if [ "${#kept[@]}" -gt 0 ]; then
+		undelivered=("${kept[@]}")
+	fi
+	return 0
+}
+
+deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
+	local keys="$1"
+	[ -n "$keys" ] || return 0
+	local names key_list name key i count answer prompt
+	names=()
+	key_list=()
+	# A process substitution, not a here-string: the keys never reach a file of the host.
+	while IFS=$'\t' read -r name key; do
+		[ -n "$name" ] || continue
+		names+=("$name")
+		key_list+=("$key")
+	done < <(printf '%s\n' "$keys")
+	count=${#names[@]}
+	# Every key starts undelivered: its copy, or showing it with `s`, takes its name out of
+	# the list. An interrupt or the end of the input names what is left.
+	undelivered=()
+	if [ "$count" -gt 0 ]; then
+		undelivered=("${names[@]}")
+	fi
+	i=0
+	while [ "$i" -lt "$count" ]; do
+		name="${names[$i]}"
+		key="${key_list[$i]}"
+		# A copy that fails never loses the key: its name stays in the list until `s` shows it.
+		if copy_key "$name" "$key"; then
+			drop_name "$name"
+		fi
+		# Enter goes to the next key; `s` shows this one. A failed copy never loses it.
+		if [ "$((i + 1))" -lt "$count" ]; then
+			prompt='Press Enter for the next key, or s to show it'
+		else
+			prompt='Press Enter to finish, or s to show it'
+		fi
+		while :; do
+			printf '%s: ' "$prompt"
+			if ! read -r answer; then
+				# The input ended. The keys still undelivered: say which, and how to replace
+				# them. Nothing left: the delivery is finished.
+				if [ "${#undelivered[@]}" -gt 0 ]; then
+					report_undelivered
+					exit 1
+				fi
+				break
+			fi
+			case "$answer" in
+				s | S)
+					printf '%s\n' "$key"
+					# Shown on the screen: delivered, even if the copy failed.
+					drop_name "$name"
+					;;
+				*) break ;;
+			esac
+		done
+		i=$((i + 1))
+	done
+	# Every key reached the operator, or none was created: nothing left. A name still here means
+	# the Enter went past a copy that failed — the key exists and never reached the operator:
+	# it is named, not cleared in silence.
+	if [ "${#undelivered[@]}" -gt 0 ]; then
+		report_undelivered
+		exit 1
+	fi
+}
+
+deliver_keys "$keys"
+exit "$status"

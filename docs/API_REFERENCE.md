@@ -6,9 +6,11 @@ Base URL: `http://localhost:3333`. The interactive version is at `/docs`, the Op
 ## Authentication
 
 Every `/v1` route needs the `x-api-key` header. Keys are set in `API_KEYS`, each with the tenants it may
-use. A key may be read-only — `key:tenants:read` — it may then search and list, and adding, replacing or
-deleting gives 403 `read_only_key`, before the body is read. An unknown key gets 401; a known key asking
-for another tenant gets 403.
+use, or kept as hashes in the keys file (`KEYS_FILE`, `data/keys.json` by default), which the service
+rereads without a restart. A key may be read-only — `key:tenants:read` in `API_KEYS`, or `access: "read"`
+in the keys file — it may then search and list, and adding, replacing or deleting gives 403
+`read_only_key`, before the body is read. An unknown key gets 401; a known key asking for another tenant
+gets 403.
 
 ## Rate limit
 
@@ -156,7 +158,7 @@ other is refused with `403` `origin_not_allowed`.
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /admin/api/tenants` | The tenants named in `API_KEYS`, sorted, with their document count |
+| `GET /admin/api/tenants` | The tenants the service knows, from `API_KEYS` and the keys file, sorted, with their document count |
 | `GET /admin/api/documents?tenant_id=` | List the documents of a tenant, as `GET /v1/documents` |
 | `GET /admin/api/documents/:doc_id/chunks?tenant_id=` | The chunks of the newest revision, in pages |
 | `POST /admin/api/documents` | Index a document, as `POST /v1/documents` |

@@ -84,12 +84,22 @@ describe("loadConfig", () => {
 	});
 	it("names the setting that is wrong", () => {
 		expect(() => loadConfig({ ...env, CHUNK_OVERLAP_CHARS: "500" })).toThrow("CHUNK_OVERLAP_CHARS");
-		expect(() => loadConfig({ ...env, API_KEYS: undefined })).toThrow("API_KEYS");
 		expect(() => loadConfig({ ...env, RATE_LIMIT_PER_MINUTE: "-1" })).toThrow(
 			"RATE_LIMIT_PER_MINUTE",
 		);
 		expect(() => loadConfig({ ...env, RATE_LIMIT_PER_MINUTE: "1.5" })).toThrow(
 			"RATE_LIMIT_PER_MINUTE",
+		);
+	});
+	it("takes no keys when API_KEYS is missing or empty, and stops for text with no valid entry", () => {
+		expect(loadConfig({ ...env, API_KEYS: undefined }).API_KEYS).toEqual([]);
+		expect(loadConfig({ ...env, API_KEYS: "" }).API_KEYS).toEqual([]);
+		expect(() => loadConfig({ ...env, API_KEYS: ",," })).toThrow("API_KEYS");
+	});
+	it("defaults the keys file to data/keys.json, relative to the working directory", () => {
+		expect(loadConfig(env).KEYS_FILE).toBe("data/keys.json");
+		expect(loadConfig({ ...env, KEYS_FILE: "/app/data/keys.json" }).KEYS_FILE).toBe(
+			"/app/data/keys.json",
 		);
 	});
 	it("reads the rate limit, including 0 which turns it off", () => {

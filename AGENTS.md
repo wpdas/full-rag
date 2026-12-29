@@ -25,6 +25,7 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 | `src/providers/embedding.ts` | `EmbeddingProvider` and its OpenAI-compatible implementation |
 | `src/extractors/` | One strategy per file format, found through the registry |
 | `src/utils/safe-fetch.ts` | Downloads URLs given by callers, with SSRF protection |
+| `src/cli/` | The `fullrag` command: manages the API keys, built to `dist/cli/main.js` |
 | `admin/` | The panel pages: a React app that Vite builds into `dist/admin-panel` |
 
 ## Commands
@@ -36,6 +37,7 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 | `make dev` | API on this machine with reload, Qdrant in Docker |
 | `make dev-admin` | The panel dev server (Vite); the API must run too |
 | `make up` / `make down` | Everything in Docker / stop, keeping the data |
+| `make install-cli` / `make uninstall-cli` | Link / unlink the `fullrag` command into `~/.local/bin` |
 | `make release VERSION=x.y.z` | Publish a version. Only when the user asks; prefer the `release` skill |
 | `pnpm format` | Fix formatting and import order |
 
@@ -44,9 +46,11 @@ decisions are in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 ## Critical rules
 
 1. **Tenant isolation.** Every read and write is limited to one `tenant_id`.
-   - Two functions produce an `AuthorizedTenant`, one per kind of caller: `authorizeTenant` in every
-     `/v1` handler and `authorizeAdminTenant` in every `/admin/api` handler. Never cast a string to
-     `AuthorizedTenant`.
+   - Three functions produce an `AuthorizedTenant`, one per kind of caller: `authorizeTenant` in
+     every `/v1` handler, `authorizeAdminTenant` in every `/admin/api` handler, and `authorizeOperator`
+     for the `fullrag` command, which runs on the machine that runs the service. No HTTP route may use
+     `authorizeOperator`; a test checks that nothing in `src/routes` or `src/app.ts` imports it. Never
+     cast a string to `AuthorizedTenant`.
    - Build Qdrant filters only with `tenantFilter`, and never call Qdrant outside `vector-store.ts`.
    - Answer 404, not 403, for a `doc_id` of another tenant: its existence is not revealed.
    - A new route needs an isolation test: in `test/integration/api.test.ts` for `/v1`, in

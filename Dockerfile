@@ -20,6 +20,9 @@ WORKDIR /app
 COPY --from=production-deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
+# The keys file lives here. The folder must exist and belong to `node` before the switch:
+# the rag_keys volume takes the ownership of it, or the volume would belong to root.
+RUN mkdir /app/data && chown node:node /app/data
 USER node
 EXPOSE 3333
 CMD ["node", "dist/server.js"]

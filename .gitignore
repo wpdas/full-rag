@@ -2,6 +2,8 @@ node_modules/
 dist/
 .env
 backups/
+# The keys file of the service (KEYS_FILE), created at runtime.
+data/
 *.log
 .DS_Store
 coverage/

@@ -3,6 +3,7 @@ dist
 .git
 .env
 backups
+data
 test
 docs
 coverage
