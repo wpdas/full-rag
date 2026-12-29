@@ -405,10 +405,11 @@ describe("keys revoke", () => {
 		expect(await h.store.list()).toHaveLength(1);
 	});
 
-	it("explains that a .env entry is removed in .env, followed by make up", async () => {
+	it("explains that a .env entry moves with keys migrate, then is removed in .env, followed by make up", async () => {
 		const code = await run(["keys", "revoke", ".env entry 1", "--yes"]);
 		expect(code).toBe(1);
 		expect(h?.stderr()).toContain(".env");
+		expect(h?.stderr()).toContain("fullrag keys migrate");
 		expect(h?.stderr()).toContain("make up");
 	});
 

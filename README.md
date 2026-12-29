@@ -66,8 +66,8 @@ tenant id and a key. `fullrag keys create` without `--access` asks what the key 
 recommended choice makes a pair — `<name>-search` to search and `<name>-index` to add, replace and
 delete — which suits an application that indexes documents and answers from them; an application
 that only searches takes `Search only`, which is read-only. Keep keys on the application's server.
-`API_KEYS` in `.env` remains an alternative for setting keys by hand. See the
-[command reference](docs/CLI.md).
+`API_KEYS` in `.env` is deprecated: it still works, but `fullrag keys migrate` moves the keys set
+there into the file of hashes and a future version removes it. See the [command reference](docs/CLI.md).
 
 ## Admin panel
 
@@ -115,9 +115,10 @@ address holds a token gets no check — and `UPDATE_CHECK=false` in `.env` turns
 **Production.** Each API key may make 300 requests per minute; change it with `RATE_LIMIT_PER_MINUTE`, and
 make bulk scripts wait when they get a 429. The `fullrag` command manages the API keys kept as hashes
 in a file — `KEYS_FILE`, `data/keys.json` by default — that the service rereads without a restart;
-`API_KEYS` remains an alternative. The documents live in Qdrant, but see [the limits of running several
-instances](docs/SYSTEM_DESIGN.md#known-limits). Put TLS in front of it, set `QDRANT_API_KEY`, and turn
-off `ENABLE_API_DOCS` if the reference should not be public.
+`API_KEYS` is deprecated: `fullrag keys migrate` moves the keys set there into the file. The documents
+live in Qdrant, but see [the limits of running several instances](docs/SYSTEM_DESIGN.md#known-limits).
+Put TLS in front of it, set `QDRANT_API_KEY`, and turn off `ENABLE_API_DOCS` if the reference should
+not be public.
 
 ## Documentation
 

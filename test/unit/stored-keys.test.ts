@@ -265,6 +265,35 @@ describe("changes of the file", () => {
 		expect((await get(app, ENV_KEY, "tenant-env")).statusCode).toBe(401);
 		expect(countOf(logs(), "fullrag keys create")).toBe(1);
 	});
+
+	it("warns once at the boot that API_KEYS is deprecated, with the count and the command", async () => {
+		const logs = captureLogs();
+		// The default env has one entry of API_KEYS: the warning is there at the boot.
+		const app = await build({ LOG_LEVEL: "info" }, new KeyStore(file()));
+		expect(countOf(logs(), "API_KEYS is deprecated")).toBe(1);
+		expect(logs()).toContain("will be removed in a future version");
+		expect(logs()).toContain("1 entry set");
+		expect(logs()).toContain("fullrag keys migrate");
+		// Never a key, a tenant or a name: no part of the key of the env is in the logs, and
+		// the tenant of it is not either.
+		expectNoPartOf(ENV_KEY, logs());
+		expect(logs()).not.toContain("tenant-env");
+		// The warning is not logged again per request.
+		expect((await get(app, ENV_KEY, "tenant-env")).statusCode).toBe(200);
+		expect(countOf(logs(), "API_KEYS is deprecated")).toBe(1);
+	});
+
+	it("warns with the number of entries, in the plural", async () => {
+		const logs = captureLogs();
+		await build(
+			{
+				API_KEYS: `${ENV_KEY}:tenant-env,key-of-the-env-00001:tenant-two`,
+				LOG_LEVEL: "info",
+			},
+			new KeyStore(file()),
+		);
+		expect(logs()).toContain("2 entries set");
+	});
 });
 
 describe("the keys in the logs", () => {

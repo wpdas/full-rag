@@ -1,7 +1,14 @@
 import { type FileHandle, open, rm } from "node:fs/promises";
 import { type ApiKey, apiKeyEntryName, type KeyAccess, parseApiKeys, readFlag } from "../config.js";
 import { authorizeOperator } from "../middlewares/auth.js";
-import { hashKey, type KeyStore, KeyStoreError, type UndoOutcome } from "../services/key-store.js";
+import {
+	hashKey,
+	type KeyStore,
+	KeyStoreError,
+	type MigrateKeyRequest,
+	type StoredKeyRecord,
+	type UndoOutcome,
+} from "../services/key-store.js";
 import type { AuthorizedTenant } from "../utils/tenant.js";
 import { TENANT_ID_PATTERN } from "../utils/tenant.js";
 import { VERSION } from "../version.js";
@@ -92,7 +99,7 @@ function helpCommand(path: readonly string[], deps: CliDeps): number {
 			throw new UsageError(`Unknown command "${first}". Run \`fullrag help\`.`);
 		}
 		if (second !== undefined) {
-			const known = first === "keys" ? ["create", "list", "rotate", "revoke"] : ["list"];
+			const known = first === "keys" ? ["create", "list", "migrate", "rotate", "revoke"] : ["list"];
 			if (!known.includes(second)) {
 				throw new UsageError(`Unknown command "${second}". Run \`fullrag ${first} help\`.`);
 			}
@@ -114,6 +121,7 @@ Usage:
 Commands:
   keys create             create API keys
   keys list               list the API keys
+  keys migrate            move the keys of API_KEYS to the file
   keys rotate <name>      rotate a key; --finish ends it, --cancel undoes it
   keys revoke <name>      revoke a key
   tenants list            list the tenants, with their documents and keys
@@ -138,6 +146,7 @@ Usage:
 Commands:
   create                  create API keys
   list                    list the API keys
+  migrate                 move the keys of API_KEYS to the file
   rotate <name>           rotate a key; --finish ends it, --cancel undoes it
   revoke <name>           revoke a key
 
@@ -166,6 +175,22 @@ The keys of API_KEYS appear as ".env entry <n>", without a date; a pending rotat
 marked.
 `;
 		}
+		if (second === "migrate") {
+			return `fullrag keys migrate — move the keys of API_KEYS to the file.
+
+Usage:
+  fullrag keys migrate [--yes]
+
+Reads the keys the running service has in API_KEYS — nobody types a key, and a key never appears
+on the screen, in an argument, in a file or in a log — and stores them as hashes, in one change:
+all of them, or none. An entry whose hash is stored already is skipped and reported, so running
+it twice changes nothing. An entry with "*" asks for the list of tenants, because a stored key
+names its tenants; an empty answer skips it. The suggested names come from the first tenant, as
+\`keys create\` makes them; a terminal asks for each one, and Enter takes the suggestion. --yes
+takes the suggested names and refuses an entry with "*" — that entry needs a terminal. At the end
+it says what to do next: remove API_KEYS from .env and run \`make up\`. It never edits .env.
+`;
+		}
 		if (second === "rotate") {
 			return `fullrag keys rotate — rotate a key.
 
@@ -187,7 +212,8 @@ Usage:
   fullrag keys revoke <name> [--yes]
 
 Shows the tenants and the access, and asks for confirmation (the default is no). The keys of
-API_KEYS are removed in .env, followed by \`make up\`.
+API_KEYS are not in the file: \`fullrag keys migrate\` moves them to it; the entry is then
+removed in .env, followed by \`make up\`.
 `;
 		}
 	}
@@ -219,6 +245,8 @@ async function keysCommand(rest: readonly string[], deps: CliDeps): Promise<numb
 			return keysCreate(args, deps);
 		case "list":
 			return keysList(args, deps);
+		case "migrate":
+			return keysMigrate(args, deps);
 		case "rotate":
 			return keysRotate(args, deps);
 		case "revoke":
@@ -747,11 +775,12 @@ async function keysRevoke(args: readonly string[], deps: CliDeps): Promise<numbe
 	}
 	const name = rest[0];
 	if (name === undefined) throw new UsageError("keys revoke needs the name of the key.");
-	// The keys of API_KEYS are not in the file: they are removed in .env, with a restart.
+	// The keys of API_KEYS are not in the file: they are moved with `keys migrate`, then
+	// removed in .env, with a restart.
 	const envEntry = /^\.env entry (\d+)$/.exec(name);
 	if (envEntry !== null) {
 		throw new ExpectedFailure(
-			`The key of .env entry ${envEntry[1]} is set in API_KEYS in .env: remove it there and run \`make up\`.`,
+			`The key of .env entry ${envEntry[1]} is set in API_KEYS in .env: \`fullrag keys migrate\` moves the keys to the file; then remove it there and run \`make up\`.`,
 		);
 	}
 	const records = await deps.store.list();
@@ -779,6 +808,266 @@ async function keysRevoke(args: readonly string[], deps: CliDeps): Promise<numbe
 	await deps.store.revoke(name);
 	say(deps.io, `Revoked "${name}".\n`);
 	return 0;
+}
+
+/** One entry of API_KEYS that `keys migrate` may move: the entry, its position, the hash of
+ * its key, and the name of the record that stores that hash, when one does. */
+interface MigrateCandidate {
+	apiKey: ApiKey;
+	entryName: string;
+	hash: string;
+	storedAs: string | undefined;
+}
+
+/** The candidates of `keys migrate`: the entries of API_KEYS with the hash of their key and the
+ * name of the record that stores it, when one does. A key is stored when its hash is the hash
+ * or the previous hash of a record — the key works in both cases. The hash is computed here,
+ * inside the program only: the clear key never leaves the parse of API_KEYS. */
+function migrateCandidates(
+	apiKeys: readonly ApiKey[],
+	records: readonly StoredKeyRecord[],
+): MigrateCandidate[] {
+	const storedAs = new Map<string, string>();
+	for (const record of records) {
+		storedAs.set(record.hash, record.name);
+		if (record.previous_hash !== undefined) storedAs.set(record.previous_hash, record.name);
+	}
+	return apiKeys.map((apiKey, index) => {
+		const hash = hashKey(apiKey.key);
+		return { apiKey, entryName: apiKeyEntryName(index), hash, storedAs: storedAs.get(hash) };
+	});
+}
+
+/** The tenants known to the service, as `tenants list` knows them without Qdrant: the ones named
+ * in API_KEYS — "*" is not a name — and the ones of the stored keys, unique and sorted. */
+function knownTenants(apiKeys: readonly ApiKey[], records: readonly StoredKeyRecord[]): string[] {
+	const names = new Set<string>();
+	for (const apiKey of apiKeys) {
+		if (apiKey.tenants !== "*") {
+			for (const tenant of apiKey.tenants) names.add(tenant);
+		}
+	}
+	for (const record of records) {
+		for (const tenant of record.tenants) names.add(tenant);
+	}
+	return [...names].sort();
+}
+
+/** The suggested name of an entry, as `create` makes it: the first tenant plus `-search` for a
+ * read key or `-index` for a write one — made unique with -2, -3 against the names taken, which
+ * are finite, so a number always frees it. */
+function suggestName(
+	tenants: readonly string[],
+	access: KeyAccess,
+	taken: ReadonlySet<string>,
+): string {
+	const first = tenants[0];
+	if (first === undefined) throw new ExpectedFailure("At least one tenant is required.");
+	const base = `${first}${access === "read" ? "-search" : "-index"}`;
+	if (!taken.has(base)) return base;
+	for (let n = 2; ; n++) {
+		const candidate = `${base}-${n}`;
+		if (!taken.has(candidate)) return candidate;
+	}
+}
+
+/** The name of an entry to move: the suggestion is offered and Enter takes it; an invalid or
+ * taken name explains itself and asks again — a question never leaves with a usage error, and
+ * the input ending cancels the command. */
+async function askMigrateName(
+	deps: CliDeps,
+	suggestion: string,
+	taken: ReadonlySet<string>,
+): Promise<string> {
+	for (;;) {
+		say(deps.io, `Name [${suggestion}]: `);
+		const line = await deps.io.line();
+		if (line === null) throw new ExpectedFailure("Cancelled.");
+		const typed = line.trim();
+		const name = typed === "" ? suggestion : typed;
+		if (!TENANT_ID_PATTERN.test(name)) {
+			say(deps.io, `Invalid name "${name}".\n`);
+			continue;
+		}
+		if (taken.has(name)) {
+			say(deps.io, `The name "${name}" is already taken.\n`);
+			continue;
+		}
+		return name;
+	}
+}
+
+/** The tenant list of an entry with "*": a stored key names its tenants, so the list is asked —
+ * the same parser and validation as `create`, and an empty answer skips the entry. The tenants
+ * known to the service are shown as plain text, never as a default. Returns null when skipped. */
+async function askStarTenants(
+	deps: CliDeps,
+	entryName: string,
+	known: readonly string[],
+): Promise<string[] | null> {
+	say(
+		deps.io,
+		`A stored key names its tenants: ${entryName} reaches every tenant ("*"), and the stored one would not.\n`,
+	);
+	say(
+		deps.io,
+		"The list takes effect at once: while the key is in API_KEYS and in the file, the stored one wins — a tenant left out stops working right away.\n",
+	);
+	if (known.length > 0) {
+		say(deps.io, `Tenants known to the service: ${known.join(", ")}\n`);
+	}
+	for (;;) {
+		say(deps.io, `Tenant id(s), comma separated — empty skips ${entryName}: `);
+		const line = await deps.io.line();
+		if (line === null) throw new ExpectedFailure("Cancelled.");
+		const value = line.trim();
+		if (value === "") return null;
+		try {
+			return splitTenants(value);
+		} catch (error) {
+			if (error instanceof UsageError) {
+				say(deps.io, `${error.message}\n`);
+				continue;
+			}
+			throw error;
+		}
+	}
+}
+
+/** The end of a successful migrate: what to do next — it never edits .env — and the entries
+ * skipped without being stored: they work only through API_KEYS, so they stop working when it
+ * is removed. */
+function migrateDone(deps: CliDeps, moved: number, skipped: readonly string[]): number {
+	const plural = moved === 1 ? "key" : "keys";
+	say(
+		deps.io,
+		`Moved ${moved} ${plural}. The applications do not change anything. Now remove API_KEYS from .env and run \`make up\`: until then, revoking one of these keys does not stop it.\n`,
+	);
+	for (const entryName of skipped) {
+		say(deps.io, `${entryName} was skipped: it stops working when API_KEYS is removed.\n`);
+	}
+	return 0;
+}
+
+/** `keys migrate`: moves the keys the running service has in API_KEYS into the file of hashes,
+ * in one change. Nobody types a key and a key never appears on the screen, in an argument, in a
+ * file or in a log: the command reads API_KEYS, hashes each key inside the program and stores
+ * the hashes. Unlike `keys create` and `keys rotate` it delivers no key, so there is no handoff
+ * file and the launcher does not warn of one. */
+async function keysMigrate(args: readonly string[], deps: CliDeps): Promise<number> {
+	const { flags, rest } = parseArgs(args, [], ["yes"]);
+	if (flags.has("help")) {
+		deps.io.out(helpText(["keys", "migrate"]));
+		return 0;
+	}
+	if (rest.length > 0) throw new UsageError(`Unexpected argument "${rest[0]}".`);
+	const yes = flags.has("yes");
+
+	// The keys the running service has: the program runs inside the container, so API_KEYS is
+	// what the service itself reads. Absent or empty: there is nothing to import.
+	const raw = deps.env.API_KEYS;
+	if (raw === undefined || raw === "") {
+		say(deps.io, "API_KEYS has no keys: there is nothing to import.\n");
+		return 0;
+	}
+	let apiKeys: ApiKey[];
+	try {
+		apiKeys = parseApiKeys(raw);
+	} catch (error) {
+		// One error that says so, without a piece of the value: the parse errors name the
+		// position of the entry, never the key. Nothing is stored.
+		throw new ExpectedFailure(`API_KEYS is set but invalid: ${firstLine(error)}`);
+	}
+	const records = await deps.store.load();
+	const candidates = migrateCandidates(apiKeys, records);
+
+	// An entry whose hash is stored already is reported and skipped: running it twice changes
+	// nothing. The key works through the stored record, in API_KEYS or not.
+	for (const candidate of candidates) {
+		if (candidate.storedAs !== undefined) {
+			say(deps.io, `${candidate.entryName} is already stored as "${candidate.storedAs}".\n`);
+		}
+	}
+	const toMove = candidates.filter((candidate) => candidate.storedAs === undefined);
+	if (toMove.length === 0) return migrateDone(deps, 0, []);
+
+	// The questions need a terminal; --yes answers them with the suggestions.
+	if (!deps.io.interactive && !yes) {
+		throw new ExpectedFailure(
+			"keys migrate needs a terminal: run it in a terminal, or with --yes.",
+		);
+	}
+	// With --yes an entry with "*" cannot be answered: a stored key names its tenants, and the
+	// list is a question. Refused before anything is stored.
+	if (yes) {
+		const star = toMove.find((candidate) => candidate.apiKey.tenants === "*");
+		if (star !== undefined) {
+			throw new ExpectedFailure(
+				`${star.entryName} reaches every tenant ("*"): a stored key names its tenants, so the list is asked in a terminal. Run \`fullrag keys migrate\` without --yes.`,
+			);
+		}
+	}
+
+	// The names taken: the ones of the store and the ones chosen in this run.
+	const taken = new Set(records.map((record) => record.name));
+	const chosen: MigrateKeyRequest[] = [];
+	const skipped: string[] = [];
+	for (const candidate of toMove) {
+		const { apiKey, entryName } = candidate;
+		const tenantsText = apiKey.tenants === "*" ? "*" : [...apiKey.tenants].join(", ");
+		say(deps.io, `${entryName}: tenants ${tenantsText}, access ${apiKey.access}\n`);
+		let tenants: string[];
+		if (apiKey.tenants === "*") {
+			// Unreachable with --yes: an entry with "*" is refused before the loop.
+			const asked = await askStarTenants(deps, entryName, knownTenants(apiKeys, records));
+			if (asked === null) {
+				skipped.push(entryName);
+				continue;
+			}
+			tenants = asked;
+		} else {
+			tenants = [...apiKey.tenants];
+		}
+		const suggestion = suggestName(tenants, apiKey.access, taken);
+		// With --yes the suggestion is taken as it is, and there is no terminal to ask for
+		// another: a tenant of the limit plus a suffix would be over the limit of a name, so
+		// the command explains itself and fails before storing anything.
+		if (yes && !TENANT_ID_PATTERN.test(suggestion)) {
+			throw new ExpectedFailure(
+				`The suggested name "${suggestion}" for ${entryName} is over the limit of ${NAME_MAX} characters: run \`fullrag keys migrate\` without --yes to choose a name.`,
+			);
+		}
+		const name = yes ? suggestion : await askMigrateName(deps, suggestion, taken);
+		taken.add(name);
+		chosen.push({ name, tenants, access: apiKey.access, hash: candidate.hash });
+	}
+	if (chosen.length === 0) {
+		// Every entry with "*" was skipped: nothing to move, nothing stored.
+		return migrateDone(deps, 0, skipped);
+	}
+
+	// The summary and one confirmation, the default no, as revoke. --yes skips it.
+	say(deps.io, "The keys to move:\n");
+	for (const { name, tenants, access } of chosen) {
+		say(deps.io, `  ${name}: ${tenants.join(", ")} (${access})\n`);
+	}
+	if (!yes) {
+		const plural = chosen.length === 1 ? "key" : "keys";
+		say(
+			deps.io,
+			`Move ${chosen.length} ${plural} to the file? The applications keep the same keys. [y/N] `,
+		);
+		const answer = await deps.io.line();
+		if (answer === null) throw new ExpectedFailure("Cancelled.");
+		if (!isYes(answer)) {
+			say(deps.io, "Cancelled.\n");
+			return 0;
+		}
+	}
+
+	// One change: all of them, or none. The hashes go in; the keys never leave this program.
+	await deps.store.migrateKeys(chosen);
+	return migrateDone(deps, chosen.length, skipped);
 }
 
 /** Hidden: the backup writes the keys file out through it. A missing file is no keys: empty. */
@@ -916,6 +1205,13 @@ const MENU_ITEMS = [
 	{ label: "Quit", description: "leave the menu" },
 ] as const;
 
+/** The item that moves the keys of API_KEYS: after "List keys", and only when API_KEYS has a
+ * key the store does not keep (hasKeysToMigrate). */
+const MOVE_KEYS_ITEM: MenuChoice = {
+	label: "Move the keys of .env",
+	description: "import the keys of API_KEYS into the file",
+};
+
 /** An address the round may offer: `http://localhost:<port>/admin` or `http://<ipv4>:<port>/admin`.
  * Another host, no port, a port out of range or a path after `/admin` is not one. */
 const ADMIN_URL_PATTERN =
@@ -958,6 +1254,40 @@ function menuBase(deps: CliDeps): readonly MenuChoice[] {
 	};
 	const help = MENU_ITEMS.findIndex((item) => item.label === "Help");
 	return [...MENU_ITEMS.slice(0, help), admin, ...MENU_ITEMS.slice(help)];
+}
+
+/** Whether the menu offers the Move item: API_KEYS has a valid entry whose hash the store does
+ * not keep. An invalid API_KEYS or a store that cannot be read hides the item — the menu never
+ * fails on it, it simply has nothing to move. */
+async function hasKeysToMigrate(deps: CliDeps): Promise<boolean> {
+	const raw = deps.env.API_KEYS;
+	if (raw === undefined || raw === "") return false;
+	let apiKeys: ApiKey[];
+	let records: StoredKeyRecord[];
+	try {
+		apiKeys = parseApiKeys(raw);
+		records = await deps.store.load();
+	} catch {
+		return false;
+	}
+	const stored = new Set<string>();
+	for (const record of records) {
+		stored.add(record.hash);
+		if (record.previous_hash !== undefined) stored.add(record.previous_hash);
+	}
+	return apiKeys.some((apiKey) => !stored.has(hashKey(apiKey.key)));
+}
+
+/** The menu items: the base ones (menuBase), and the Move one after "List keys" when API_KEYS
+ * has a key the store does not keep. The numbers choose by position, as always: the items
+ * around the Move one shift with it, and without it the menu is the one it always was. */
+async function menuItems(deps: CliDeps): Promise<readonly MenuChoice[]> {
+	const base: MenuChoice[] = [...menuBase(deps)];
+	if (await hasKeysToMigrate(deps)) {
+		const list = base.findIndex((item) => item.label === "List keys");
+		base.splice(list + 1, 0, MOVE_KEYS_ITEM);
+	}
+	return base;
 }
 
 /** The "Open the admin panel" item, in a session round: the addresses the round offered, as a
@@ -1019,8 +1349,9 @@ async function runMenu(deps: CliDeps): Promise<number> {
 		deps.env.FULLRAG_UPDATE !== undefined && RELEASE_TAG_PATTERN.test(deps.env.FULLRAG_UPDATE)
 			? deps.env.FULLRAG_UPDATE
 			: undefined;
-	// The base items: the admin one before Help when it is a session round (menuBase).
-	const base = menuBase(deps);
+	// The base items: the admin one before Help when it is a session round (menuBase), and the
+	// Move one after List keys when API_KEYS has a key the store does not keep (menuItems).
+	const base = await menuItems(deps);
 	const items =
 		update === undefined
 			? base
@@ -1043,6 +1374,8 @@ async function runMenu(deps: CliDeps): Promise<number> {
 			return keysCreate([], deps);
 		case "List keys":
 			return keysList([], deps);
+		case "Move the keys of .env":
+			return keysMigrate([], deps);
 		case "Rotate a key":
 			return pickStoredKey(deps, "rotate");
 		case "Revoke a key":

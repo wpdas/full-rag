@@ -459,6 +459,173 @@ describe("create", () => {
 	});
 });
 
+describe("migrateKeys", () => {
+	/** The hash of a key that stays in the test, never in the file alone. */
+	const keyA = "key-of-the-env-00000";
+	const keyB = "another-key-of-the-env-01";
+	const entry = (overrides: Record<string, unknown> = {}) => ({
+		id: randomUUID(),
+		name: "app",
+		hash: hashKey(keyA),
+		tenants: ["tenant-a"],
+		access: "write",
+		created_at: new Date().toISOString(),
+		...overrides,
+	});
+
+	it("moves all of them in one change, with the hashes given", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "before", tenants: ["tenant-z"], access: "write" }]);
+		await store.migrateKeys([
+			{ name: "moved-a", hash: hashKey(keyA), tenants: ["tenant-a"], access: "write" },
+			{ name: "moved-b", hash: hashKey(keyB), tenants: ["tenant-b", "tenant-c"], access: "read" },
+		]);
+		const records = await new KeyStore(file()).load();
+		expect(records.map((record) => record.name)).toEqual(["before", "moved-a", "moved-b"]);
+		const moved = records.find((record) => record.name === "moved-a");
+		expect(moved?.hash).toBe(hashKey(keyA));
+		expect(moved?.tenants).toEqual(["tenant-a"]);
+		expect(moved?.access).toBe("write");
+		// The keys themselves are nowhere: the file holds only the hashes given.
+		const text = await readFile(file(), "utf8");
+		expect(text).not.toContain(keyA);
+		expect(text).not.toContain(keyB);
+	});
+
+	it("moves all or none: a taken name stops the whole batch", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "taken", tenants: ["tenant-a"], access: "write" }]);
+		const error = await rejection(
+			store.migrateKeys([
+				{ name: "fresh", hash: hashKey(keyA), tenants: ["tenant-b"], access: "write" },
+				{ name: "taken", hash: hashKey(keyB), tenants: ["tenant-c"], access: "read" },
+			]),
+		);
+		expect(error).toMatchObject({ code: "name_taken" });
+		// Neither of the two was stored: one change, all or none.
+		expect((await new KeyStore(file()).list()).map((view) => view.name)).toEqual(["taken"]);
+	});
+
+	it("re-checks under the lock: a name stored while it waits stops it", async () => {
+		const store = new KeyStore(file());
+		const lock = `${file()}.lock`;
+		// Another change holds the lock: the migration waits for it, as every change does.
+		const handle = await open(lock, "wx");
+		await handle.close();
+		const pending = store.migrateKeys([
+			{ name: "raced", hash: hashKey(keyA), tenants: ["tenant-a"], access: "write" },
+		]);
+		let settled = false;
+		void pending.then(
+			() => {
+				settled = true;
+			},
+			() => {
+				settled = true;
+			},
+		);
+		await sleep(300);
+		expect(settled).toBe(false);
+		// While it waits, the file gains the record — as another change would have written it.
+		// The migration must check against it once it takes the lock, not against what it read
+		// before waiting.
+		await writeFile(
+			file(),
+			JSON.stringify({ version: 1, keys: [entry({ name: "raced", hash: hashKey(keyB) })] }),
+		);
+		await unlink(lock);
+		await expect(pending).rejects.toMatchObject({ code: "name_taken" });
+		expect(settled).toBe(true);
+	});
+
+	it("refuses a hash already stored, as the hash or the previous hash of any record", async () => {
+		const store = new KeyStore(file());
+		const [created] = await store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		if (created === undefined) throw new Error("the key was created");
+		// The hash of the record itself.
+		await expect(
+			store.migrateKeys([
+				{ name: "other-name", hash: hashKey(created.key), tenants: ["tenant-b"], access: "write" },
+			]),
+		).rejects.toMatchObject({ code: "hash_taken" });
+		// The previous hash of a rotation: the old value still works, so it is stored.
+		await store.rotate("app");
+		const [record] = await store.load();
+		const oldHash = record?.previous_hash;
+		expect(oldHash).toBe(hashKey(created.key));
+		const error = await rejection(
+			store.migrateKeys([
+				{ name: "yet-another", hash: oldHash ?? "", tenants: ["tenant-b"], access: "write" },
+			]),
+		);
+		expect(error).toMatchObject({ code: "hash_taken" });
+		expect(String(error)).not.toContain(oldHash ?? "");
+		expect((await new KeyStore(file()).list()).map((view) => view.name)).toEqual(["app"]);
+	});
+
+	it("refuses a hash or a name repeated inside the batch", async () => {
+		const store = new KeyStore(file());
+		await expect(
+			store.migrateKeys([
+				{ name: "first", hash: hashKey(keyA), tenants: ["tenant-a"], access: "write" },
+				{ name: "second", hash: hashKey(keyA), tenants: ["tenant-b"], access: "write" },
+			]),
+		).rejects.toMatchObject({ code: "hash_taken" });
+		await expect(
+			store.migrateKeys([
+				{ name: "same", hash: hashKey(keyA), tenants: ["tenant-a"], access: "write" },
+				{ name: "same", hash: hashKey(keyB), tenants: ["tenant-b"], access: "write" },
+			]),
+		).rejects.toMatchObject({ code: "name_taken" });
+		expect(await new KeyStore(file()).list()).toEqual([]);
+	});
+
+	it("validates the entries the way create does, and never a value in the error", async () => {
+		const store = new KeyStore(file());
+		const badHash = "not-a-hash";
+		const cases: Array<[Record<string, unknown>, RegExp]> = [
+			[{ name: "Bad Name", hash: hashKey(keyA), tenants: ["tenant-a"], access: "write" }, /name/i],
+			[{ name: "app", hash: hashKey(keyA), tenants: [], access: "write" }, /tenant/i],
+			[{ name: "app", hash: hashKey(keyA), tenants: ["Bad Tenant"], access: "write" }, /tenant/i],
+			[{ name: "app", hash: hashKey(keyA), tenants: ["*"], access: "write" }, /tenant/i],
+			[{ name: "app", hash: hashKey(keyA), tenants: ["tenant-a"], access: "banana" }, /access/i],
+			[{ name: "app", hash: badHash, tenants: ["tenant-a"], access: "write" }, /hash/i],
+		];
+		for (const [request, pattern] of cases) {
+			const error = await rejection(store.migrateKeys([request as never]));
+			expect(String(error)).toMatch(pattern);
+			// The detail names the rule, never the value: no piece of the bad hash is in it.
+			expect(String(error)).not.toContain(badHash);
+		}
+		expect(await new KeyStore(file()).list()).toEqual([]);
+	});
+
+	it("leaves the previous file intact when the write fails: one change, all or none", async () => {
+		const store = new KeyStore(file());
+		await store.create([{ name: "before", tenants: ["tenant-a"], access: "write" }]);
+		const before = await readFile(file(), "utf8");
+		state.failNextRename = true;
+		await expect(
+			store.migrateKeys([
+				{ name: "moved-a", hash: hashKey(keyA), tenants: ["tenant-a"], access: "write" },
+				{ name: "moved-b", hash: hashKey(keyB), tenants: ["tenant-b"], access: "write" },
+			]),
+		).rejects.toThrow(/no space left/);
+		expect(await readFile(file(), "utf8")).toBe(before);
+		expect((await store.list()).map((view) => view.name)).toEqual(["before"]);
+	});
+
+	it("never overwrites an invalid file", async () => {
+		await writeFile(file(), "{ not json");
+		await expect(
+			new KeyStore(file()).migrateKeys([
+				{ name: "moved", hash: hashKey(keyA), tenants: ["tenant-a"], access: "write" },
+			]),
+		).rejects.toMatchObject({ code: "invalid_file" });
+		expect(await readFile(file(), "utf8")).toBe("{ not json");
+	});
+});
+
 describe("the file", () => {
 	it("is written with mode 0600, on every write", async () => {
 		const store = new KeyStore(file());

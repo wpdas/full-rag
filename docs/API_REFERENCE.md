@@ -5,12 +5,13 @@ Base URL: `http://localhost:3333`. The interactive version is at `/docs`, the Op
 
 ## Authentication
 
-Every `/v1` route needs the `x-api-key` header. Keys are set in `API_KEYS`, each with the tenants it may
-use, or kept as hashes in the keys file (`KEYS_FILE`, `data/keys.json` by default), which the service
-rereads without a restart. A key may be read-only — `key:tenants:read` in `API_KEYS`, or `access: "read"`
-in the keys file — it may then search and list, and adding, replacing or deleting gives 403
-`read_only_key`, before the body is read. An unknown key gets 401; a known key asking for another tenant
-gets 403.
+Every `/v1` route needs the `x-api-key` header. Keys are kept as hashes in the keys file
+(`KEYS_FILE`, `data/keys.json` by default), which the service rereads without a restart:
+`fullrag keys create` makes them, and `fullrag keys migrate` moves the keys of `API_KEYS` — the
+deprecated setting, which still works and will be removed in a future version — into it. A key may
+be read-only — `key:tenants:read` in `API_KEYS`, or `access: "read"` in the keys file — it may then
+search and list, and adding, replacing or deleting gives 403 `read_only_key`, before the body is
+read. An unknown key gets 401; a known key asking for another tenant gets 403.
 
 ## Rate limit
 
