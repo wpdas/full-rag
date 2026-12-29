@@ -117,6 +117,7 @@ Commands:
   keys rotate <name>      rotate a key; --finish ends it, --cancel undoes it
   keys revoke <name>      revoke a key
   tenants list            list the tenants, with their documents and keys
+  update [<tag>]          update the service to a new release
   help [command]          show this help
 
 Options:

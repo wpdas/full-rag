@@ -11,6 +11,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { type FileHandle, open as openPromise } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +24,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 let dir: string;
 let install: string;
+let upstream: string;
 let state: string;
 let bin: string;
 
@@ -34,15 +36,18 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-/** The fake docker: it logs every call and simulates the build, the up and the keys export. */
+/** The fake docker: it logs every call, with the HEAD the call saw — the order "code back, then
+ * service" is checked with it — and simulates the build, the up, the image of the running
+ * service, the tag of the way back and the keys export. */
 const FAKE_DOCKER = `#!/usr/bin/env bash
 set -uo pipefail
 state="\${FULLRAG_TEST_STATE:?}"
-printf '%s\\n' "$*" >>"$state/docker-args"
+printf '%s %s\\n' "$(git rev-parse HEAD 2>/dev/null || printf '?')" "$*" >>"$state/docker-args"
 cmd="\${1:-}"
 [ "$#" -gt 0 ] && shift
 if [ "$cmd" = compose ]; then
 	sub="\${1:-}"
+	[ "$#" -gt 0 ] && shift
 	case "$sub" in
 		build)
 			: >"$state/build-started"
@@ -52,12 +57,29 @@ if [ "$cmd" = compose ]; then
 			exit 0
 			;;
 		up)
+			if [ -e "$state/up-marker" ]; then printf 'FAKE-UP-STARTED\\n'; fi
 			: >"$state/up-started"
 			count=0
 			if [ -f "$state/up-count" ]; then count="$(cat "$state/up-count")"; fi
 			printf '%s\\n' "$((count + 1))" >"$state/up-count"
 			# Only the first up fails: the one of the way back must succeed.
 			if [ -e "$state/up-fails" ] && [ "$count" = 0 ]; then exit 1; fi
+			if [ -e "$state/wayback-up-fails" ] && [ "$count" != 0 ]; then exit 1; fi
+			if [ -e "$state/python-sleep" ]; then
+				# A sleep that, unlike a shell's, can be interrupted: a program resets the
+				# signals it was given ignored, as docker compose does — so a Ctrl+C that
+				# reaches it cancels it, and leaves the service down.
+				exec python3 -c 'import signal, sys, time
+def cancel(*_):
+    sys.exit(130)
+signal.signal(signal.SIGINT, cancel)
+time.sleep(3)'
+			fi
+			if [ -e "$state/slow-up" ]; then sleep 2; fi
+			exit 0
+			;;
+		ps)
+			printf 'fakecid\\n'
 			exit 0
 			;;
 		exec)
@@ -71,6 +93,16 @@ if [ "$cmd" = compose ]; then
 			exit 0
 			;;
 	esac
+elif [ "$cmd" = inspect ]; then
+	# The image of the running service: its id, and the name the compose file gives it.
+	case "$*" in
+		*"{{.Image}}"*) printf 'sha256:old-image-id' ;;
+		*"{{.Config.Image}}"*) printf 'fullrag-rag-api' ;;
+	esac
+	exit 0
+elif [ "$cmd" = tag ]; then
+	if [ -e "$state/tag-fails" ]; then exit 1; fi
+	exit 0
 fi
 exit 0
 `;
@@ -137,47 +169,51 @@ function setup(): void {
 	writeTool("docker", FAKE_DOCKER);
 	writeTool("curl", FAKE_CURL);
 
-	const upstream = join(dir, "upstream");
-	mkdirSync(upstream);
-	git(upstream, "init");
-	git(upstream, "symbolic-ref", "HEAD", "refs/heads/main");
-	git(upstream, "config", "user.name", "Test");
-	git(upstream, "config", "user.email", "test@example.com");
+	const upstreamDir = join(dir, "upstream");
+	upstream = upstreamDir;
+	mkdirSync(upstreamDir);
+	git(upstreamDir, "init");
+	git(upstreamDir, "symbolic-ref", "HEAD", "refs/heads/main");
+	git(upstreamDir, "config", "user.name", "Test");
+	git(upstreamDir, "config", "user.email", "test@example.com");
 	git(dir, "init", "--bare", join(dir, "origin.git"));
 	git(join(dir, "origin.git"), "symbolic-ref", "HEAD", "refs/heads/main");
-	git(upstream, "remote", "add", "origin", join(dir, "origin.git"));
+	git(upstreamDir, "remote", "add", "origin", join(dir, "origin.git"));
 
 	// The first release: 0.1.0.
-	writeFileSync(join(upstream, "package.json"), PACKAGE("0.1.0"));
-	writeFileSync(join(upstream, ".env.example"), "PORT=3333\nLOG_LEVEL=info\n");
-	mkdirSync(join(upstream, "scripts"));
-	copyFileSync(join(repo, "scripts", "update.sh"), join(upstream, "scripts", "update.sh"));
-	copyFileSync(join(repo, "scripts", "snapshot.sh"), join(upstream, "scripts", "snapshot.sh"));
+	writeFileSync(join(upstreamDir, "package.json"), PACKAGE("0.1.0"));
+	writeFileSync(join(upstreamDir, ".env.example"), "PORT=3333\nLOG_LEVEL=info\n");
+	mkdirSync(join(upstreamDir, "scripts"));
+	copyFileSync(join(repo, "scripts", "update.sh"), join(upstreamDir, "scripts", "update.sh"));
+	copyFileSync(join(repo, "scripts", "snapshot.sh"), join(upstreamDir, "scripts", "snapshot.sh"));
 	copyFileSync(
 		join(repo, "scripts", "check-update.sh"),
-		join(upstream, "scripts", "check-update.sh"),
+		join(upstreamDir, "scripts", "check-update.sh"),
 	);
-	git(upstream, "add", ".");
-	git(upstream, "commit", "-m", "first release");
-	git(upstream, "tag", "-a", "v0.1.0", "-m", "First release", "-m", "The first notes.");
+	git(upstreamDir, "add", ".");
+	git(upstreamDir, "commit", "-m", "first release");
+	git(upstreamDir, "tag", "-a", "v0.1.0", "-m", "First release", "-m", "The first notes.");
 
 	// The second: 0.2.0, a new setting, the escape sequences, and the script replaced.
-	writeFileSync(join(upstream, "package.json"), PACKAGE("0.2.0"));
-	writeFileSync(join(upstream, ".env.example"), "PORT=3333\nLOG_LEVEL=info\nUPDATE_CHECK=false\n");
-	appendFileSync(join(upstream, "scripts", "update.sh"), "\n# released as v0.2.0\n");
-	git(upstream, "add", ".");
-	git(upstream, "commit", "-m", "second release");
-	git(upstream, "tag", "-a", "v0.2.0", "-m", "Second release", "-m", ESCAPE_NOTES);
+	writeFileSync(join(upstreamDir, "package.json"), PACKAGE("0.2.0"));
+	writeFileSync(
+		join(upstreamDir, ".env.example"),
+		"PORT=3333\nLOG_LEVEL=info\nUPDATE_CHECK=false\n",
+	);
+	appendFileSync(join(upstreamDir, "scripts", "update.sh"), "\n# released as v0.2.0\n");
+	git(upstreamDir, "add", ".");
+	git(upstreamDir, "commit", "-m", "second release");
+	git(upstreamDir, "tag", "-a", "v0.2.0", "-m", "Second release", "-m", ESCAPE_NOTES);
 
 	// The third: 0.3.0.
-	writeFileSync(join(upstream, "package.json"), PACKAGE("0.3.0"));
-	appendFileSync(join(upstream, "scripts", "update.sh"), "\n# released as v0.3.0\n");
-	git(upstream, "add", ".");
-	git(upstream, "commit", "-m", "third release");
-	git(upstream, "tag", "-a", "v0.3.0", "-m", "Third release", "-m", "The third notes.");
+	writeFileSync(join(upstreamDir, "package.json"), PACKAGE("0.3.0"));
+	appendFileSync(join(upstreamDir, "scripts", "update.sh"), "\n# released as v0.3.0\n");
+	git(upstreamDir, "add", ".");
+	git(upstreamDir, "commit", "-m", "third release");
+	git(upstreamDir, "tag", "-a", "v0.3.0", "-m", "Third release", "-m", "The third notes.");
 
-	git(upstream, "push", "--quiet", "origin", "HEAD");
-	git(upstream, "push", "--quiet", "origin", "v0.1.0", "v0.2.0", "v0.3.0");
+	git(upstreamDir, "push", "--quiet", "origin", "HEAD");
+	git(upstreamDir, "push", "--quiet", "origin", "v0.1.0", "v0.2.0", "v0.3.0");
 
 	install = join(dir, "install");
 	git(dir, "clone", "--quiet", join(dir, "origin.git"), install);
@@ -249,6 +285,26 @@ const noLock = (): void => {
 	expect(existsSync(join(install, ".git", "fullrag-update.lock"))).toBe(false);
 };
 const dockerArgs = (): string => readFileSync(join(state, "docker-args"), "utf8");
+/** The docker calls, each line as the HEAD it met: "<sha> <args>". */
+const dockerLines = (): string[] => dockerArgs().split("\n").filter(Boolean);
+
+/** Ages a path, for the minute limit of a lock without a pid. */
+function touchOld(path: string, secondsAgo: number): void {
+	const date = new Date(Date.now() - secondsAgo * 1000);
+	const pad = (n: number): string => String(n).padStart(2, "0");
+	const stamp =
+		`${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
+		`${pad(date.getHours())}${pad(date.getMinutes())}.${pad(date.getSeconds())}`;
+	const result = spawnSync("touch", ["-t", stamp, path]);
+	if (result.status !== 0) throw new Error(`touch -t failed: ${result.stderr}`);
+}
+
+/** The real git, by its absolute path: the fakes in the test bin pass through to it. */
+function realGit(): string {
+	const result = spawnSync("/bin/bash", ["-c", "command -v git"], { encoding: "utf8" });
+	if (result.status !== 0) throw new Error(`git not found: ${result.stderr}`);
+	return result.stdout.trim();
+}
 
 describe("the update script", () => {
 	it("updates in order — backup, merge, build, up — and says so", async () => {
@@ -264,11 +320,18 @@ describe("the update script", () => {
 		);
 		expect(result.output).toContain("The third notes.");
 		expect(result.output).toContain("New settings in .env.example: UPDATE_CHECK");
-		// The backup comes before the merge; the build before the up.
+		// The backup comes before the merge; the merge (its output in the log, the merge runs
+		// apart) before the build, which saw the new HEAD.
 		expect(result.output).toContain("Saved backups/qdrant_");
-		expect(result.output.indexOf("Saved backups/qdrant_")).toBeLessThan(
-			result.output.indexOf("Fast-forward"),
+		expect(readFileSync(join(install, ".git", "fullrag-update.lock.log"), "utf8")).toContain(
+			"Fast-forward",
 		);
+		const newSha = git(install, "rev-parse", "v0.3.0^{commit}").trim();
+		expect(
+			dockerLines()
+				.find((line) => line.includes("compose build"))
+				?.startsWith(newSha),
+		).toBe(true);
 		expect(dockerArgs().indexOf("compose build")).toBeLessThan(
 			dockerArgs().indexOf("compose up -d --wait --wait-timeout 180"),
 		);
@@ -280,7 +343,7 @@ describe("the update script", () => {
 		expect(backupLine).toContain("keys_");
 		// The repository is at the tag now, and the merge replaced the running script.
 		expect(head()).not.toBe(before);
-		expect(head()).toBe(git(install, "rev-parse", "v0.3.0^{commit}").trim());
+		expect(head()).toBe(newSha);
 		expect(readFileSync(join(install, "package.json"), "utf8")).toContain('"version": "0.3.0"');
 		expect(readFileSync(join(install, "scripts", "update.sh"), "utf8")).toContain(
 			"# released as v0.3.0",
@@ -467,13 +530,17 @@ describe("the update script", () => {
 		expect(result.output).toContain("Backup: backups/qdrant_");
 		expect(head()).toBe(before);
 		expect(dockerArgs()).toContain("compose build\n");
-		// The update had not begun to bring the service up: no compose up at all.
+		// The update had not begun to bring the service up: no compose up at all. The image
+		// of the running service is tagged back, though — the build had begun.
 		expect(dockerArgs()).not.toContain("compose up");
+		expect(dockerLines().find((line) => line.includes(" tag "))).toBe(
+			`${before} tag sha256:old-image-id fullrag-rag-api`,
+		);
 		expect(existsSync(join(install, ".env"))).toBe(true);
 		noLock();
 	});
 
-	it("goes back, and brings the old service up again, when the up fails", async () => {
+	it("goes back, and brings the old service up again without a build, when the up fails", async () => {
 		setup();
 		writeFileSync(join(state, "up-fails"), "");
 		const before = head();
@@ -485,28 +552,58 @@ describe("the update script", () => {
 		// Both the update's wait and the way back's wait are bounded: a version that crashes at
 		// boot restarts for ever, and the wait could never end.
 		expect(dockerArgs()).toContain("compose up -d --wait --wait-timeout 180\n");
-		// The way back brings the old service up again.
-		expect(dockerArgs()).toContain("compose up -d --build --wait --wait-timeout 180\n");
+		// The way back: the code back first, then the service — the sha every docker call saw.
+		const lines = dockerLines();
+		const ups = lines.filter((line) => line.includes("compose up"));
+		expect(ups).toHaveLength(2);
+		expect(ups[1]?.startsWith(before)).toBe(true);
+		// The image of the running service, tagged back to the name of the compose file, then
+		// the service up without a build: the tag failed nowhere, so no build was needed.
+		expect(lines.find((line) => line.includes(" tag "))).toBe(
+			`${before} tag sha256:old-image-id fullrag-rag-api`,
+		);
+		expect(dockerArgs()).not.toContain("compose up -d --build");
 		noLock();
 	});
 
-	it("names the bounded wait in the commands printed to do it by hand", async () => {
+	it("brings the service up with a build when the tag of the way back fails", async () => {
+		setup();
+		writeFileSync(join(state, "up-fails"), "");
+		writeFileSync(join(state, "tag-fails"), "");
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("The previous version is back.");
+		expect(head()).toBe(before);
+		// The tag failed: the up without a build is tried, and then once more with a build.
+		const ups = dockerLines().filter((line) => line.includes("compose up"));
+		expect(ups).toHaveLength(3);
+		expect(ups[1]).toContain("compose up -d --wait --wait-timeout 180");
+		expect(ups[2]).toContain("compose up -d --build --wait --wait-timeout 180");
+		expect(ups[1]?.startsWith(before)).toBe(true);
+		expect(ups[2]?.startsWith(before)).toBe(true);
+		noLock();
+	});
+
+	it("says the files are half updated when the way back cannot reset", async () => {
 		setup();
 		// The build succeeds but dirties a tracked file, and the up fails: the way back cannot
-		// `git reset --keep` either, so it prints the commands to do it by hand.
+		// `git reset --keep` either, so the files are half updated, and the commands to do it
+		// by hand are printed — never run by the script itself.
 		writeFileSync(join(state, "dirty-tree-on-build"), "");
 		writeFileSync(join(state, "up-fails"), "");
 		const before = head();
 		const result = await update(["v0.3.0", "--yes"]);
 		expect(result.code).toBe(1);
-		expect(result.output).toContain("Going back failed");
-		expect(result.output).toContain(`git reset --keep ${before}`);
+		expect(result.output).toContain("The files are half updated");
+		expect(result.output).toContain(`git reset --hard ${before}`);
 		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
+		expect(result.output).toContain("Backup: backups/qdrant_");
 		// HEAD is still at the new version: the way back failed.
 		expect(head()).not.toBe(before);
 	});
 
-	it("says the commands to do it by hand when going back fails", async () => {
+	it("says the files are half updated when going back fails", async () => {
 		setup();
 		// The build dirties a tracked file: the `git reset --keep` of the way back refuses.
 		writeFileSync(join(state, "build-fails"), "");
@@ -514,8 +611,9 @@ describe("the update script", () => {
 		const before = head();
 		const result = await update(["v0.3.0", "--yes"]);
 		expect(result.code).toBe(1);
-		expect(result.output).toContain("Going back failed");
-		expect(result.output).toContain(`git reset --keep ${before}`);
+		expect(result.output).toContain("The files are half updated");
+		expect(result.output).toContain(`git reset --hard ${before}`);
+		expect(result.output).toContain("Backup: backups/qdrant_");
 		// HEAD is still at the new version: the way back failed.
 		expect(head()).not.toBe(before);
 	});
@@ -530,10 +628,15 @@ describe("the update script", () => {
 		const result = await running.done;
 		expect(result.code).toBe(130);
 		expect(result.output).toContain("the update was interrupted");
+		expect(result.output).toContain("Going back to the previous version");
 		expect(result.output).toContain("The previous version is back.");
 		expect(head()).toBe(before);
 		expect(dockerArgs()).toContain("compose build\n");
 		expect(dockerArgs()).not.toContain("compose up");
+		// The build had begun: the image of the running service is tagged back.
+		expect(dockerLines().find((line) => line.includes(" tag "))).toBe(
+			`${before} tag sha256:old-image-id fullrag-rag-api`,
+		);
 		noLock();
 	});
 
@@ -568,7 +671,7 @@ describe("the update script", () => {
 		expect(result.output).toContain("Updated to v0.3.0.");
 	});
 
-	it("says so when the latest release cannot be found", async () => {
+	it("says it could not reach GitHub when the check fails", async () => {
 		setup();
 		writeFileSync(join(state, "latest-fails"), "");
 		const before = head();
@@ -576,19 +679,40 @@ describe("the update script", () => {
 			env: { FULLRAG_RELEASES_URL: "https://example.invalid/releases/latest" },
 		});
 		expect(result.code).toBe(1);
-		expect(result.output).toContain("could not find the latest release");
+		expect(result.output).toContain("could not reach GitHub");
 		expect(head()).toBe(before);
 		noDocker();
 		noLock();
 	});
 
-	it("cannot find the latest release when the origin is not GitHub", async () => {
+	it("says the origin is not a GitHub repository, and never prints the address", async () => {
 		setup();
 		const before = head();
-		// No override: the origin of the installation is a local path, not GitHub.
+		// No override: the origin of the installation is a local path, not GitHub. The address
+		// is never printed — it may hold a token.
 		const result = await update(["--yes"]);
 		expect(result.code).toBe(1);
-		expect(result.output).toContain("could not find the latest release");
+		expect(result.output).toContain("origin is not a GitHub repository");
+		expect(result.output).not.toContain(join(dir, "origin.git"));
+		expect(head()).toBe(before);
+		noDocker();
+		noLock();
+	});
+
+	it("never prints an origin address that holds a token", async () => {
+		setup();
+		const before = head();
+		git(
+			install,
+			"remote",
+			"set-url",
+			"origin",
+			"https://user:secret-token@github.com/wpdas/full-rag",
+		);
+		const result = await update(["--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("origin is not a GitHub repository");
+		expect(result.output).not.toContain("secret-token");
 		expect(head()).toBe(before);
 		noDocker();
 		noLock();
@@ -605,10 +729,315 @@ describe("the update script", () => {
 			env: { FULLRAG_RELEASES_URL: "https://example.invalid/releases/latest" },
 		});
 		expect(result.code).toBe(1);
-		expect(result.output).toContain("could not find the latest release");
+		expect(result.output).toContain("could not reach GitHub");
 		expect(head()).toBe(before);
 		noDocker();
 		noLock();
+	});
+
+	it("says the files are half updated when the merge fails after writing them", async () => {
+		setup();
+		// The real <branch>.lock: git writes the files, then cannot move the ref. The merge
+		// fails half way: saying "nothing was changed" would be a lie.
+		const branch = git(install, "symbolic-ref", "--short", "HEAD").trim();
+		writeFileSync(join(install, ".git", "refs", "heads", `${branch}.lock`), "");
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("half updated");
+		expect(result.output).toContain(`git reset --hard ${before}`);
+		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
+		expect(result.output).toContain("Backup: backups/qdrant_");
+		// The ref never moved: HEAD is still the old commit, the files are the new ones.
+		expect(head()).toBe(before);
+		expect(readFileSync(join(install, "package.json"), "utf8")).toContain('"version": "0.3.0"');
+		// The service was never touched: the backup asked for the keys, nothing more.
+		expect(dockerArgs()).toContain("keys export");
+		expect(dockerArgs()).not.toContain("compose build");
+		expect(dockerArgs()).not.toContain("compose up");
+	});
+
+	it("goes back when a signal reaches it during the up", async () => {
+		setup();
+		writeFileSync(join(state, "slow-up"), "");
+		const before = head();
+		const running = runUpdate(["v0.3.0", "--yes"]);
+		await waitUntil(() => existsSync(join(state, "up-started")), "the up to start");
+		running.child.kill("SIGINT");
+		const result = await running.done;
+		expect(result.code).toBe(130);
+		expect(result.output).toContain("the update was interrupted");
+		expect(result.output).toContain("Going back to the previous version");
+		expect(result.output).toContain("The previous version is back.");
+		expect(head()).toBe(before);
+		// The way back: the code back first, then the service — the sha every docker call saw.
+		const ups = dockerLines().filter((line) => line.includes("compose up"));
+		expect(ups).toHaveLength(2);
+		expect(ups[1]?.startsWith(before)).toBe(true);
+		expect(dockerLines().find((line) => line.includes(" tag "))).toBe(
+			`${before} tag sha256:old-image-id fullrag-rag-api`,
+		);
+		noLock();
+	});
+
+	it("finishes the way back when the output closes", async () => {
+		setup();
+		writeFileSync(join(state, "slow-up"), "");
+		const before = head();
+		// The script's output goes to a FIFO the test holds; at the signal the read side closes
+		// and every write of the script fails. The script runs in its own process group (the
+		// wrapper's set -m), so the signal reaches the script and its foreground commands, and
+		// not the wrapper — and the way back runs with the output closed.
+		const fifo = join(dir, "out.fifo");
+		spawnSync("mkfifo", [fifo]);
+		const wrapper = spawn(
+			"/bin/bash",
+			[
+				"-c",
+				`set -m
+bash "$0" v0.3.0 --yes >"$1" 2>&1 &
+pid=$!
+set +m
+printf 'PID:%s\\n' "$pid"
+wait "$pid"
+printf 'EXIT:%s\\n' "$?"
+`,
+				join(install, "scripts", "update.sh"),
+				fifo,
+			],
+			{
+				cwd: install,
+				env: {
+					PATH: `${bin}:${process.env.PATH ?? ""}`,
+					FULLRAG_TEST_STATE: state,
+					HOME: dir,
+				},
+				stdio: ["pipe", "pipe", "pipe"],
+			},
+		);
+		let wrapperOutput = "";
+		wrapper.stdout.on("data", (chunk) => (wrapperOutput += String(chunk)));
+		wrapper.stderr.on("data", (chunk) => (wrapperOutput += String(chunk)));
+		const done = new Promise<RunResult>((resolveRun, rejectRun) => {
+			wrapper.on("error", rejectRun);
+			wrapper.on("close", (code) => resolveRun({ code: code ?? -1, output: wrapperOutput }));
+		});
+		wrapper.stdin.end();
+		// The read side of the FIFO: held until the signal, then closed; drained into
+		// fifoOutput, for the failures. The open waits for the writer — the script, started by
+		// the wrapper.
+		let fifoHandle: FileHandle | undefined;
+		let fifoOutput = "";
+		const fifoOpened = openPromise(fifo, "r").then(async (handle) => {
+			fifoHandle = handle;
+			const buf = Buffer.alloc(4096);
+			for (;;) {
+				let bytes = 0;
+				try {
+					const res = await handle.read(buf, 0, buf.length, null);
+					bytes = res.bytesRead;
+				} catch {
+					break;
+				}
+				if (bytes <= 0) break;
+				fifoOutput += buf.toString("utf8", 0, bytes);
+			}
+		});
+		await waitUntil(() => wrapperOutput.includes("PID:"), "the script to start");
+		const upDeadline = Date.now() + 10_000;
+		while (!existsSync(join(state, "up-started"))) {
+			if (Date.now() > upDeadline) {
+				throw new Error(
+					`timed out waiting for the up to start; the script said: ${fifoOutput}; the wrapper said: ${wrapperOutput}`,
+				);
+			}
+			await new Promise((resolveSleep) => setTimeout(resolveSleep, 50));
+		}
+		const scriptPid = Number.parseInt(wrapperOutput.match(/PID:(\d+)/)?.[1] ?? "", 10);
+		expect(scriptPid).toBeGreaterThan(0);
+		// The signal during the up, and the output closes at the same moment: the read side
+		// goes away, and every write of the script fails from now on.
+		try {
+			process.kill(scriptPid, "SIGINT");
+		} catch (error) {
+			throw new Error(
+				`the signal reached nothing: ${String(error)}; the script said: ${fifoOutput}; the wrapper said: ${wrapperOutput}`,
+			);
+		}
+		await fifoHandle?.close();
+		await fifoOpened;
+		const result = await done;
+		expect(result.output).toMatch(/EXIT:130/);
+		// The way back ran to its end with the output closed: the image tagged back, the
+		// service up without a build.
+		expect(dockerArgs()).toContain("tag sha256:old-image-id fullrag-rag-api");
+		expect(readFileSync(join(state, "up-count"), "utf8").trim()).toBe("2");
+		expect(head()).toBe(before);
+	});
+
+	it("stops when the fetch fails, even with the tag here", async () => {
+		setup();
+		// The tag here, then the origin gone: the tag is fetched even when it exists here, so
+		// the update stops instead of merging what may be old.
+		git(install, "fetch", "--quiet", "origin", "refs/tags/v0.2.0:refs/tags/v0.2.0");
+		git(install, "remote", "set-url", "origin", join(dir, "nonexistent.git"));
+		const before = head();
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("could not fetch v0.2.0 from origin");
+		expect(head()).toBe(before);
+		noDocker();
+		noLock();
+	});
+
+	it("stops when the tag changed on origin, with git's message", async () => {
+		setup();
+		// The old value of the tag, here.
+		git(install, "fetch", "--quiet", "origin", "refs/tags/v0.2.0:refs/tags/v0.2.0");
+		// The tag moved on origin: the fetch is refused, and the update stops with git's
+		// message instead of merging the old value.
+		git(upstream, "tag", "-f", "-a", "v0.2.0", "-m", "Moved second release");
+		git(upstream, "push", "--quiet", "--force", "origin", "v0.2.0");
+		const before = head();
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("could not fetch v0.2.0 from origin");
+		expect(head()).toBe(before);
+		noDocker();
+		noLock();
+	});
+
+	it("lists the releases even when git refuses --merged with --no-merged", async () => {
+		setup();
+		// A git older than 2.29: --merged together with --no-merged is refused, and the notes
+		// would vanish in silence. The listing asks only --merged and filters by hand.
+		writeTool(
+			"git",
+			`#!/usr/bin/env bash
+if [ "\${1:-}" = tag ] && [[ "$*" == *--no-merged* ]]; then
+	printf 'fatal: unknown option: --no-merged\\n' >&2
+	exit 128
+fi
+exec "${realGit()}" "$@"
+`,
+		);
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("v0.2.0 — Second release");
+		expect(result.output).toContain("v0.3.0 — Third release");
+		expect(result.output).toContain("Updated to v0.3.0.");
+	});
+
+	it("refuses a lock without a pid while it is young", async () => {
+		setup();
+		// A lock without a pid is busy unless it is older than a minute: it may be an update
+		// starting, about to write it.
+		const lock = join(install, ".git", "fullrag-update.lock");
+		mkdirSync(lock);
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("another update is");
+		expect(head()).toBe(before);
+		noDocker();
+		// The lock is untouched: it is not stale, and it is not taken over.
+		expect(existsSync(lock)).toBe(true);
+	});
+
+	it("takes over a lock without a pid once it is older than a minute", async () => {
+		setup();
+		const lock = join(install, ".git", "fullrag-update.lock");
+		mkdirSync(lock);
+		touchOld(lock, 120);
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("Updated to v0.3.0.");
+		expect(existsSync(lock)).toBe(false);
+	});
+
+	it("says the last update did not finish when a stale lock holds the record", async () => {
+		setup();
+		// The merge survived the power loss: the repository is at the tag, the service is old.
+		// The lock holds the old commit and the target tag.
+		git(install, "fetch", "--quiet", "origin", "refs/tags/v0.2.0:refs/tags/v0.2.0");
+		git(install, "reset", "--hard", "v0.2.0");
+		const oldSha = git(install, "rev-parse", "v0.1.0^{commit}").trim();
+		const lock = join(install, ".git", "fullrag-update.lock");
+		mkdirSync(lock);
+		writeFileSync(join(lock, "pid"), "999999");
+		writeFileSync(join(lock, "old-sha"), oldSha);
+		writeFileSync(join(lock, "target-tag"), "v0.2.0");
+		// The tag is the installed version: without the record, the run would say "Already up
+		// to date" with the old service running.
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("the last update did not finish");
+		expect(result.output).toContain(`git reset --keep ${oldSha}`);
+		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
+		expect(result.output).toContain("rm -rf .git/fullrag-update.lock");
+		// Nothing was touched, and the lock stays: it is the record.
+		expect(head()).toBe(git(install, "rev-parse", "v0.2.0^{commit}").trim());
+		noDocker();
+		expect(existsSync(lock)).toBe(true);
+	});
+
+	it("merges with --no-overwrite-ignore, so an ignored file is not overwritten", async () => {
+		setup();
+		// A fourth release tracks the file the installation ignores and has its own version of.
+		writeFileSync(join(upstream, "local-note.txt"), "theirs\n");
+		git(upstream, "add", "local-note.txt");
+		git(upstream, "commit", "-m", "track the local note");
+		git(upstream, "tag", "-a", "v0.4.0", "-m", "Fourth release");
+		git(upstream, "push", "--quiet", "origin", "HEAD", "v0.4.0");
+		writeFileSync(join(install, ".gitignore"), "local-note.txt\n");
+		writeFileSync(join(install, "local-note.txt"), "mine\n");
+		// The git args, logged: the merge carries --no-overwrite-ignore.
+		const gitLog = join(dir, "git-args");
+		writeTool(
+			"git",
+			`#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"${gitLog}"
+exec "${realGit()}" "$@"
+`,
+		);
+		const before = head();
+		const result = await update(["v0.4.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("the merge to v0.4.0 failed; nothing was changed");
+		expect(readFileSync(join(install, "local-note.txt"), "utf8")).toBe("mine\n");
+		expect(head()).toBe(before);
+		expect(readFileSync(gitLog, "utf8")).toContain("merge --ff-only --no-overwrite-ignore v0.4.0");
+	});
+
+	it("refuses the second of two updates started together", async () => {
+		setup();
+		writeFileSync(join(state, "slow-build"), "");
+		// Both started at once: the first takes the lock and holds it through the build; the
+		// second is refused while the first runs.
+		const first = runUpdate(["v0.3.0", "--yes"]);
+		const second = runUpdate(["v0.3.0", "--yes"]);
+		const results = await Promise.all([first.done, second.done]);
+		expect(results.map((result) => result.code).sort()).toEqual([0, 1]);
+		const ok = results.find((result) => result.code === 0);
+		const refused = results.find((result) => result.code === 1);
+		expect(ok?.output).toContain("Updated to v0.3.0.");
+		expect(refused?.output).toContain("another update is");
+		noLock();
+	});
+
+	it("updates a detached HEAD, and leaves it detached", async () => {
+		setup();
+		git(install, "checkout", "--quiet", "v0.1.0");
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("Updated to v0.3.0.");
+		expect(head()).toBe(git(install, "rev-parse", "v0.3.0^{commit}").trim());
+		// Still detached: the merge moved HEAD, not a branch.
+		const branch = spawnSync("git", ["symbolic-ref", "-q", "--short", "HEAD"], {
+			cwd: install,
+			encoding: "utf8",
+		});
+		expect(branch.status).toBe(1);
 	});
 });
 
@@ -646,6 +1075,59 @@ describe.skipIf(!hasPython)("the update script in a real terminal", () => {
 		});
 		expect(result.code).toBe(0);
 		expect(result.output).toContain("Updated to v0.3.0.");
+	});
+
+	it("keeps going back through a second Ctrl+C, in a real terminal", async () => {
+		setup();
+		// The fake up sleeps in a program that resets the signals it was given ignored, as
+		// docker compose does: a Ctrl+C that reaches it cancels it with 130. The first Ctrl+C
+		// cancels the up; the way back must survive a second one — its commands run where the
+		// terminal's signals do not reach.
+		writeFileSync(join(state, "python-sleep"), "");
+		writeFileSync(join(state, "up-marker"), "");
+		const before = head();
+		const result = await runPty({
+			argv: ["/bin/bash", join(install, "scripts", "update.sh"), "v0.3.0", "--yes"],
+			env: ptyEnv(),
+			cwd: install,
+			steps: [
+				{ expect: "FAKE-UP-STARTED", send: "\x03" },
+				// The wait: the way back's up is well under way when the second Ctrl+C
+				// arrives — its output goes to the log, so the terminal cannot see it start.
+				{ expect: "Going back to the previous version", send: "\x03", delay: 1 },
+			],
+		});
+		expect(result.code).toBe(130);
+		expect(result.output).toContain("the update was interrupted");
+		expect(result.output).toContain("Going back to the previous version");
+		expect(result.output).toContain("The previous version is back.");
+		expect(head()).toBe(before);
+		// The way back: the code back first, then the service — the sha every docker call
+		// saw; the service up without a build, through the second Ctrl+C.
+		const lines = dockerLines();
+		const ups = lines.filter((line) => line.includes("compose up"));
+		expect(ups).toHaveLength(2);
+		expect(ups[1]?.startsWith(before)).toBe(true);
+		expect(lines.find((line) => line.includes(" tag "))).toBe(
+			`${before} tag sha256:old-image-id fullrag-rag-api`,
+		);
+		expect(dockerArgs()).not.toContain("compose up -d --build");
+	});
+
+	it("leaves at the question when Ctrl+C arrives, in a real terminal", async () => {
+		setup();
+		const before = head();
+		const result = await runPty({
+			argv: ["/bin/bash", join(install, "scripts", "update.sh"), "v0.3.0"],
+			env: ptyEnv(),
+			cwd: install,
+			steps: [{ expect: "[y/N] ", send: "\x03" }],
+		});
+		expect(result.code).toBe(130);
+		// Before the merge, a signal just leaves: no way back, nothing changed.
+		expect(result.output).not.toContain("Going back");
+		expect(head()).toBe(before);
+		expect(existsSync(join(state, "docker-args"))).toBe(false);
 	});
 });
 

@@ -25,27 +25,31 @@ update_check_enabled() {
 # no token, and nothing about the installation leaves the machine. The repository comes from the
 # origin remote, in the https and ssh forms; not GitHub, no check. FULLRAG_RELEASES_URL overrides
 # the address, for the tests.
+#
+# It fails with the reason of the failure in its exit code, and never prints the origin address,
+# which may hold a token: 2 when the origin is not a GitHub repository, 1 when GitHub could not be
+# reached — the check could not get a published release from it either way.
 latest_release_tag() {
 	local url="${FULLRAG_RELEASES_URL:-}"
 	if [ -z "$url" ]; then
 		local remote owner_repo owner repository
-		remote="$(git remote get-url origin 2>/dev/null)" || return 1
+		remote="$(git remote get-url origin 2>/dev/null)" || return 2
 		# The https and the ssh forms of a GitHub address.
 		case "$remote" in
 			https://github.com/*) owner_repo="${remote#https://github.com/}" ;;
 			ssh://git@github.com/*) owner_repo="${remote#ssh://git@github.com/}" ;;
 			git@github.com:*) owner_repo="${remote#git@github.com:}" ;;
-			*) return 1 ;;
+			*) return 2 ;;
 		esac
 		owner_repo="${owner_repo%.git}"
 		owner="${owner_repo%%/*}"
 		repository="${owner_repo#*/}"
 		# One owner and one repository, and nothing else in the address.
-		if [ "$repository" = "$owner_repo" ]; then return 1; fi
+		if [ "$repository" = "$owner_repo" ]; then return 2; fi
 		case "$repository" in
-			*/*) return 1 ;;
+			*/*) return 2 ;;
 		esac
-		if [ -z "$owner" ] || [ -z "$repository" ]; then return 1; fi
+		if [ -z "$owner" ] || [ -z "$repository" ]; then return 2; fi
 		url="https://github.com/$owner/$repository/releases/latest"
 	fi
 	local redirect release

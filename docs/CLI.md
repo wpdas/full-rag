@@ -163,17 +163,21 @@ Takes the installation to `<tag>` — the latest published release when it is om
 service up on it. The update is one script on the host, `scripts/update.sh`: it refuses, changing
 nothing, a tag that does not look like `v0.0.0`, one not newer than the installed version, tracked
 files changed, HEAD not an ancestor of the tag, or another update running (a lock in the git dir; a
-stale one is taken over). It then backs up the collection and the keys strictly — a backup that is
-not whole fails, a missing keys file is fine — shows the releases in between, oldest first, their
-titles and notes (clean of control characters: they are text from the network), and the settings in
-the new `.env.example` that the current one does not have, and asks
-`Update to vX? A backup is saved first. [y/N]` — the default is no; `--yes` answers it, and without
-a terminal it is required. The repository goes to the tag by a fast-forward merge, the image is
-rebuilt while the old service runs, and the new one is brought up with a bounded wait on its
+stale one without a record is taken over, and a stale one holding the record of the last update says
+it did not finish — the machine went down mid-update — and prints the two ways out). It then backs up
+the collection and the keys strictly — a backup that is not whole fails, a missing keys file is fine —
+shows the releases in between, oldest first, their titles and notes (clean of control characters: they
+are text from the network), and the settings in the new `.env.example` that the current one does not
+have, and asks `Update to vX? A backup is saved first. [y/N]` — the default is no; `--yes` answers it,
+and without a terminal it is required. The repository goes to the tag by a fast-forward merge, the
+image is rebuilt while the old service runs, and the new one is brought up with a bounded wait on its
 healthcheck. Any failure or interruption after the merge goes back to the old version, with the
-service up again; if the way back fails too, the commands to do it by hand are printed. A release
-that needs new settings or a reindex is not refused: it is shown before the question. `.env` and the
-volumes are never written, and `docker compose down -v` never runs.
+service up again: the way back's commands run where the terminal's signals do not reach — a second
+Ctrl+C cannot stop it — the code is verified back before the service, and the image of the running
+service is tagged back so the service comes up without the registry; when the way back cannot finish,
+the commands to do it by hand are printed, with the backup paths. A release that needs new settings
+or a reindex is not refused: it is shown before the question. `.env` and the volumes are never
+written, and `docker compose down -v` never runs.
 
 The menu offers the update: the session checks for a new release once at its start, in the
 background, every descriptor on `/dev/null`, so nothing waits — at most one attempt a day, also when

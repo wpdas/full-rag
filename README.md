@@ -99,9 +99,11 @@ backed up and restored apart.
 
 **Updating.** `fullrag update` takes the installation to a new release: a backup of the collection and
 the keys first, the releases in between shown with their notes and the new settings, the image rebuilt
-while the old service runs, and the previous version back if anything fails. The `fullrag` menu offers
-the update when a new release is out; the check is one request a day, in the background, and
-`UPDATE_CHECK=false` in `.env` turns it off. See the [command reference](docs/CLI.md).
+while the old service runs, and the previous version back if anything fails — the way back runs apart
+from the terminal's signals, so a second Ctrl+C cannot stop it, and a power loss mid-update is
+reported by the next run, with the ways out. The `fullrag` menu offers the update when a new release
+is out; the check is one request a day, in the background, and `UPDATE_CHECK=false` in `.env` turns it
+off. See the [command reference](docs/CLI.md).
 
 **Production.** Each API key may make 300 requests per minute; change it with `RATE_LIMIT_PER_MINUTE`, and
 make bulk scripts wait when they get a 429. The `fullrag` command manages the API keys kept as hashes

@@ -218,11 +218,16 @@ restarts, validated and written with the lock and rename of the key store. The f
 **The service updates itself from the host, and the menu offers it.** `fullrag update` is one script
 of functions, `scripts/update.sh`, shared with the launcher through `scripts/check-update.sh`: it
 takes the repository to a release tag by a fast-forward merge — HEAD must be an ancestor of the tag,
-tracked files clean, a lock in the git dir against a second update — after a strict backup of the
-collection and the keys, then rebuilds the image while the old service runs and brings the new one
-up with a bounded wait on `/ready`. Any failure or signal after the merge goes back to the old
-version (`git reset --keep`, never `--hard`), with the service up again; `.env` and the volumes are
-never written. The check for a new release is the redirect of the GitHub releases page — published
+tracked files clean, a lock in the git dir against a second update, which also records the old
+commit and the target tag so a power loss mid-update is reported by the next run instead of "Already
+up to date" — after a strict backup of the collection and the keys, then rebuilds the image while
+the old service runs and brings the new one up with a bounded wait on `/ready`. Any failure or
+signal after the merge goes back to the old version (`git reset --keep`, never `--hard`: the script
+prints it for the operator when the files are half updated), with the service up again: the way
+back's commands run in their own process group, where the terminal's signals do not reach — a second
+Ctrl+C cannot cancel the compose that brings the service back — and the image of the running service
+is tagged back, so the service comes up without the registry; `.env` and the volumes are never
+written. The check for a new release is the redirect of the GitHub releases page — published
 releases only, no API, no token, nothing about the installation leaving the machine — made at most
 once a day by the menu session alone, in the background with every descriptor on `/dev/null`, and
 cached in the git dir; `UPDATE_CHECK=false` turns it off. When the cached tag is newer than the
