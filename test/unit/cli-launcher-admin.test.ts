@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import {
 	chmodSync,
+	existsSync,
 	mkdirSync,
 	readFileSync,
 	realpathSync,
@@ -13,13 +14,13 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 // The launcher's side of the admin panel: the menu round reads the container's real published
-// binding with one `docker inspect`, turns it into the addresses of FULLRAG_ADMIN_URLS, and — when
+// binding with one `docker port`, turns it into the addresses of FULLRAG_ADMIN_URLS, and — when
 // the program answers MENU_ADMIN_BASE + the index (20 + index) — opens the address that was shown.
 //
-// These run the real `scripts/fullrag` with a fake `docker`, `ifconfig`, `ip`, `open` and `xdg-open`
-// on a PATH of their own, so no real container, browser or network is touched. The PATH holds only
-// the fakes and the few real tools the launcher needs, so `command -v open` finds the fake or
-// nothing, as on a machine without a browser opener.
+// These run the real `scripts/fullrag` with a fake `docker`, `uname`, `ifconfig`, `ip`, `open`,
+// `xdg-open` and `setsid` on a PATH of their own, so no real container, browser or network is
+// touched. The PATH holds only the fakes and the few real tools the launcher needs, so
+// `command -v open` finds the fake or nothing, as on a machine without a browser opener.
 
 const repo = realpathSync(resolve(__dirname, "..", ".."));
 const launcher = join(repo, "scripts", "fullrag");
@@ -42,6 +43,7 @@ const realTools = [
 	["tail", "/usr/bin/tail"],
 	["cat", "/bin/cat"],
 	["rm", "/bin/rm"],
+	["sleep", "/bin/sleep"],
 ] as const;
 
 beforeEach(() => {
@@ -56,6 +58,10 @@ beforeEach(() => {
 		}
 	}
 	writeTool("docker", FAKE_DOCKER);
+	// The launcher chooses the opener and the interfaces by `uname -s`: the tests say which
+	// system it is. The default is Darwin, the macOS way — most tests here open with the fake
+	// `open`; the ones of the Linux way write "Linux" into the file below.
+	fakeUname("Darwin");
 });
 
 afterEach(() => {
@@ -65,8 +71,11 @@ afterEach(() => {
 /**
  * The fake docker. It answers only what the launcher calls and logs every call:
  *  - `compose ps -q rag-api`: the container id, only with the `running` marker.
- *  - `inspect -f '{{.State.Running}}'`: `true` — the service check.
- *  - `inspect -f '<the ports template>'`: the binding in the `binding` file — the admin addresses.
+ *  - `inspect -f '{{.State.Running}}'`: `true` — the service check; any other template is
+ *    refused, the binding no longer comes from an inspect.
+ *  - `port <container> 3333/tcp`: the bindings of the `binding` file, one per line, as the real
+ *    `docker port` prints them; a call the real one would refuse is refused, and a container with
+ *    no published port answers the real one's stderr message and exit code 1.
  *  - `compose exec ... node ...`: the program, leaving FULLRAG_TEST_PROGRAM_EXIT.
  *  - `compose exec ... sh/rm ...`: the handoff read and cleanup, which find nothing here.
  */
@@ -118,16 +127,40 @@ if [ "$cmd" = inspect ]; then
       *) shift ;;
     esac
   done
-  case "$fmt" in
-    *NetworkSettings*) [ -f "$state/binding" ] && cat "$state/binding" ;;
-    *) printf 'true' ;;
-  esac
+  # The launcher inspects only the running state: the binding comes from the docker port call
+  # alone, and any other template is a call the test refuses.
+  [ "$fmt" = "{{.State.Running}}" ] || { echo "fake docker: unexpected inspect: $fmt" >&2; exit 1; }
+  printf 'true'
+  exit 0
+fi
+
+if [ "$cmd" = port ]; then
+  # The real docker port answers only for a container id it knows and the port spec; a call
+  # otherwise is refused, so the launcher must call it exactly as it does.
+  if [ "$#" -ne 2 ] || [ "$1" != fakecontainer ] || [ "$2" != 3333/tcp ]; then
+    echo "fake docker: unexpected call: port $*" >&2
+    exit 1
+  fi
+  # No published port: the real docker says so on stderr and exits 1.
+  if [ ! -f "$state/binding" ]; then
+    echo "no public port '3333/tcp' published for fakecontainer" >&2
+    exit 1
+  fi
+  cat "$state/binding"
   exit 0
 fi
 
 echo "fake docker: unexpected call: $cmd" >&2
 exit 1
 `;
+
+/** A fake `uname -s`: the system the launcher believes it runs on. The tool is always here, so
+ * the launcher never finds the host's real `uname`; the tests of the other system overwrite the
+ * file. */
+function fakeUname(system: string): void {
+	writeFileSync(join(state, "uname-s"), `${system}\n`);
+	writeTool("uname", `#!/usr/bin/env bash\ncat "$FULLRAG_TEST_STATE/uname-s"\n`);
+}
 
 /** A fake `ifconfig`: the output is written to a file and the fake cats it, so the tabs and the
  * lines are exact. Each block is an interface name and its IPv4 addresses; an inet6 line follows,
@@ -157,6 +190,15 @@ function fakeOpener(name: string, fail = false): void {
 	writeTool(
 		name,
 		`#!/usr/bin/env bash\nprintf '%s\\n' "$*" >>"$FULLRAG_TEST_STATE/${name}-args"\n${fail ? "exit 1" : "exit 0"}\n`,
+	);
+}
+
+/** A fake `setsid`: records that it ran, and with what, then runs the command as the real one
+ * does — so the opener's own record still comes. */
+function fakeSetsid(): void {
+	writeTool(
+		"setsid",
+		`#!/usr/bin/env bash\nprintf '%s\\n' "$*" >>"$FULLRAG_TEST_STATE/setsid-args"\nexec "$@"\n`,
 	);
 }
 
@@ -245,21 +287,24 @@ const menuRound = (options: RunOptions = {}): Promise<RunResult> =>
 describe("the launcher reads the container's real binding for the admin addresses", () => {
 	it("passes localhost for a port bound to 127.0.0.1", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
+		// The real `docker port` prints a loopback binding as `127.0.0.1:<port>`.
+		writeFileSync(join(state, "binding"), "127.0.0.1:3399\n");
 		await menuRound();
-		expect(passedAdminUrls()).toBe("http://localhost:3333/admin");
+		expect(passedAdminUrls()).toBe("http://localhost:3399/admin");
 	});
 
 	it("passes localhost for a port bound to ::1", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{::1 8080}\n");
+		// The brackets of the IPv6 address are removed by the launcher.
+		writeFileSync(join(state, "binding"), "[::1]:3456\n");
 		await menuRound();
-		expect(passedAdminUrls()).toBe("http://localhost:8080/admin");
+		expect(passedAdminUrls()).toBe("http://localhost:3456/admin");
 	});
 
 	it("passes localhost first, then each private IPv4, for a port bound to 0.0.0.0 (ifconfig)", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{0.0.0.0 3333}\n");
+		// The real wildcard binding comes as two lines: the IPv4 one and the IPv6 one.
+		writeFileSync(join(state, "binding"), "0.0.0.0:3458\n[::]:3458\n");
 		fakeIfconfig([
 			["lo0", ["127.0.0.1"]],
 			["en0", ["192.168.1.10"]],
@@ -270,44 +315,80 @@ describe("the launcher reads the container's real binding for the admin addresse
 		await menuRound();
 		// localhost first; en0 and en1 are real private interfaces; lo0, docker0 and utun0 are not.
 		expect(passedAdminUrls()).toBe(
-			"http://localhost:3333/admin http://192.168.1.10:3333/admin http://10.0.0.5:3333/admin",
+			"http://localhost:3458/admin http://192.168.1.10:3458/admin http://10.0.0.5:3458/admin",
 		);
 	});
 
 	it("passes localhost first, then each private IPv4, for a port bound to :: (ip)", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{:: 3333}\n");
+		fakeUname("Linux");
+		writeFileSync(join(state, "binding"), "[::]:3458\n");
 		fakeIp([
 			["lo", "127.0.0.1"],
 			["en0", "192.168.1.10"],
 			["docker0", "172.17.0.1"],
 		]);
 		await menuRound();
+		expect(passedAdminUrls()).toBe("http://localhost:3458/admin http://192.168.1.10:3458/admin");
+	});
+
+	it("reads the interfaces with ifconfig on Darwin, even with ip on the PATH", async () => {
+		touch("running");
+		// Some Macs have a different `ip` than the Linux one: on Darwin the launcher reads
+		// ifconfig whatever else is there.
+		writeFileSync(join(state, "binding"), "0.0.0.0:3333\n");
+		fakeIfconfig([["en0", ["192.168.1.10"]]]);
+		fakeIp([["en0", "10.9.8.7"]]);
+		await menuRound();
+		expect(passedAdminUrls()).toBe("http://localhost:3333/admin http://192.168.1.10:3333/admin");
+	});
+
+	it("reads the interfaces with ifconfig on Linux when there is no ip", async () => {
+		touch("running");
+		fakeUname("Linux");
+		writeFileSync(join(state, "binding"), "0.0.0.0:3333\n");
+		// No `ip` on the PATH: the Linux way falls back to ifconfig.
+		fakeIfconfig([["en0", ["192.168.1.10"]]]);
+		await menuRound();
 		expect(passedAdminUrls()).toBe("http://localhost:3333/admin http://192.168.1.10:3333/admin");
 	});
 
 	it("passes the address alone for a port bound to any other address", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{192.168.50.5 3333}\n");
+		writeFileSync(join(state, "binding"), "192.168.50.5:3333\n");
 		await menuRound();
 		expect(passedAdminUrls()).toBe("http://192.168.50.5:3333/admin");
 	});
 
+	it("reads every binding of a port published on several addresses", async () => {
+		touch("running");
+		// The real `docker port` of a port published on three addresses, one line each.
+		writeFileSync(join(state, "binding"), "0.0.0.0:3455\n127.0.0.1:3457\n[::1]:3456\n");
+		fakeIfconfig([["en0", ["192.168.1.10"]]]);
+		await menuRound();
+		// The wildcard offers localhost and the machine's address on its port; the two loopback
+		// bindings each offer localhost on theirs.
+		expect(passedAdminUrls()).toBe(
+			"http://localhost:3455/admin http://192.168.1.10:3455/admin http://localhost:3457/admin http://localhost:3456/admin",
+		);
+	});
+
 	it("removes duplicates", async () => {
 		touch("running");
-		// Two wildcard bindings: both offer localhost and the same private address, each once.
-		writeFileSync(join(state, "binding"), "{0.0.0.0 3333}\n{:: 3333}\n");
+		// Two wildcard bindings on the same port: both offer localhost and the same private
+		// address, each once.
+		writeFileSync(join(state, "binding"), "0.0.0.0:3455\n[::]:3455\n");
 		fakeIfconfig([["en0", ["192.168.1.10"]]]);
 		await menuRound();
 		expect((passedAdminUrls() ?? "").split(" ")).toEqual([
-			"http://localhost:3333/admin",
-			"http://192.168.1.10:3333/admin",
+			"http://localhost:3455/admin",
+			"http://192.168.1.10:3455/admin",
 		]);
 	});
 
 	it("keeps at most 8 addresses", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{0.0.0.0 3333}\n");
+		writeFileSync(join(state, "binding"), "0.0.0.0:3333\n");
 		// localhost + nine private addresses: only eight fit, and the ninth is dropped.
 		fakeIfconfig([
 			[
@@ -336,26 +417,68 @@ describe("the launcher reads the container's real binding for the admin addresse
 
 	it("passes no addresses when the container publishes none", async () => {
 		touch("running");
-		// No binding file: the inspect finds no 3333/tcp binding.
+		// No binding file: `docker port` answers the real one's "no public port" and exit 1.
 		await menuRound();
 		expect(passedAdminUrls()).toBe(null);
 	});
 
-	it("makes no extra docker inspect for a one-shot command", async () => {
+	it("offers only the addresses the program accepts, and opens the one chosen", async () => {
+		touch("running");
+		// Two IPv4 bindings with a binding on another IPv6 address between them: the program
+		// drops the IPv6 one and numbers the two it keeps — the launcher must do the same, or
+		// its index opens another address than the one chosen.
+		writeFileSync(join(state, "binding"), "10.0.0.5:3333\n[fe80::1]:3333\n192.168.1.6:3333\n");
+		fakeOpener("open");
+		await menuRound();
+		expect(passedAdminUrls()).toBe("http://10.0.0.5:3333/admin http://192.168.1.6:3333/admin");
+		// The program answers 21: MENU_ADMIN_BASE + 1, the second accepted address.
+		const result = await menuRound({ programExit: 21 });
+		expect(result.code).toBe(0);
+		expect(readState("open-args")).toContain("http://192.168.1.6:3333/admin");
+		expect(readState("open-args")).not.toContain("fe80");
+		expect(result.stdout).toContain("http://192.168.1.6:3333/admin");
+	});
+
+	it("offers the first and the last port of the range, and drops the ones outside", async () => {
+		touch("running");
+		// 1 and 65535 are accepted — the last values inside the range; 0 and 65536 are the first
+		// ones outside it.
+		writeFileSync(
+			join(state, "binding"),
+			"192.168.1.5:1\n192.168.1.5:65535\n192.168.1.5:0\n192.168.1.5:65536\n",
+		);
+		await menuRound();
+		expect(passedAdminUrls()).toBe("http://192.168.1.5:1/admin http://192.168.1.5:65535/admin");
+	});
+
+	it("offers an IPv4 of at most 255 in each number, and drops the others", async () => {
+		touch("running");
+		// 255 is the last accepted octet; 256 is the first refused, and a host of three numbers
+		// is not an IPv4 at all.
+		writeFileSync(
+			join(state, "binding"),
+			"192.168.1.255:3333\n192.168.1.256:3333\n192.168.1:3333\n",
+		);
+		await menuRound();
+		expect(passedAdminUrls()).toBe("http://192.168.1.255:3333/admin");
+	});
+
+	it("makes no extra docker call for the addresses in a one-shot command", async () => {
 		touch("running");
 		// A one-shot command runs the program and leaves: it never reads the admin binding. The
-		// ports inspect — the one with NetworkSettings — is the extra one, and a one-shot command
-		// must not pay for it. The service check still inspects, so `inspect` is in the log.
+		// service check still inspects and the compose ps runs, but no `docker port` — that call
+		// is the menu round's alone.
 		await runLauncher(["keys", "list"]);
-		expect(dockerArgs()).toContain("inspect");
-		expect(dockerArgs()).not.toContain("NetworkSettings");
+		const calls = dockerArgs().split("\0");
+		expect(calls).toContain("inspect");
+		expect(calls).not.toContain("port");
 	});
 });
 
 describe("the round opens the address the menu showed", () => {
 	it("opens the localhost address and answers 0 so the pause comes", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
 		fakeOpener("open");
 		// The program answers 20: MENU_ADMIN_BASE + 0, the first address.
 		const result = await menuRound({ programExit: 20 });
@@ -368,7 +491,7 @@ describe("the round opens the address the menu showed", () => {
 
 	it("opens the address by its index and repeats the warning for a non-localhost one", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{0.0.0.0 3333}\n");
+		writeFileSync(join(state, "binding"), "0.0.0.0:3333\n");
 		fakeIfconfig([["en0", ["192.168.1.10"]]]);
 		fakeOpener("open");
 		// The program answers 21: MENU_ADMIN_BASE + 1, the second address — the private IPv4.
@@ -376,14 +499,39 @@ describe("the round opens the address the menu showed", () => {
 		expect(result.code).toBe(0);
 		expect(readState("open-args")).toContain("http://192.168.1.10:3333/admin");
 		expect(result.stdout).toContain("http://192.168.1.10:3333/admin");
-		// A non-localhost address is plain HTTP: the warning is repeated.
+		// A non-localhost address is plain HTTP: the warning is repeated, in full.
 		expect(result.stdout).toContain("plain HTTP: the admin key crosses the network unencrypted");
+	});
+
+	it("repeats the plain-HTTP warning over SSH, where nothing opens", async () => {
+		touch("running");
+		writeFileSync(join(state, "binding"), "0.0.0.0:3333\n");
+		fakeIfconfig([["en0", ["192.168.1.10"]]]);
+		fakeOpener("open");
+		// Over SSH the browser is on the operator's machine: the round prints the address and
+		// the warning — a non-localhost address crosses the network — and opens nothing.
+		const result = await menuRound({
+			programExit: 21,
+			env: { SSH_CONNECTION: "1.2.3.4 5 1.2.3.4 22" },
+		});
+		expect(result.code).toBe(0);
+		expect(result.stdout).toContain("http://192.168.1.10:3333/admin");
+		expect(result.stdout).toContain("plain HTTP: the admin key crosses the network unencrypted");
+		let opened = false;
+		try {
+			readState("open-args");
+			opened = true;
+		} catch {
+			opened = false;
+		}
+		expect(opened).toBe(false);
 	});
 
 	it("opens with xdg-open on Linux, with a display, in the background", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
-		// No `open` (macOS), but `xdg-open` with a display: the Linux path.
+		fakeUname("Linux");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
+		// No `open` on the Linux way, but `xdg-open` with a display: the Linux path.
 		fakeOpener("xdg-open");
 		const result = await menuRound({ programExit: 20, env: { DISPLAY: ":0" } });
 		// The launcher did not wait for the browser: it already left, in success.
@@ -394,9 +542,27 @@ describe("the round opens the address the menu showed", () => {
 		expect(readState("xdg-open-args")).toContain("http://localhost:3333/admin");
 	});
 
+	it("detaches the opener with setsid when it exists", async () => {
+		touch("running");
+		fakeUname("Linux");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
+		fakeOpener("xdg-open");
+		fakeSetsid();
+		const result = await menuRound({ programExit: 20, env: { DISPLAY: ":0" } });
+		expect(result.code).toBe(0);
+		// setsid ran the opener in a session of its own, so a Ctrl+C at the pause — the
+		// terminal's signal — does not reach the browser.
+		await waitForFile("setsid-args");
+		expect(readState("setsid-args")).toContain("xdg-open http://localhost:3333/admin");
+		// The opener itself ran, with the address — it runs after setsid, so wait for it too.
+		await waitForFile("xdg-open-args");
+		expect(readState("xdg-open-args")).toContain("http://localhost:3333/admin");
+	});
+
 	it("opens nothing with xdg-open but no display", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
+		fakeUname("Linux");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
 		// `xdg-open` exists, but no DISPLAY and no WAYLAND_DISPLAY: the Linux path is not taken,
 		// and there is no `open` either — so nothing opens, and the address is only printed.
 		fakeOpener("xdg-open");
@@ -413,9 +579,29 @@ describe("the round opens the address the menu showed", () => {
 		expect(opened).toBe(false);
 	});
 
+	it("never uses open on Linux, where open is another program", async () => {
+		touch("running");
+		fakeUname("Linux");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
+		// On some Linux systems `open` is openvt, not a browser opener: the launcher must not
+		// run it. With no `xdg-open` either, nothing opens and the address is only printed.
+		fakeOpener("open");
+		const result = await menuRound({ programExit: 20, env: { DISPLAY: ":0" } });
+		expect(result.code).toBe(0);
+		expect(result.stdout).toContain("http://localhost:3333/admin");
+		let opened = false;
+		try {
+			readState("open-args");
+			opened = true;
+		} catch {
+			opened = false;
+		}
+		expect(opened).toBe(false);
+	});
+
 	it("opens nothing over SSH, and says localhost opens only on that machine", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
 		fakeOpener("open");
 		const result = await menuRound({
 			programExit: 20,
@@ -437,7 +623,7 @@ describe("the round opens the address the menu showed", () => {
 
 	it("prints the address and opens nothing when the machine has no opener", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
 		// No `open`, no `xdg-open` on the PATH: nothing to open with.
 		const result = await menuRound({ programExit: 20 });
 		expect(result.code).toBe(0);
@@ -446,7 +632,7 @@ describe("the round opens the address the menu showed", () => {
 
 	it("says so when the opener fails at once", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
 		fakeOpener("open", true); // the opener fails
 		const result = await menuRound({ programExit: 20 });
 		expect(result.code).toBe(0);
@@ -454,13 +640,15 @@ describe("the round opens the address the menu showed", () => {
 		expect(result.stdout).toContain("Could not open the browser");
 	});
 
-	it("opens nothing for a code beyond the list, and answers 0", async () => {
+	it("opens nothing for a code beyond the list, and leaves the code on", async () => {
 		touch("running");
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
 		fakeOpener("open");
-		// The program answers 27: MENU_ADMIN_BASE + 7, but the list has one address.
+		// The program answers 27: MENU_ADMIN_BASE + 7, but the list has one address: the index
+		// is not in the list, so the round does not handle it — it falls through to what the
+		// script did before: the handoff is read (nothing is there) and the code goes on.
 		const result = await menuRound({ programExit: 27 });
-		expect(result.code).toBe(0);
+		expect(result.code).toBe(27);
 		expect(result.stdout).not.toContain("http://");
 		let opened = false;
 		try {
@@ -472,13 +660,14 @@ describe("the round opens the address the menu showed", () => {
 		expect(opened).toBe(false);
 	});
 
-	it("opens nothing for an admin code out of a session", async () => {
+	it("leaves the code of an admin command out of a session, opening nothing", async () => {
 		touch("running");
 		fakeOpener("open");
 		// A one-shot command — no menu round, so the launcher computed no addresses — whose program
-		// nonetheless answers an admin code: there is no list to open, so nothing opens.
+		// nonetheless answers an admin code: the round does not handle it, the handoff is read
+		// and the code goes on; there is no list to open, so nothing opens.
 		const result = await runLauncher(["keys", "list"], { programExit: 20 });
-		expect(result.code).toBe(0);
+		expect(result.code).toBe(20);
 		expect(result.stdout).not.toContain("http://");
 		let opened = false;
 		try {
@@ -489,6 +678,45 @@ describe("the round opens the address the menu showed", () => {
 		}
 		expect(opened).toBe(false);
 	});
+
+	it("says nothing of keys when Ctrl+C comes while an address is being opened", async () => {
+		touch("running");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
+		// The opener is slow and says when it starts: the interrupt arrives while the round is
+		// opening the address. The admin item created no key, so the interrupt must not say a
+		// key may exist.
+		writeTool(
+			"open",
+			`#!/usr/bin/env bash\nprintf 'started\\n' >"$FULLRAG_TEST_STATE/open-started"\nsleep 2\n`,
+		);
+		const child = spawn("/bin/bash", [launcher], {
+			cwd: repo,
+			env: {
+				PATH: bin,
+				HOME: state,
+				TERM: "xterm-256color",
+				FULLRAG_TEST_STATE: state,
+				UPDATE_CHECK: "false",
+				FULLRAG_SESSION: "1",
+				FULLRAG_TEST_PROGRAM_EXIT: "20",
+			},
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		let stdout = "";
+		child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+		child.stdin.end();
+		const closed = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
+		// The interrupt arrives while the opener runs, as a terminal's Ctrl+C does.
+		while (!existsSync(join(state, "open-started"))) {
+			await new Promise((done) => setTimeout(done, 25));
+		}
+		child.kill("SIGINT");
+		expect(await closed).toBe(130);
+		// The address was already printed; of the keys, nothing — no key was created.
+		expect(stdout).toContain("http://localhost:3333/admin");
+		expect(stdout).not.toContain("may exist");
+		expect(stdout).not.toContain("Not copied");
+	}, 15_000);
 });
 
 function touch(name: string): void {

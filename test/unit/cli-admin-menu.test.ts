@@ -157,12 +157,12 @@ describe("choosing the admin item", () => {
 		expect(await runCli([], h.deps)).toBe(11);
 	});
 
-	it("describes a non-localhost address as plain HTTP", async () => {
+	it("describes a non-localhost address as plain HTTP, readable at 80 columns", async () => {
 		h = await harness({
 			interactive: true,
 			tty: true,
-			// Wide enough that the whole description fits: the menu cuts each line to the columns.
-			columns: 140,
+			// The default 80 columns: the description must be short enough to be read whole
+			// next to the address — the menu cuts each line to the columns.
 			keys: [key.char("6"), key.enter, key.escape],
 			env: {
 				FULLRAG_MENU: "1",
@@ -171,9 +171,11 @@ describe("choosing the admin item", () => {
 			},
 		});
 		await runCli([], h.deps);
-		// The address is on the screen, and so is the warning.
+		// The address is on the screen, and the whole short warning with it.
 		expect(h.stdout()).toContain("http://192.168.1.5:3333/admin");
-		expect(h.stdout()).toContain("plain HTTP: the admin key crosses the network unencrypted");
+		expect(h.stdout()).toContain("plain HTTP: the admin key is not encrypted");
+		// The long sentence is the launcher's to print in full, never the menu's.
+		expect(h.stdout()).not.toContain("crosses the network");
 	});
 
 	it("does not warn for a localhost address", async () => {

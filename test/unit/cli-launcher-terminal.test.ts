@@ -78,6 +78,10 @@ beforeEach(() => {
 		if (existsSync(path)) symlinkSync(path, join(bin, tool));
 	}
 	writeTool("docker", FAKE_DOCKER);
+	// The launcher chooses the opener by `uname -s`: the tests say which system it is. The
+	// default is Darwin, the macOS way — the admin test opens with a fake `open`.
+	writeFileSync(join(state, "uname-s"), "Darwin\n");
+	writeTool("uname", `#!/usr/bin/env bash\ncat "$S/uname-s"\n`);
 	gitBefore = gitUpdateEntries();
 });
 
@@ -1319,18 +1323,20 @@ describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
 });
 
 describe.skipIf(!hasPython)("the admin panel, through the whole path", () => {
-	// The session's fake docker, extended for the admin panel: the ports inspect answers with the
+	// The session's fake docker, extended for the admin panel: `docker port` answers with the
 	// binding the test configured, and the program is given ENABLE_ADMIN=true — the setting the
 	// container gets from .env — so the panel is on. No real browser is opened: `open` is a fake.
 	const ADMIN_DOCKER = FAKE_DOCKER.replace(
 		`[ "$1" = inspect ] && { printf true; exit 0; }`,
-		`if [ "$1" = inspect ]; then
-	fmt=""
-	while [ "$#" -gt 0 ]; do case "$1" in -f) fmt="$2"; shift 2 ;; *) shift ;; esac; done
-	case "$fmt" in
-		*NetworkSettings*) [ -f "$S/binding" ] && cat "$S/binding" ;;
-		*) printf true ;;
-	esac
+		`if [ "$1" = inspect ]; then printf true; exit 0; fi
+if [ "$1" = port ]; then
+	# The real docker answers the published bindings, or says there are none on stderr with
+	# exit 1; this fake reads the binding the test configured.
+	if [ ! -f "$S/binding" ]; then
+		echo "no public port '3333/tcp' published for container" >&2
+		exit 1
+	fi
+	cat "$S/binding"
 	exit 0
 fi`,
 	).replace(
@@ -1341,7 +1347,7 @@ fi`,
 	it("opens the address the menu showed, then the menu comes back", async () => {
 		writeTool("docker", ADMIN_DOCKER);
 		// The container publishes on localhost: the round offers http://localhost:3333/admin.
-		writeFileSync(join(state, "binding"), "{127.0.0.1 3333}\n");
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
 		// The opener records the address it was asked to open; nothing real is opened.
 		writeTool("open", `#!/bin/bash\nprintf '%s\\n' "$*" >"$S/open-args"\n`);
 		const result = await runPty({

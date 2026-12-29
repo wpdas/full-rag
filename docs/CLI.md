@@ -87,15 +87,18 @@ same output and the same exit codes.
 ### Opening the admin panel
 
 In a session the menu offers **Open the admin panel**. The launcher reads the address the running
-container really publishes — with one `docker inspect` of its port, never `API_BIND` or `PORT` from
-`.env`, which may have changed since — and the program lists the addresses this machine can open:
-localhost, and each private IPv4 of the machine when the port is published on every interface.
-Choosing one prints the address and opens it in the browser: `open` on macOS; on Linux, `xdg-open`
-when there is a display, run in the background with every descriptor on `/dev/null` so the menu never
-waits. Over SSH, or without an opener, it prints the address and opens nothing; localhost over SSH
-opens only on the machine that runs the service. An
-address that is not localhost is plain http — the admin key crosses the network unencrypted —
-described in the list and the warning repeated after the address. With the panel off it says to set
+container really publishes — with one `docker port` of its port 3333, never `API_BIND` or `PORT`
+from `.env`, which may have changed since — and offers the ones this machine can open: localhost,
+and each private IPv4 of the machine when the port is published on every interface. Only an
+address the machine can open is offered — `localhost` or an IPv4; a binding on another IPv6
+address is not one. Choosing one prints the address and opens it in the browser: the system
+chooses the opener, `open` on macOS and `xdg-open` elsewhere — on some Linux systems `open` is
+another program — the latter only with a display, in the background and detached (`setsid` when
+it exists), with every descriptor on `/dev/null`, so the menu never waits. Over SSH, or without an
+opener, it prints the address and opens nothing; localhost over SSH opens only on the machine that
+runs the service. An address that is not localhost is plain http — the admin key crosses the
+network unencrypted — described in the list, in short, to be read at 80 columns, and the warning
+repeated after the address, over SSH too. With the panel off it says to set
 `ENABLE_ADMIN=true` and `ADMIN_KEY` in `.env` and run `make up`; when the service publishes no address
 this machine can open, it says so. The admin key is never read, printed or put in the address.
 

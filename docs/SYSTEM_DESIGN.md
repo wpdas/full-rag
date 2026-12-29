@@ -199,17 +199,18 @@ the one-shot path — the service check, the handoff, the traps, the delivery �
 and the parent holds no key; the menu round answers reserved exit codes for the quit and for the
 way back, and Ctrl+C ends the session only after the child has said what it has to say. The menu also
 offers **Open the admin panel** in a session: the launcher reads the binding the container really
-publishes with one `docker inspect` — never `.env` — the program validates and lists the addresses
-this machine can open, and choosing one answers a reserved exit code the round uses to open the
-address in a browser; the admin key is never read, printed or put in the address. A new key
-never appears on the screen or in a log: the launcher passes the program a random handoff file in
-the container's `/dev/shm`, the program claims it before its first change — a failure there creates
-nothing — and writes `name<TAB>key` lines there with mode 0600; if the write fails afterwards the
-program takes back the keys it created — in one change, leaving a record another change owns — and
-the launcher reads and removes the file, keeping it and saying how to replace the
-key when the read itself fails. The key only ever lives in a shell variable and in pipes — never in
-an argument, an environment variable, a file on the host or a log — and is copied to the clipboard
-(`pbcopy`, `wl-copy`, `xclip`, `xsel`, or the OSC 52 sequence over SSH) without being shown; `s` shows
+publishes with one `docker port` of its port — never `.env` — and offers the addresses this machine
+can open, `localhost` or an IPv4; the program validates and lists them, and choosing one answers a
+reserved exit code the round uses to open the address in a browser; the admin key is never read,
+printed or put in the address. A new key never appears on the screen or in a log: the launcher
+passes the program a random handoff file in the container's `/dev/shm`, the program claims it
+before its first change — a failure there creates nothing — and writes `name<TAB>key` lines there
+with mode 0600; if the write fails afterwards the program takes back the keys it created — in one
+change, leaving a record another change owns — and the launcher reads and removes the file,
+keeping it and saying how to replace the key when the read itself fails. The key only ever lives in
+a shell variable and in pipes — never in an argument, an environment variable, a file on the host
+or a log — and is copied to the clipboard (`pbcopy`, `wl-copy`, `xclip`, `xsel`, or the OSC 52
+sequence over SSH) without being shown; `s` shows
 it if the copy failed, and keys interrupted before being copied are named with how to replace them.
 `--show` prints the keys as `name<TAB>key` lines instead, which is required when there is no terminal.
 The keys commands read only the keys file and `API_KEYS`, never Qdrant or the rest of the

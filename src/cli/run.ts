@@ -919,12 +919,12 @@ async function openAdminPanel(deps: CliDeps): Promise<number> {
 		return 0;
 	}
 	// A non-localhost address is plain HTTP: the admin key crosses the network unencrypted.
-	// Described, so the operator knows before choosing. localhost carries no warning.
+	// Described, so the operator knows before choosing. localhost carries no warning. The
+	// description stays short enough to be read whole at 80 columns, next to the address: the
+	// menu cuts each line to the columns. The launcher prints the warning in full.
 	const choices: MenuChoice[] = urls.map((url) => ({
 		label: url,
-		description: isLocalhostUrl(url)
-			? undefined
-			: "plain HTTP: the admin key crosses the network unencrypted",
+		description: isLocalhostUrl(url) ? undefined : "plain HTTP: the admin key is not encrypted",
 	}));
 	const chosen = await pick(io, deps.keys, choices, colorMode(deps.env, io.tty));
 	// Esc or q in the list: back to the menu without doing anything (MENU_BACK).
