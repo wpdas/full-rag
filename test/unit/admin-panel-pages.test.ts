@@ -634,6 +634,24 @@ describe("the help page", () => {
 		expect(text).toContain("The limits on this page are the ones this service uses now.");
 	});
 
+	it("keeps the terms table a table below 720 px, with the roles of its rows and cells", async () => {
+		app = await mount("#/help", keysHandler, { wide: false });
+		const body = app.find((e) => e.localName === "tbody");
+		const rows = allElements(body, (e) => e.localName === "tr");
+		expect(rows).toHaveLength(3); // the three words of the table
+		for (const row of rows) {
+			const cells = row.childNodes.filter(
+				(node): node is FakeElement => node instanceof FakeElement,
+			);
+			// The row header first, and the explicit roles the documents and the keys tables
+			// carry: below 720 px the body is blocks, where some browsers drop the roles.
+			expect(cells[0]?.localName).toBe("th");
+			expect(reactProps(row).role).toBe("row");
+			expect(reactProps(cells[0] as FakeElement).role).toBe("rowheader");
+			expect(reactProps(cells[1] as FakeElement).role).toBe("cell");
+		}
+	});
+
 	it("names every value of the help tables below 720 px, the row header first", async () => {
 		app = await mount("#/help/command", keysHandler, { wide: false });
 		const body = app.find((e) => e.localName === "tbody");
@@ -645,6 +663,11 @@ describe("the help page", () => {
 			);
 			// The row header first, then the value under its label — the column's own words.
 			expect(cells[0]?.localName).toBe("th");
+			// Below 720 px the body rows and cells are blocks, where some browsers drop the
+			// implicit table roles: the body carries them explicitly, as the keys table does.
+			expect(reactProps(row).role).toBe("row");
+			expect(reactProps(cells[0] as FakeElement).role).toBe("rowheader");
+			expect(reactProps(cells[1] as FakeElement).role).toBe("cell");
 			expect(
 				allElements(row, (e) => reactProps(e).className === "cell-label").map(
 					(label) => label.textContent,
@@ -663,6 +686,11 @@ describe("the help page", () => {
 				(node): node is FakeElement => node instanceof FakeElement,
 			);
 			expect(cells[0]?.localName).toBe("th");
+			// The explicit roles of the body, as the keys table carries them.
+			expect(reactProps(row).role).toBe("row");
+			expect(reactProps(cells[0] as FakeElement).role).toBe("rowheader");
+			expect(reactProps(cells[1] as FakeElement).role).toBe("cell");
+			expect(reactProps(cells[2] as FakeElement).role).toBe("cell");
 			expect(
 				allElements(row, (e) => reactProps(e).className === "cell-label").map(
 					(label) => label.textContent,
@@ -784,6 +812,61 @@ describe("the help page", () => {
 		);
 		expect(selected).toBe(pre);
 	});
+
+	it("announces a second successful copy again to the screen readers", async () => {
+		vi.stubGlobal("navigator", { clipboard: { writeText: async () => {} } });
+		app = await mount("#/help", keysHandler);
+		const button = app.copyButton("On the machine that runs Full RAG");
+		await app.click(button);
+		const region: any = app.notice();
+		expect(region.textContent).toBe("Copied");
+		// A live region speaks only when its content changes: every write to it is recorded.
+		const writes: string[] = [];
+		const watch = (node: any, key: "textContent" | "nodeValue") => {
+			const own = Object.getOwnPropertyDescriptor(node, key);
+			const inherited = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), key);
+			let value = own?.value;
+			Object.defineProperty(node, key, {
+				configurable: true,
+				get: () => (inherited?.get ? inherited.get.call(node) : value),
+				set: (next: string) => {
+					writes.push(next);
+					if (inherited?.set) inherited.set.call(node, next);
+					else value = next;
+				},
+			});
+		};
+		watch(region, "textContent");
+		for (const child of region.childNodes) watch(child, "nodeValue");
+		await app.click(button);
+		expect(writes, "the live region did not change on the second copy").not.toEqual([]);
+		expect(region.textContent).toBe("Copied");
+	});
+
+	it("keeps the focus on the button after a copy through the copy command", async () => {
+		vi.stubGlobal("navigator", {});
+		app = await mount("#/help", keysHandler);
+		// What a browser does, and the fake DOM does not: select() focuses the textarea, and
+		// removing the focused element drops the focus to the body.
+		const doc = app.document;
+		const create = doc.createElement;
+		doc.createElement = (name: string) => {
+			const element = create(name);
+			if (name === "textarea") element.select = () => element.focus();
+			return element;
+		};
+		const remove = doc.body.removeChild.bind(doc.body);
+		doc.body.removeChild = (child: any) => {
+			if (doc.activeElement === child) doc.activeElement = doc.body;
+			return remove(child);
+		};
+		doc.execCommand = () => true;
+		const button = app.copyButton("On the machine that runs Full RAG");
+		button.focus();
+		await app.click(button);
+		expect(button.textContent).toBe("Copied");
+		expect(doc.activeElement === button, "the focus left the Copy button").toBe(true);
+	});
 });
 
 describe("the focus and the title on a change of page", () => {
@@ -816,6 +899,23 @@ describe("the focus and the title on a change of page", () => {
 		expect(app.document.activeElement).toBe(app.document.body);
 	});
 
+	it("moves the focus when a link leaves the screen of no tenants", async () => {
+		// The screen of no tenants is open over an empty hash: the panel opened no tenant, so the
+		// hash never moved.
+		app = await mount("", (r) => (r.path === "/tenants" ? json({ tenants: [] }) : undefined));
+		expect(app.window.location.hash).toBe("");
+		expect(app.headings()[0]?.textContent).toBe("No tenants yet");
+		expect(app.document.activeElement).toBe(app.document.body);
+		// A link of the screen leaves it — "how to install it", to the command's help — and the
+		// focus goes to the heading of the page that opens: only the panel opening its first
+		// tenant over an empty hash is no change of page.
+		app.window.location.hash = "#/help/command";
+		await tick(60);
+		const heading = app.find((e) => e.localName === "h1");
+		expect(heading.textContent).toBe("Help");
+		expect(app.document.activeElement).toBe(heading);
+	});
+
 	it("lands the focus on the heading of the document when it arrives", async () => {
 		const pending = deferred();
 		app = await mount("#/t/t-a/documents", (r) => {
@@ -838,6 +938,32 @@ describe("the focus and the title on a change of page", () => {
 		expect(heading.textContent).toBe("Title");
 		expect(reactProps(heading).tabIndex).toBe(-1);
 		expect(app.document.activeElement).toBe(heading);
+	});
+
+	it("ends the focus request on the heading of the document that failed to load", async () => {
+		const failing = deferred();
+		app = await mount("#/t/t-a/documents", (r) => {
+			if (r.path.includes("/chunks")) return failing.promise;
+			if (r.path.startsWith("/documents?"))
+				return json({ documents: [docRow()], next_cursor: null });
+			return undefined;
+		});
+		app.window.location.hash = `#/t/t-a/d/${DOC}`;
+		await tick(30);
+		// The document is not read yet: the page has no heading, the focus is on the body, and
+		// the request of the change of page waits for it.
+		expect(app.text()).toContain("Loading the document…");
+		expect(app.document.activeElement).toBe(app.document.body);
+		failing.answer(json({ error: { code: "boom", message: "The document was not found." } }, 404));
+		await tick(60);
+		// The request ended there: the error state has a focusable heading, and it takes the
+		// request. The error still says what happened, with the way out.
+		const heading = app.find((e) => e.localName === "h1");
+		expect(heading.textContent).toBe("The document could not be read");
+		expect(reactProps(heading).tabIndex).toBe(-1);
+		expect(app.document.activeElement).toBe(heading);
+		expect(app.text()).toContain("The document was not found.");
+		expect(app.links().some((a) => a.textContent === "Back to t-a")).toBe(true);
 	});
 
 	it("names the page in the title of the tab", async () => {

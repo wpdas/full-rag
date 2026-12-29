@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { type ApiClient, isAborted, type PanelLimits } from "../lib/api.js";
 import { CODE_BLOCKS, COMMAND_ROWS, rateLimitText, uploadLimitText } from "../lib/help.js";
 import { buildHash, HELP_SECTIONS, type HelpSection } from "../lib/route.js";
-import { CodeBlock, CopyNotice } from "./CodeBlock.js";
+import { CodeBlock, CopyNotice, useCopyNotice } from "./CodeBlock.js";
 
 interface HelpProps {
 	api: ApiClient;
@@ -27,10 +27,10 @@ const LLMsLink = () => (
  * errors. The limits the errors name come from the service, and without them the text names no
  * number — the panel never invents one. The copy of the code blocks goes through the clipboard of
  * the page when it exists, and the notice below the tabs reads the outcome to the eyes and the
- * readers.
+ * readers — every outcome, written through the node, so the same one twice is still announced.
  */
 export function Help({ api, section }: HelpProps) {
-	const [notice, setNotice] = useState("");
+	const { noticeRef, onNotice } = useCopyNotice();
 	return (
 		<>
 			<h1 className="page-title" tabIndex={-1}>
@@ -47,10 +47,10 @@ export function Help({ api, section }: HelpProps) {
 					</a>
 				))}
 			</nav>
-			<CopyNotice message={notice} />
-			{section === "start" && <StartHere onNotice={setNotice} />}
-			{section === "command" && <CommandSection onNotice={setNotice} />}
-			{section === "application" && <ApplicationSection onNotice={setNotice} />}
+			<CopyNotice noticeRef={noticeRef} />
+			{section === "start" && <StartHere onNotice={onNotice} />}
+			{section === "command" && <CommandSection onNotice={onNotice} />}
+			{section === "application" && <ApplicationSection onNotice={onNotice} />}
 			{section === "errors" && <ErrorsSection api={api} />}
 		</>
 	);
@@ -61,6 +61,9 @@ function StartHere({ onNotice }: { onNotice(message: string): void }) {
 		<>
 			<section className="help-section">
 				<h2 className="section-title">What is what</h2>
+				{/* The markup stays a real table whatever the display, as the documents and the keys
+				    tables are: below 720 px the body rows and cells are blocks, where some browsers
+				    drop the implicit table roles, so the body carries them explicitly. */}
 				<div className="table-scroll">
 					<table className="help-table terms-table">
 						<thead>
@@ -70,9 +73,14 @@ function StartHere({ onNotice }: { onNotice(message: string): void }) {
 							</tr>
 						</thead>
 						<tbody>
-							<tr>
-								<th scope="row">Tenant</th>
-								<td>
+							{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+							<tr role="row">
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<th scope="row" role="rowheader">
+									Tenant
+								</th>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What it means
 									</span>
@@ -81,9 +89,14 @@ function StartHere({ onNotice }: { onNotice(message: string): void }) {
 									names it.
 								</td>
 							</tr>
-							<tr>
-								<th scope="row">Search key</th>
-								<td>
+							{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+							<tr role="row">
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<th scope="row" role="rowheader">
+									Search key
+								</th>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What it means
 									</span>
@@ -91,9 +104,14 @@ function StartHere({ onNotice }: { onNotice(message: string): void }) {
 									only asks questions: if it leaks, nobody can change the documents.
 								</td>
 							</tr>
-							<tr>
-								<th scope="row">Write key</th>
-								<td>
+							{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+							<tr role="row">
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<th scope="row" role="rowheader">
+									Write key
+								</th>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What it means
 									</span>
@@ -158,11 +176,14 @@ function CommandSection({ onNotice }: { onNotice(message: string): void }) {
 						</thead>
 						<tbody>
 							{COMMAND_ROWS.map((row) => (
-								<tr key={row.command}>
-									<th scope="row">
+								/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */
+								<tr key={row.command} role="row">
+									{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+									<th scope="row" role="rowheader">
 										<span className="mono-strong">{row.command}</span>
 									</th>
-									<td>
+									{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+									<td role="cell">
 										<span className="cell-label" aria-hidden="true">
 											What it does
 										</span>
@@ -264,17 +285,21 @@ function ErrorsSection({ api }: { api: ApiClient }) {
 							</tr>
 						</thead>
 						<tbody>
-							<tr>
-								<th scope="row">
+							{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+							<tr role="row">
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<th scope="row" role="rowheader">
 									401 <span className="mono-strong">unauthorized</span>
 								</th>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What happened
 									</span>
 									The key is missing, wrong or was revoked.
 								</td>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What to do
 									</span>
@@ -283,51 +308,63 @@ function ErrorsSection({ api }: { api: ApiClient }) {
 									<a href={buildHash({ kind: "help", section: "command" })}>give it a new value</a>.
 								</td>
 							</tr>
-							<tr>
-								<th scope="row">
+							{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+							<tr role="row">
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<th scope="row" role="rowheader">
 									403 <span className="mono-strong">tenant_forbidden</span>
 								</th>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What happened
 									</span>
 									The key works, but not for this tenant.
 								</td>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What to do
 									</span>
 									Check <code>tenant_id</code>. A key reaches only the tenants it was created with.
 								</td>
 							</tr>
-							<tr>
-								<th scope="row">
+							{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+							<tr role="row">
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<th scope="row" role="rowheader">
 									403 <span className="mono-strong">read_only_key</span>
 								</th>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What happened
 									</span>
 									A search key tried to change documents.
 								</td>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What to do
 									</span>
 									Use the write key of the application for this call.
 								</td>
 							</tr>
-							<tr>
-								<th scope="row">
+							{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+							<tr role="row">
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<th scope="row" role="rowheader">
 									413 <span className="mono-strong">payload_too_large</span>
 								</th>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What happened
 									</span>
 									{uploadLimitText(limits)}
 								</td>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What to do
 									</span>
@@ -335,17 +372,21 @@ function ErrorsSection({ api }: { api: ApiClient }) {
 									run <code>make up</code>.
 								</td>
 							</tr>
-							<tr>
-								<th scope="row">
+							{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+							<tr role="row">
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<th scope="row" role="rowheader">
 									429 <span className="mono-strong">rate_limited</span>
 								</th>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What happened
 									</span>
 									{rateLimitText(limits)}
 								</td>
-								<td>
+								{/* biome-ignore lint/a11y/noRedundantRoles: below 720 px the body rows and cells are blocks, where some browsers drop the implicit table roles */}
+								<td role="cell">
 									<span className="cell-label" aria-hidden="true">
 										What to do
 									</span>

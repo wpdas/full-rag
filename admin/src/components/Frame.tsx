@@ -57,6 +57,10 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 	const mainRef = useRef<HTMLElement | null>(null);
 	// The hash the focus effect below last saw: its first run is the load, not a change of page.
 	const previousHash = useRef<string | null>(null);
+	// The change the panel itself makes to open the first tenant on load: that one is no change
+	// of page, and only that one — a link leaving the screen of no tenants, over an empty hash,
+	// is a change of page like any other.
+	const openedFirstTenant = useRef(false);
 
 	const route = parseHash(hash);
 
@@ -79,15 +83,18 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 
 	// A change of page moves the focus to the heading of the page that opened, so a keyboard does
 	// not lose its place when the link it was on goes with the page that was left. The first run
-	// is the load, not a change: it leaves the focus where the login put it. The load opening the
-	// first tenant is no change either. The heading of the document page arrives only once the
-	// document is read: the request then waits for it, and the page takes it when it arrives, while
-	// the focus is still on the body.
+	// is the load, not a change: it leaves the focus where the login put it. The panel opening its
+	// first tenant on load is no change either — the change it marks, and only that one. The
+	// heading of the document page arrives only once the document is read: the request then waits
+	// for it, and the page takes it when it arrives, while the focus is still on the body.
 	useEffect(() => {
 		const before = previousHash.current;
 		previousHash.current = hash;
 		if (before === null || before === hash) return;
-		if (isEmptyHash(before)) return;
+		if (openedFirstTenant.current) {
+			openedFirstTenant.current = false;
+			return;
+		}
 		clearHeadingFocus();
 		const heading = mainRef.current?.querySelector<HTMLElement>("h1") ?? null;
 		if (heading !== null) heading.focus();
@@ -141,12 +148,14 @@ export function Frame({ api, onSignedOut }: FrameProps) {
 		};
 	}, [api]);
 
-	// With no route in the hash, the panel opens its first tenant.
+	// With no route in the hash, the panel opens its first tenant: the change it marks for the
+	// focus effect, which leaves the focus where it is — the load is no change of page.
 	useEffect(() => {
 		if (route !== null || !isEmptyHash(hash)) return;
 		if (tenants.kind !== "ready" || tenants.tenants.length === 0) return;
 		const [first] = tenants.tenants;
 		if (first === undefined) return;
+		openedFirstTenant.current = true;
 		window.location.hash = buildHash({ kind: "documents", tenant: first.tenantId });
 	}, [route, hash, tenants]);
 

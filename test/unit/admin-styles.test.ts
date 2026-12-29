@@ -31,6 +31,29 @@ function ruleBody(css: string, selector: string): string {
 	throw new Error(`the rule of ${selector} has no end`);
 }
 
+/**
+ * The body of the rule of `css` whose selector names `table`: the name on its own, before the
+ * comma or the brace of the selector. The grouped selector of the help tables names each table on
+ * its own line, and the name inside another selector — `.keys-table thead` — is not the rule of
+ * the table.
+ */
+function tableRule(css: string, table: string): string {
+	const match = new RegExp(`\\.${table}\\s*[,{]`).exec(css);
+	if (match === null) throw new Error(`no rule of ${table} in the block`);
+	const open = css.indexOf("{", match.index);
+	if (open < 0) throw new Error(`the rule of ${table} has no opening brace`);
+	let depth = 0;
+	for (let index = open; index < css.length; index++) {
+		const char = css[index];
+		if (char === "{") depth++;
+		else if (char === "}") {
+			depth--;
+			if (depth === 0) return css.slice(open + 1, index);
+		}
+	}
+	throw new Error(`the rule of ${table} has no end`);
+}
+
 describe("the styles of the panel", () => {
 	it("wraps the tabs to a second row, and keeps each label on one line", async () => {
 		const css = await styles();
@@ -75,7 +98,12 @@ describe("the styles of the panel", () => {
 		expect(media).toContain("gap: 12px");
 		// The two columns of the card: the label of 80 px, the value beside it.
 		expect(media).toContain("grid-template-columns: 80px minmax(0, 1fr)");
-		// No sideways scroll in any table of the new pages: the min-widths are gone.
-		expect(media).toContain("min-width: 0");
+		// No sideways scroll in any table of the panel: each table that carries the min-width of
+		// the wide screen loses it below 720 px, by name — a reset tied to the name of the table,
+		// so a table dropped from the reset fails here. The documents table carries no min-width
+		// of its own, and has nothing to lose.
+		for (const table of ["keys-table", "terms-table", "commands-table", "errors-table"]) {
+			expect(tableRule(media, table), table).toContain("min-width: 0");
+		}
 	});
 });

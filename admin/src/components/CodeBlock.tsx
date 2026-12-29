@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useCallback, useEffect, useRef, useState } from "react";
 import { COPY_FALLBACK_MESSAGE, copyText } from "../lib/clipboard.js";
 
 interface CodeBlockProps {
@@ -30,8 +30,14 @@ function selectNode(node: HTMLElement | null): void {
  * The way out over plain http, where the clipboard of the page does not exist: a hidden textarea
  * with the text, selected, and the copy command of the browser. False when the browser has no such
  * command or it refuses — the caller then takes the last way out, the selection.
+ *
+ * The focus: selecting the hidden textarea takes the focus from whatever held it, and removing the
+ * textarea drops it on the body — the keyboard would lose the Copy button it is on. The element
+ * that held the focus is kept before the selection, and takes it back after the textarea is gone,
+ * without the page scrolling to it, before the last way out is taken.
  */
 function execCopy(text: string): boolean {
+	const active = document.activeElement;
 	const area = document.createElement("textarea");
 	area.className = "copy-fallback";
 	area.value = text;
@@ -45,6 +51,12 @@ function execCopy(text: string): boolean {
 		// The command exists but refuses: false, and the caller takes the last way out.
 	}
 	area.parentNode?.removeChild(area);
+	// The cast: `activeElement` types `Element`, and what held it in the panel is the Copy button,
+	// an HTMLElement with `focus`.
+	const focused = active as HTMLElement | null;
+	if (focused !== null && typeof focused.focus === "function") {
+		focused.focus({ preventScroll: true });
+	}
 	return copied;
 }
 
@@ -114,11 +126,22 @@ export function CodeBlock({ caption, text, onNotice }: CodeBlockProps) {
  * The live region of a page: the readers hear the outcome of a copy from it, and the eyes see the
  * way out under the block that failed. It is always in the document, visually hidden, so the
  * announcement is read and the empty line takes no space.
+ *
+ * The announcement goes through the node itself, not through the tree: a live region speaks only
+ * when its content changes, and React writes nothing when the message is the same — a second copy,
+ * or a second failure, would be silent. The page keeps the ref and the writer below, and writes
+ * the node on every outcome, so every copy and every failure is announced, the same one twice.
  */
-export function CopyNotice({ message }: { message: string }) {
-	return (
-		<p className="visually-hidden" role="status">
-			{message}
-		</p>
-	);
+export function useCopyNotice() {
+	const noticeRef = useRef<HTMLParagraphElement>(null);
+	const onNotice = useCallback((message: string) => {
+		const node = noticeRef.current;
+		if (node !== null) node.textContent = message;
+	}, []);
+	return { noticeRef, onNotice };
+}
+
+/** The live region the page writes through the ref of `useCopyNotice`. */
+export function CopyNotice({ noticeRef }: { noticeRef: Ref<HTMLParagraphElement> }) {
+	return <p className="visually-hidden" role="status" ref={noticeRef} />;
 }
