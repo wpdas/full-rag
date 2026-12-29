@@ -1,7 +1,9 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { type ApiKeyGrant, apiKeyEntryName } from "../config.js";
 import { authorizeAdminTenant } from "../middlewares/auth.js";
 import type { IngestionService } from "../services/ingestion.js";
+import type { KeyRecordView } from "../services/key-store.js";
 import type { RetrievalService } from "../services/retrieval.js";
 import type { VectorStore } from "../services/vector-store.js";
 import { documentNotFound } from "../utils/errors.js";
@@ -37,9 +39,37 @@ const tenantsResponse = z.object({
 });
 
 /**
+ * The two limits the panel may name, of the running configuration: the upload limit and the rate
+ * limit. Nothing else of the configuration reaches the panel.
+ */
+export interface PanelLimits {
+	maxUploadMb: number;
+	rateLimitPerMinute: number;
+}
+
+/** One key as the panel lists it: the grants and the dates, never the key or a hash. Strict: an
+ * answer with a field outside it fails instead of going out. */
+const keyResponse = z.strictObject({
+	name: z.string(),
+	tenants: z.union([z.literal("*"), z.array(tenantId)]),
+	access: z.enum(["read", "write"]),
+	origin: z.enum(["env", "file"]),
+	rotating: z.boolean(),
+	created_at: z.string().nullable(),
+});
+
+const keysResponse = z.strictObject({ keys: z.array(keyResponse) });
+
+const limitsResponse = z.strictObject({
+	max_upload_mb: z.number(),
+	rate_limit_per_minute: z.number(),
+});
+
+/**
  * The data routes of the panel, registered inside the inner scope of admin.ts, under the session
  * hook. They reuse the services and the schemas of /v1, with one difference: the tenant of every
- * read and write is authorized by `authorizeAdminTenant`, the session of the panel.
+ * read and write is authorized by `authorizeAdminTenant`, the session of the panel. The keys list
+ * and the limits are about the service, not about one tenant: they need the session alone.
  */
 export const adminDataRoutes: FastifyPluginAsyncZod<{
 	ingestion: IngestionService;
@@ -47,7 +77,16 @@ export const adminDataRoutes: FastifyPluginAsyncZod<{
 	store: VectorStore;
 	/** The tenants to list, evaluated per request: the configuration and the stored keys. */
 	tenantNames: () => Promise<string[]>;
-}> = async (app, { ingestion, retrieval, store, tenantNames }) => {
+	/** The API_KEYS entries for the keys list: the grants without the keys themselves. */
+	envKeyGrants: readonly ApiKeyGrant[];
+	/** The stored keys for the keys list, a view with no key and no hash, per request. */
+	storedKeyViews: () => Promise<KeyRecordView[]>;
+	/** The two limits of the configuration the panel may name, and nothing else of them. */
+	limits: PanelLimits;
+}> = async (
+	app,
+	{ ingestion, retrieval, store, tenantNames, envKeyGrants, storedKeyViews, limits },
+) => {
 	app.decorateRequest("upload", null);
 
 	app.get(
@@ -73,6 +112,58 @@ export const adminDataRoutes: FastifyPluginAsyncZod<{
 				),
 			};
 		},
+	);
+
+	app.get(
+		"/keys",
+		{
+			schema: {
+				summary: "List the API keys, without the keys themselves",
+				response: { 200: keysResponse, ...errors(401) },
+			},
+		},
+		async () => {
+			// The route is about the keys, not about the data of one tenant: the session is the
+			// authorization, and there is no tenant to authorize. The entries of API_KEYS are
+			// named by their position — the name `fullrag keys list` gives them — and the stored
+			// keys are read per request, so a new key shows without a restart; a file that cannot
+			// be read keeps the last good keys, as the tenants list does.
+			const stored = await storedKeyViews();
+			return {
+				keys: [
+					...envKeyGrants.map(({ tenants, access }, index) => ({
+						name: apiKeyEntryName(index),
+						tenants: tenants === "*" ? ("*" as const) : [...tenants],
+						access,
+						origin: "env" as const,
+						rotating: false as const,
+						created_at: null,
+					})),
+					...stored.map(({ name, tenants, access, created_at, rotating }) => ({
+						name,
+						tenants,
+						access,
+						origin: "file" as const,
+						rotating,
+						created_at,
+					})),
+				],
+			};
+		},
+	);
+
+	app.get(
+		"/limits",
+		{
+			schema: {
+				summary: "The limits of the running configuration the panel may name",
+				response: { 200: limitsResponse, ...errors(401) },
+			},
+		},
+		async () => ({
+			max_upload_mb: limits.maxUploadMb,
+			rate_limit_per_minute: limits.rateLimitPerMinute,
+		}),
 	);
 
 	app.get(

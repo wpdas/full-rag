@@ -302,6 +302,14 @@ in the configuration and in the stored keys are the ones the operator set up; th
 per request, after a refresh, so a new key shows without a restart; each count is still its own read
 of one tenant.
 
+**The keys list is a view, and the limits are two numbers.** `GET /admin/api/keys` answers with the
+entries of `API_KEYS` — named by their position, the name `fullrag keys list` gives them, one pure
+function shared with the command, so the two never differ — and the records of the keys file, each
+built field by field from a view that holds no key and no hash, under a strict schema. Like the
+tenant list it is evaluated per request, so a new key shows without a restart, and a file that
+cannot be read keeps the last good keys. `GET /admin/api/limits` names the upload and the rate
+limits of the running configuration, and nothing else of it.
+
 **Chunk pages are a range, not a cursor.** An ordered scroll of Qdrant returns no page cursor, and
 the `chunk_index` of a document are consecutive, so `[from, from + limit)` is exactly one page. The
 points come back unordered, so the page is sorted in the store.
