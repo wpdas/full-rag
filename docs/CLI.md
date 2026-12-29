@@ -91,7 +91,9 @@ open the panel, prints the one you choose and opens it in the browser. Then the 
 
 - The addresses are the ones the running service really publishes, even if `.env` changed since it
   started: `localhost` by default, `localhost` and the private IPv4 addresses of the machine with
-  `API_BIND=0.0.0.0`, or only the address set in `API_BIND`. Other IPv6 addresses are not listed.
+  `API_BIND=0.0.0.0`, or only the address set in `API_BIND`. An IPv6 binding on every
+  interface gives `localhost`; other IPv6 addresses are not listed. With no address to open, the menu
+  says so.
 - An address other than `localhost` is plain HTTP: the admin key crosses the network unencrypted. The
   list and the message after it say so.
 - Over SSH, or without a browser to open, the address is only printed. `localhost` opens only on the
