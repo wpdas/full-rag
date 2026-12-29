@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KeyStore } from "../../src/services/key-store.js";
-import { hasPython, keys, repo, runPty, terminalRestored } from "../helpers/pty.js";
+import { hasPython, keys, repo, runPty, type Step, terminalRestored } from "../helpers/pty.js";
 
 // The real launcher, in a real terminal, with a fake docker that runs the real program the way
 // `docker compose exec` would: only the variables given with -e reach it, plus the TERM=xterm
@@ -81,6 +81,9 @@ case "$1" in
 				*) [ -n "\${!v+x}" ] && inner+=("$v=\${!v}") ;;
 			esac
 		done
+		# The pid of the program, for the tests that check no process is left behind: the exec
+		# below replaces this shell with the program, keeping the pid.
+		printf '%s\\n' "$$" >>"$S/program-pids"
 		cd "$REPO" && exec env -i "\${inner[@]}" "$NODE" --import tsx src/cli/main.ts "$@"
 		;;
 	sh)
@@ -128,6 +131,15 @@ async function isKeyOf(value: string, name: string): Promise<boolean> {
 	return records.some(
 		(r) => r.name === name && r.hash === createHash("sha256").update(value).digest("hex"),
 	);
+}
+
+/** The key belonged to the record of that name at some point: a rotation keeps the old hash as
+ * `previous_hash`, so a copy made before the rotation still belongs to the key. */
+async function isKeyOfEver(value: string, name: string): Promise<boolean> {
+	const { createHash } = await import("node:crypto");
+	const records = await store().load();
+	const hash = createHash("sha256").update(value).digest("hex");
+	return records.some((r) => r.name === name && (r.hash === hash || r.previous_hash === hash));
 }
 
 const onePair = [
@@ -397,4 +409,249 @@ describe("the launcher interrupted while the program runs", () => {
 		expect(stdout).toContain("fullrag keys rotate");
 		expect(stdout).toContain("the old key still works");
 	});
+});
+
+describe.skipIf(!hasPython)("the menu session: the menu comes back, round after round", () => {
+	// `fullrag` alone, on a terminal: the launcher loops, running itself as a child round each
+	// time. Every test here starts several processes: an explicit 30 s timeout, or they flake
+	// under load.
+	const session = (steps: Step[], extra: Record<string, string> = {}) =>
+		runPty({ argv: ["/bin/bash", launcher], env: env(extra), steps });
+
+	/** The program pids the fake docker ran are all gone: no process is left behind. */
+	const noProcessLeft = (): boolean => {
+		let pids: string[];
+		try {
+			pids = readFileSync(join(state, "program-pids"), "utf8").split("\n").filter(Boolean);
+		} catch {
+			return true; // the program never ran: nothing of it can be left behind
+		}
+		return pids.every((pid) => {
+			try {
+				process.kill(Number(pid), 0);
+				return false;
+			} catch {
+				return true; // no such process: it is gone
+			}
+		});
+	};
+
+	/** The cursor was hidden and shown again: nothing of the menu is left hidden. */
+	const cursorVisible = (output: string): boolean =>
+		output.lastIndexOf("\x1b[?25h") > output.lastIndexOf("\x1b[?25l");
+
+	it("list -> Enter -> menu again -> Quit, exit 0", async () => {
+		const result = await session([
+			{ expect: "Quit", send: `${keys.down}\r` },
+			{ expect: "No keys", send: "" },
+			{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+			{ expect: "Quit", send: "q" },
+		]);
+		expect(result.code).toBe(0);
+		// The list ran, and the menu came back: it was drawn twice.
+		expect(result.output).toContain("No keys");
+		expect(result.output.split("API keys and tenants").length - 1).toBe(2);
+	}, 30_000);
+
+	it("creates from the menu, copies the keys, comes back, and a second action works with a new handoff", async () => {
+		// A clipboard that keeps every copy, so the rounds can be told apart.
+		writeTool(
+			"pbcopy",
+			`#!/bin/bash\nprintf '%s\\n' "$*" >"$S/pbcopy-args"\ncat >>"$S/pbcopy-clip"\n`,
+		);
+		const result = await session([
+			{ expect: "Quit", send: "\r" },
+			{ expect: "comma separated: ", send: "tenant-a\r" },
+			{ expect: "Search only", send: "\r" },
+			{ expect: "or s to show it: ", send: "\r" },
+			{ expect: "or s to show it: ", send: "\r" },
+			{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+			{ expect: "Quit", send: "3\r" },
+			{ expect: "❯ tenant-a-search", send: "\r" },
+			{ expect: "or s to show it: ", send: "\r" },
+			{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+			{ expect: "Quit", send: "q" },
+		]);
+		expect(result.code).toBe(0);
+		// Three copies in three steps: the pair of the first round, and the new value of the
+		// rotation of the second — a handoff of its own, claimed, written and removed.
+		const values = read("pbcopy-clip").match(/frag_[A-Za-z0-9_-]{43}/g) ?? [];
+		expect(values).toHaveLength(3);
+		expect(await isKeyOfEver(values[0] ?? "", "tenant-a-search")).toBe(true);
+		expect(await isKeyOfEver(values[1] ?? "", "tenant-a-index")).toBe(true);
+		expect(await isKeyOfEver(values[2] ?? "", "tenant-a-search")).toBe(true);
+		const records = await store().load();
+		expect(records.find((r) => r.name === "tenant-a-search")).toHaveProperty("previous_hash");
+		expect(handoffs()).toEqual([]);
+	}, 30_000);
+
+	it("comes back from an action that fails", async () => {
+		// A key with a rotation already pending: rotating it from the menu fails, and the
+		// menu comes back.
+		await store().create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		await store().rotate("app");
+		const result = await session([
+			{ expect: "Quit", send: "3\r" },
+			{ expect: "❯ app", send: "\r" },
+			{ expect: "already has a rotation pending", send: "" },
+			{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+			{ expect: "Quit", send: "q" },
+		]);
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("Press Enter to go back to the menu: ");
+		expect(handoffs()).toEqual([]);
+	}, 30_000);
+
+	it("Esc in the list of Rotate comes back without a pause", async () => {
+		await store().create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const result = await session([
+			{ expect: "Quit", send: "3\r" },
+			{ expect: "❯ app", send: keys.escape },
+			{ expect: "Quit", send: "q" },
+		]);
+		expect(result.code).toBe(0);
+		// The menu came back — twice drawn — and no pause was printed in between.
+		expect(result.output.split("API keys and tenants").length - 1).toBe(2);
+		expect(result.output).toContain("❯ app");
+		expect(result.output).not.toContain("Press Enter to go back to the menu");
+	}, 30_000);
+
+	it("Ctrl+C in the menu: 130, no process left, cursor visible", async () => {
+		const result = await session([{ expect: "Quit", send: keys.ctrlC }]);
+		expect(result.code).toBe(130);
+		expect(noProcessLeft()).toBe(true);
+		expect(cursorVisible(result.output)).toBe(true);
+		expect(terminalRestored(result.stty)).toBe(true);
+	}, 30_000);
+
+	it("Ctrl+C at the pause: 130, and nothing else printed but a newline", async () => {
+		const result = await session([
+			{ expect: "Quit", send: `${keys.down}\r` },
+			{ expect: "Press Enter to go back to the menu: ", send: keys.ctrlC },
+		]);
+		expect(result.code).toBe(130);
+		expect(noProcessLeft()).toBe(true);
+		expect(terminalRestored(result.stty)).toBe(true);
+		// The terminal echoes the interrupt as ^C; of the script itself, only the newline:
+		// the output ends with it — the wrapper's own newline goes with the EXIT marker.
+		expect(result.output.endsWith("\n")).toBe(true);
+		const prompt = "Press Enter to go back to the menu: ";
+		const tail = result.output.slice(result.output.lastIndexOf(prompt) + prompt.length);
+		expect(tail.replace("^C", "").trim()).toBe("");
+	}, 30_000);
+
+	it("Ctrl+C at the copy prompt: 130, the key not copied is named, no process left", async () => {
+		clipboard("pbcopy");
+		const result = await session([
+			{ expect: "Quit", send: "\r" },
+			{ expect: "comma separated: ", send: "tenant-a\r" },
+			{ expect: "Search only", send: "\r" },
+			{ expect: "or s to show it: ", send: keys.ctrlC },
+		]);
+		expect(result.code).toBe(130);
+		// The first key reached the clipboard; the interrupt names the one that did not.
+		expect(await isKeyOf(read("pbcopy-clip"), "tenant-a-search")).toBe(true);
+		expect(result.output).toContain("Not copied: tenant-a-index");
+		expect(result.output).toContain("fullrag keys revoke");
+		expect(handoffs()).toEqual([]);
+		expect(noProcessLeft()).toBe(true);
+		expect(cursorVisible(result.output)).toBe(true);
+		expect(terminalRestored(result.stty)).toBe(true);
+	}, 30_000);
+
+	it("the messages of the child come out whole, before the shell prompt", async () => {
+		// The fake program writes the handoff and stays: the interrupt arrives during it, and
+		// the parent must not die before the child has said what it has to say.
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				"shift; shift # node dist/cli/main.js",
+				`for v in "\${vars[@]}"; do case "$v" in FULLRAG_HANDOFF=*) echo "a\tfrag_left" >"$S/devshm/\${v##*/}";; esac; done; printf 'program running\\n'; sleep 5; exit 0`,
+			),
+		);
+		const result = await session([{ expect: "program running", send: keys.ctrlC }]);
+		expect(result.code).toBe(130);
+		// The interrupt came before the handoff was read: the general guide is the child's
+		// message, and it comes out before the exit marker, the proxy of the shell prompt.
+		expect(result.raw).toContain("A new key may exist and was not delivered");
+		expect(result.raw.indexOf("A new key may exist")).toBeLessThan(result.raw.indexOf("\nEXIT:"));
+		expect(handoffs()).toEqual([]);
+	}, 30_000);
+
+	it("says the service is not running at once, before anything is drawn", async () => {
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				`[ "$sub" = ps ] && { echo container; exit 0; }`,
+				`[ "$sub" = ps ] && exit 0`,
+			),
+		);
+		const result = await session([]);
+		expect(result.code).toBe(1);
+		// Today's message, and nothing of the screen touched: no newlines of the session, no
+		// clear of the menu — the message is the only thing printed.
+		const lines = result.output.trim().split("\n");
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("The service is not running");
+		expect(lines[0]).toContain("make up");
+	}, 30_000);
+
+	it("when the service stops mid-session: the message, the pause, and it tries again", async () => {
+		// The ps of the fake docker answers "up" for the first two calls — the session start
+		// and the first round — and "down" from the third on.
+		writeTool(
+			"docker",
+			FAKE_DOCKER.replace(
+				`[ "$sub" = ps ] && { echo container; exit 0; }`,
+				`[ "$sub" = ps ] && { n=0; [ -f "$S/ps-n" ] && n=$(cat "$S/ps-n"); n=$((n + 1)); echo "$n" >"$S/ps-n"; [ "$n" -lt 3 ] && echo container; exit 0; }`,
+			),
+		);
+		const result = await session([
+			{ expect: "Quit", send: `${keys.down}\r` },
+			{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+			{ expect: "The service is not running", send: "" },
+			{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+			{ expect: "The service is not running", send: "" },
+			{ expect: "Press Enter to go back to the menu: ", send: keys.ctrlC },
+		]);
+		expect(result.code).toBe(130);
+		expect(result.output.split("The service is not running").length - 1).toBe(2);
+		expect(result.output.split("Press Enter to go back to the menu:").length - 1).toBe(3);
+	}, 30_000);
+
+	it("clears the screen before the title, every round, and never erases the history", async () => {
+		const result = await session([
+			{ expect: "Quit", send: `${keys.down}\r` },
+			{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+			{ expect: "Quit", send: "q" },
+		]);
+		expect(result.code).toBe(0);
+		// Two rounds: the screen was cleared before the title twice, and the title lands on
+		// its first row.
+		expect(result.output.split("\x1b[H\x1b[J").length - 1).toBe(2);
+		expect(result.output.indexOf("\x1b[H\x1b[J")).toBeLessThan(result.output.indexOf("█"));
+		expect(result.output).not.toContain("\x1b[3J");
+		// The session pushed the screen into the scrollback first: only newlines — the
+		// terminal shows them as \r\n — came before the first clear.
+		const beforeFirstClear = result.output.slice(0, result.output.indexOf("\x1b[H\x1b[J"));
+		expect(beforeFirstClear).toMatch(/^[\r\n]+$/);
+	}, 30_000);
+
+	it("clears nothing with TERM=dumb", async () => {
+		const result = await session([{ expect: "Quit", send: "q" }], { TERM: "dumb" });
+		expect(result.code).toBe(0);
+		expect(result.output).not.toContain("\x1b[H");
+		expect(result.output).not.toContain("\x1b[3J");
+	}, 30_000);
+
+	it("fullrag keys list clears nothing", async () => {
+		const result = await runPty({
+			argv: ["/bin/bash", launcher, "keys", "list"],
+			env: env(),
+			steps: [],
+		});
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("No keys");
+		expect(result.output).not.toContain("\x1b[H\x1b[J");
+	}, 30_000);
 });

@@ -39,6 +39,68 @@ if [ "$running" != true ]; then
 	exit 1
 fi
 
+# --- The session: `fullrag` alone on a terminal comes back to the menu, round after round -----
+# Each round runs this same launcher as a child process, marked with FULLRAG_SESSION=1, so the
+# one-shot path below — the handoff, the traps and the delivery of the keys — stays exactly as
+# it is and is fresh in every round. The parent holds no key: it reads the exit code of the
+# child. The session ends only with Quit — or q/Esc in the menu — and with Ctrl+C. `fullrag
+# <command>`, and `fullrag` without a terminal, never come here: same output, same exit codes,
+# one action.
+if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; then
+	# The reserved exit codes of the menu round, as MENU_QUIT and MENU_BACK in src/cli/run.ts:
+	# the child marks the round with FULLRAG_MENU=1 to the program (below), which answers them.
+	MENU_QUIT=10
+	MENU_BACK=11
+	# The signal that ends the session. It is a handler, not `trap '' INT`: an ignored signal
+	# is inherited by the child, which then could not trap it. Bash runs the handler when the
+	# round — the child — ends, so the messages of the child come out whole, before the shell
+	# prompt; this works on bash 3.2. The parent holds no key, so there is nothing to clean.
+	paused=false
+	session_interrupted() {
+		# Ctrl+C at the `Press Enter` pause: end with a newline and nothing else printed.
+		if [ "$paused" = true ]; then
+			printf '\n'
+		fi
+		exit 130
+	}
+	trap 'session_interrupted' INT
+	# Push what is on the screen into the scrollback, so the operator loses nothing: as many
+	# newlines as the terminal has rows. 24 when the rows are unknown or 0.
+	size="$(stty size 2>/dev/null || true)"
+	rows="${size%% *}"
+	case "$rows" in
+		"" | *[!0-9]* | 0) rows=24 ;;
+	esac
+	while [ "$rows" -gt 0 ]; do
+		printf '\n'
+		rows=$((rows - 1))
+	done
+	while :; do
+		status=0
+		FULLRAG_SESSION=1 "$self" || status=$?
+		case "$status" in
+			# The menu was left with Quit, q or Esc: the session ends, in success.
+			"$MENU_QUIT") exit 0 ;;
+			# Interrupted with HUP, INT or TERM: the child said what it had to say, and the
+			# code of the signal goes on.
+			129 | 130 | 143) exit "$status" ;;
+			# Went back without doing anything — Esc or q in a list of keys: the menu again
+			# at once, with no pause.
+			"$MENU_BACK") ;;
+			# Done, in success or in failure: the operator reads the result, then the menu.
+			*)
+				printf 'Press Enter to go back to the menu: '
+				paused=true
+				pause_status=0
+				read -r _ || pause_status=$?
+				paused=false
+				# The input ended there — Ctrl+D, or the terminal closed: exit 0.
+				[ "$pause_status" = 0 ] || exit 0
+				;;
+		esac
+	done
+fi
+
 # --- The handoff file: the program writes the new keys there, inside the container ------------
 handoff="/dev/shm/fullrag-${RANDOM}-${RANDOM}"
 # An exec that needs no input reads from /dev/null, or it swallows what the user typed ahead.
@@ -76,6 +138,12 @@ if [ ! -t 0 ] || [ ! -t 1 ]; then
 	exec_args+=(-T)
 fi
 exec_args+=(-e "FULLRAG_HANDOFF=$handoff")
+# The menu round of a session: the program answers the reserved exit codes of the session
+# (MENU_QUIT and MENU_BACK, named in src/cli/run.ts too), so the parent tells the quit from
+# the way back from the done.
+if [ "${FULLRAG_SESSION:-}" = 1 ]; then
+	exec_args+=(-e FULLRAG_MENU=1)
+fi
 # The host's terminal settings go with it, only the ones that are set: docker sets TERM=xterm
 # inside the container, and without the host's the menu would never have color.
 for var in TERM COLORTERM NO_COLOR; do

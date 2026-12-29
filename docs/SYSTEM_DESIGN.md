@@ -193,12 +193,16 @@ key; rotating it lets both values work until the rotation is finished (`--finish
 a launcher, `scripts/fullrag`, a bash script that works with bash 3.2 and Linux, and the program, in
 TypeScript, that runs inside the rag-api container (`src/cli/`, built to `dist/cli/main.js`). The
 launcher finds the repository by following its own symlink, checks the service is running, and runs
-the program with `docker compose exec`, so the machine needs only Docker. A new key never appears on
-the screen or in a log: the launcher passes the program a random handoff file in the container's
-`/dev/shm`, the program claims it before its first change — a failure there creates nothing — and
-writes `name<TAB>key` lines there with mode 0600; if the write fails afterwards the program takes
-back the keys it created — in one change, leaving a record another change owns — and the launcher
-reads and removes the file, keeping it and saying how to replace the
+the program with `docker compose exec`, so the machine needs only Docker. `fullrag` alone on a
+terminal is a session: the launcher loops, each round running itself again as a child process, so
+the one-shot path — the service check, the handoff, the traps, the delivery — is fresh every round
+and the parent holds no key; the menu round answers reserved exit codes for the quit and for the
+way back, and Ctrl+C ends the session only after the child has said what it has to say. A new key
+never appears on the screen or in a log: the launcher passes the program a random handoff file in
+the container's `/dev/shm`, the program claims it before its first change — a failure there creates
+nothing — and writes `name<TAB>key` lines there with mode 0600; if the write fails afterwards the
+program takes back the keys it created — in one change, leaving a record another change owns — and
+the launcher reads and removes the file, keeping it and saying how to replace the
 key when the read itself fails. The key only ever lives in a shell variable and in pipes — never in
 an argument, an environment variable, a file on the host or a log — and is copied to the clipboard
 (`pbcopy`, `wl-copy`, `xclip`, `xsel`, or the OSC 52 sequence over SSH) without being shown; `s` shows

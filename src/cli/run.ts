@@ -817,6 +817,22 @@ async function tenantsList(args: readonly string[], deps: CliDeps): Promise<numb
 
 // --- the menu ----------------------------------------------------------------------------
 
+/**
+ * The reserved exit codes of the menu round. The launcher's session loop (`scripts/fullrag`,
+ * which runs the menu as a child round marked `FULLRAG_SESSION=1` and passes `FULLRAG_MENU=1`
+ * to the program) reads them to decide what comes next: quit ends the session, the way back
+ * shows the menu again at once. The launcher names the same two constants in its own comment.
+ * Without `FULLRAG_MENU=1` — `pnpm cli`, the tests — the menu answers 0, as before: the codes
+ * belong to the session, not to the program.
+ */
+const MENU_QUIT = 10;
+const MENU_BACK = 11;
+
+/** What the menu round answers for `code`: the reserved one with FULLRAG_MENU=1, 0 without it. */
+function menuExit(deps: CliDeps, code: number): number {
+	return deps.env.FULLRAG_MENU === "1" ? code : 0;
+}
+
 const MENU_ITEMS = [
 	{ label: "Create keys", description: "create one key, or a pair to search and index" },
 	{ label: "List keys", description: "show the keys, their tenants and access" },
@@ -831,6 +847,11 @@ const MENU_ITEMS = [
 async function runMenu(deps: CliDeps): Promise<number> {
 	const { io, keys } = deps;
 	const mode = colorMode(deps.env, io.tty);
+	// Every round the title lands on the first row of a clean screen: the cursor home and the
+	// screen cleared below it — never `\x1b[3J`, which would erase the operator's history.
+	// TERM=dumb gets nothing of it; NO_COLOR does clear, it is about color. Only the menu
+	// clears: no other command does.
+	if (deps.env.TERM !== "dumb") io.out("\x1b[H\x1b[J");
 	// The title: the ASCII art in a gradient over the lines, or one plain line under 64
 	// columns. 0 or unknown columns are treated as 80 by the io.
 	if (io.columns < 64) {
@@ -843,7 +864,8 @@ async function runMenu(deps: CliDeps): Promise<number> {
 	}
 	io.out(`${dim(`v${VERSION} · API keys and tenants`, mode)}\n\n`);
 	const chosen = await pick(io, keys, MENU_ITEMS, mode);
-	if (chosen === null) return 0;
+	// q or Esc in the menu leaves it: that is the Quit (MENU_QUIT, named in scripts/fullrag).
+	if (chosen === null) return menuExit(deps, MENU_QUIT);
 	const action = MENU_ITEMS[chosen]?.label ?? "Quit";
 	switch (action) {
 		case "Create keys":
@@ -860,7 +882,7 @@ async function runMenu(deps: CliDeps): Promise<number> {
 			io.out(helpText([]));
 			return 0;
 		case "Quit":
-			return 0;
+			return menuExit(deps, MENU_QUIT);
 	}
 }
 
@@ -873,7 +895,9 @@ async function pickStoredKey(deps: CliDeps, action: "rotate" | "revoke"): Promis
 	}
 	const names = views.map((view) => view.name);
 	const chosen = await pick(deps.io, deps.keys, names, colorMode(deps.env, deps.io.tty));
-	if (chosen === null) return 0;
+	// Esc or q in the list of keys: went back without doing anything — the session shows the
+	// menu again at once, with no pause (MENU_BACK, named in scripts/fullrag too).
+	if (chosen === null) return menuExit(deps, MENU_BACK);
 	const name = names[chosen];
 	if (name === undefined) return 0;
 	return action === "rotate" ? keysRotate([name], deps) : keysRevoke([name], deps);

@@ -71,6 +71,16 @@ Run `fullrag` alone in a terminal for a menu; `fullrag help`, `--help` and `-h` 
 `--version` the version. An unknown command or option exits 2; an expected failure is one line and
 exits 1.
 
+### The menu session
+
+`fullrag` alone on a terminal is a session: the menu comes back after every action —
+`Press Enter to go back to the menu` — and ends only with Quit, q or Esc in the menu (exit 0), or
+Ctrl+C (exit 130). Esc or q in a list of keys (Rotate, Revoke) shows the menu again at once, with
+no pause. Every round runs the launcher again, fresh, so the delivery of a new key is the same one
+action has; the screen is cleared before the title, and what was on the screen before the session
+goes to the scrollback, never erased. `fullrag <command>`, and `fullrag` without a terminal, do not
+change: one action, the same output and the same exit codes.
+
 ### `keys create`
 
 ```bash

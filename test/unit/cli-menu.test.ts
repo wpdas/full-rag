@@ -110,3 +110,108 @@ describe("pick", () => {
 		expect(out).toMatch(/❯ first\n/);
 	});
 });
+
+// The reserved codes of the session: the launcher's loop reads them (scripts/fullrag, where the
+// same constants are named). With FULLRAG_MENU=1 — what the launcher's child round passes — the
+// menu answers them; without it (`pnpm cli`, the tests as they were) it answers 0.
+describe("the session codes of the menu", () => {
+	it("answers 10 for the Quit item, with the flag", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.up, key.enter],
+			env: { FULLRAG_MENU: "1" },
+		});
+		// Up from the first item is Quit.
+		expect(await runCli([], h.deps)).toBe(10);
+	});
+
+	it("answers 10 when the menu is left with q, with the flag", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.char("q")],
+			env: { FULLRAG_MENU: "1" },
+		});
+		expect(await runCli([], h.deps)).toBe(10);
+	});
+
+	it("answers 10 when the menu is left with Esc, with the flag", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.escape],
+			env: { FULLRAG_MENU: "1" },
+		});
+		expect(await runCli([], h.deps)).toBe(10);
+	});
+
+	it("answers 11 when the list of keys is left with Esc, with the flag", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.char("3"), key.enter, key.escape],
+			env: { FULLRAG_MENU: "1" },
+		});
+		await h.store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		// "3" is Rotate a key; in its list of keys, Esc goes back without doing anything.
+		expect(await runCli([], h.deps)).toBe(11);
+	});
+
+	it("answers 0 without the flag, for the Quit", async () => {
+		h = await harness({ interactive: true, tty: true, keys: [key.char("q")] });
+		expect(await runCli([], h.deps)).toBe(0);
+	});
+
+	it("answers 0 without the flag when the list of keys is left with Esc", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.char("3"), key.enter, key.escape],
+		});
+		await h.store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		expect(await runCli([], h.deps)).toBe(0);
+	});
+});
+
+describe("the menu clears the screen", () => {
+	it("starts with the cursor home and the screen cleared, before the title", async () => {
+		h = await harness({ interactive: true, tty: true, keys: [key.escape] });
+		expect(await runCli([], h.deps)).toBe(0);
+		const out = h.stdout();
+		expect(out.startsWith("\x1b[H\x1b[J")).toBe(true);
+		// The title comes after the clear: it lands on the first row of the clean screen.
+		expect(out.indexOf("\x1b[H\x1b[J")).toBeLessThan(out.indexOf("█"));
+		// The history of the operator is never erased.
+		expect(out).not.toContain("\x1b[3J");
+	});
+
+	it("clears with NO_COLOR: it is about color", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.escape],
+			env: { NO_COLOR: "1" },
+		});
+		await runCli([], h.deps);
+		expect(h.stdout()).toContain("\x1b[H\x1b[J");
+	});
+
+	it("clears nothing with TERM=dumb", async () => {
+		h = await harness({
+			interactive: true,
+			tty: true,
+			keys: [key.escape],
+			env: { TERM: "dumb" },
+		});
+		await runCli([], h.deps);
+		expect(h.stdout()).not.toContain("\x1b[H");
+	});
+
+	it("clears nothing but the menu: keys list does not clear", async () => {
+		h = await harness({ interactive: true, tty: true });
+		expect(await runCli(["keys", "list"], h.deps)).toBe(0);
+		expect(h.stdout()).toContain("No keys");
+		expect(h.stdout()).not.toContain("\x1b[H\x1b[J");
+	});
+});

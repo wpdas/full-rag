@@ -18,6 +18,8 @@ export interface PtyResult {
 	code: number;
 	/** The terminal as `stty -a` shows it after the command left. */
 	stty: string;
+	/** Everything the terminal showed, the `EXIT:` marker included, for ordering checks. */
+	raw: string;
 }
 
 export const keys = {
@@ -59,6 +61,7 @@ export function runPty(options: {
 					output: before,
 					code: Number.parseInt(after, 10),
 					stty: after,
+					raw: result.output,
 				});
 			} catch {
 				rejectRun(new Error(`pty helper failed: ${stderr}${stdout}`));
