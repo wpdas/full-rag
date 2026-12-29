@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { type FileHandle, open as openPromise } from "node:fs/promises";
@@ -38,11 +39,30 @@ afterEach(() => {
 
 /** The fake docker: it logs every call, with the HEAD the call saw — the order "code back, then
  * service" is checked with it — and simulates the build, the up, the image of the running
- * service, the tag of the way back and the keys export. */
+ * service, the keys export, and the image store. The store behaves as the containerd image store
+ * does: the build gives the name to the new image, and the id of the old image is gone with it —
+ * `docker tag <id>` answers "No such image" — while the second name the old image kept still
+ * points to it, so the way back can put the name back. */
 const FAKE_DOCKER = `#!/usr/bin/env bash
 set -uo pipefail
 state="\${FULLRAG_TEST_STATE:?}"
 printf '%s %s\\n' "$(git rev-parse HEAD 2>/dev/null || printf '?')" "$*" >>"$state/docker-args"
+
+# The image store: one line per tag, "<name> <id>". The name of the service points to one id at a
+# time; an id is a way to an image only while that name points to it.
+ensure_image_store() {
+	[ -f "$state/image-tags" ] || printf 'fullrag-rag-api sha256:old-image-id\\n' >"$state/image-tags"
+}
+
+set_image_name() { # $1 = the name, $2 = the id: the name moves to the id, the other tags stay
+	ensure_image_store
+	{
+		grep -v "^$1 " "$state/image-tags" 2>/dev/null || true
+		printf '%s %s\\n' "$1" "$2"
+	} >"$state/image-tags.tmp"
+	mv "$state/image-tags.tmp" "$state/image-tags"
+}
+
 cmd="\${1:-}"
 [ "$#" -gt 0 ] && shift
 if [ "$cmd" = compose ]; then
@@ -54,6 +74,8 @@ if [ "$cmd" = compose ]; then
 			if [ -e "$state/slow-build" ]; then sleep 2; fi
 			if [ -e "$state/dirty-tree-on-build" ]; then printf 'dirty\\n' >>package.json; fi
 			if [ -e "$state/build-fails" ]; then exit 1; fi
+			# The build gives the name to the new image.
+			set_image_name fullrag-rag-api sha256:new-image-id
 			exit 0
 			;;
 		up)
@@ -101,7 +123,38 @@ elif [ "$cmd" = inspect ]; then
 	esac
 	exit 0
 elif [ "$cmd" = tag ]; then
+	ensure_image_store
 	if [ -e "$state/tag-fails" ]; then exit 1; fi
+	src="\${1:-}"
+	dst="\${2:-}"
+	# The source: a name in the store, or the id the service name points to. Once the name moved
+	# to the new image, the id of the old one is unknown: "No such image", as on containerd.
+	id=""
+	line="$(grep "^$src " "$state/image-tags" 2>/dev/null || true)"
+	if [ -n "$line" ]; then
+		id="\${line#* }"
+	elif grep -q "^fullrag-rag-api $src$" "$state/image-tags" 2>/dev/null; then
+		id="$src"
+	else
+		printf 'Error response from daemon: No such image: %s\\n' "$src" >&2
+		exit 1
+	fi
+	{
+		grep -v "^$dst " "$state/image-tags" 2>/dev/null || true
+		printf '%s %s\\n' "$dst" "$id"
+	} >"$state/image-tags.tmp"
+	mv "$state/image-tags.tmp" "$state/image-tags"
+	exit 0
+elif [ "$cmd" = rmi ]; then
+	# The tag goes away; the other tags of the image stay.
+	ensure_image_store
+	target="\${1:-}"
+	if ! grep -q "^$target " "$state/image-tags" 2>/dev/null; then
+		printf 'Error response from daemon: No such image: %s\\n' "$target" >&2
+		exit 1
+	fi
+	grep -v "^$target " "$state/image-tags" >"$state/image-tags.tmp" 2>/dev/null || true
+	mv "$state/image-tags.tmp" "$state/image-tags"
 	exit 0
 fi
 exit 0
@@ -287,6 +340,30 @@ const noLock = (): void => {
 const dockerArgs = (): string => readFileSync(join(state, "docker-args"), "utf8");
 /** The docker calls, each line as the HEAD it met: "<sha> <args>". */
 const dockerLines = (): string[] => dockerArgs().split("\n").filter(Boolean);
+/** The marker of the swap in the installation's git dir. */
+const markerFile = (): string => join(install, ".git", "fullrag-update.unfinished");
+
+/**
+ * The commands the marker's way out printed — the lines at the fixed indent — run in the
+ * installation, as the operator would run them. The status is not the check: running both blocks
+ * of the "two ways out" ends with the second `rm` of a marker the first one already removed. What
+ * decides is the state they leave behind.
+ */
+function repairWithPrintedCommands(output: string): void {
+	const commands = output
+		.split("\n")
+		.filter((line) => line.startsWith("update:     "))
+		.map((line) => line.slice("update:     ".length));
+	expect(commands.length).toBeGreaterThan(0);
+	spawnSync("/bin/bash", ["-c", commands.join("\n")], {
+		cwd: install,
+		env: {
+			PATH: `${bin}:${process.env.PATH ?? ""}`,
+			FULLRAG_TEST_STATE: state,
+			HOME: dir,
+		},
+	});
+}
 
 /** Ages a path, for the minute limit of a lock without a pid. */
 function touchOld(path: string, secondsAgo: number): void {
@@ -336,11 +413,27 @@ describe("the update script", () => {
 			dockerArgs().indexOf("compose up -d --wait --wait-timeout 180"),
 		);
 		expect(dockerArgs()).toContain("compose up -d --wait --wait-timeout 180\n");
+		// The old image got its second name before the build took the name: the tag ran while
+		// HEAD was still the old commit. At the end, the extra tag is removed.
+		expect(
+			dockerLines()
+				.find((line) => line.includes(" tag "))
+				?.startsWith(`${before} tag `),
+		).toBe(true);
+		expect(dockerArgs()).toContain("tag sha256:old-image-id fullrag-rag-api:before-update\n");
+		expect(
+			dockerArgs().indexOf("tag sha256:old-image-id fullrag-rag-api:before-update"),
+		).toBeLessThan(dockerArgs().indexOf("compose build"));
+		expect(dockerArgs()).toContain("rmi fullrag-rag-api:before-update");
 		// The success, with the backup paths.
 		expect(result.output).toContain("Updated to v0.3.0.");
 		const backupLine = result.output.split("\n").find((line) => line.startsWith("Backup: ")) ?? "";
 		expect(backupLine).toContain("qdrant_");
 		expect(backupLine).toContain("keys_");
+		// The marker of the swap is gone at a full success, and the log of the commands that ran
+		// apart is owner-only: umask 077.
+		expect(existsSync(markerFile())).toBe(false);
+		expect(statSync(join(install, ".git", "fullrag-update.lock.log")).mode & 0o777).toBe(0o600);
 		// The repository is at the tag now, and the merge replaced the running script.
 		expect(head()).not.toBe(before);
 		expect(head()).toBe(newSha);
@@ -467,17 +560,60 @@ describe("the update script", () => {
 
 	it("refuses when another update holds the lock", async () => {
 		setup();
+		// A live process whose args show update.sh: the lock is busy, and not taken over. The
+		// holder takes its sleep with it on TERM, so no job is left behind.
+		const holder = join(dir, "holder");
+		mkdirSync(holder);
+		writeFileSync(
+			join(holder, "update.sh"),
+			"#!/usr/bin/env bash\nsleep 30 &\ntrap 'kill $! 2>/dev/null' TERM\nwait\n",
+		);
+		const child = spawn("/bin/bash", [join(holder, "update.sh")], { stdio: "ignore" });
+		try {
+			const lock = join(install, ".git", "fullrag-update.lock");
+			mkdirSync(lock);
+			writeFileSync(join(lock, "pid"), String(child.pid));
+			const before = head();
+			const result = await update(["v0.3.0", "--yes"]);
+			expect(result.code).toBe(1);
+			expect(result.output).toContain("another update is running");
+			expect(result.output).toContain(`(pid ${child.pid})`);
+			expect(result.output).toContain(lock);
+			expect(head()).toBe(before);
+			// The lock of the other update is untouched.
+			expect(existsSync(join(lock, "pid"))).toBe(true);
+			noDocker();
+		} finally {
+			child.kill("SIGTERM");
+		}
+	});
+
+	it("takes over a lock whose pid is a live process that is not an update", async () => {
+		setup();
 		const lock = join(install, ".git", "fullrag-update.lock");
 		mkdirSync(lock);
+		// The test runner itself: alive, but its args hold no update.sh — a pid reused by
+		// another program is not an update, and the lock is taken over.
 		writeFileSync(join(lock, "pid"), String(process.pid));
-		const before = head();
 		const result = await update(["v0.3.0", "--yes"]);
-		expect(result.code).toBe(1);
-		expect(result.output).toContain("another update is running");
-		expect(head()).toBe(before);
-		// The lock of the other update is untouched.
-		expect(existsSync(join(lock, "pid"))).toBe(true);
-		noDocker();
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("Updated to v0.3.0.");
+		expect(existsSync(lock)).toBe(false);
+	});
+
+	it("says busy when a second update runs during a slow build", async () => {
+		setup();
+		writeFileSync(join(state, "slow-build"), "");
+		const running = runUpdate(["v0.3.0", "--yes"]);
+		await waitUntil(() => existsSync(join(state, "build-started")), "the build to start");
+		const second = await update(["v0.3.0", "--yes"]);
+		expect(second.code).toBe(1);
+		expect(second.output).toContain("another update is running");
+		expect(second.output).toContain(join(install, ".git", "fullrag-update.lock"));
+		// The first update was untouched and finishes well.
+		const first = await running.done;
+		expect(first.code).toBe(0);
+		expect(first.output).toContain("Updated to v0.3.0.");
 	});
 
 	it("takes over a stale lock whose pid is dead", async () => {
@@ -530,12 +666,11 @@ describe("the update script", () => {
 		expect(result.output).toContain("Backup: backups/qdrant_");
 		expect(head()).toBe(before);
 		expect(dockerArgs()).toContain("compose build\n");
-		// The update had not begun to bring the service up: no compose up at all. The image
-		// of the running service is tagged back, though — the build had begun.
+		// The update had not begun to bring the service up: no compose up at all. The old image
+		// kept its second name through the build, and the way back that ended well removes it.
 		expect(dockerArgs()).not.toContain("compose up");
-		expect(dockerLines().find((line) => line.includes(" tag "))).toBe(
-			`${before} tag sha256:old-image-id fullrag-rag-api`,
-		);
+		expect(dockerArgs()).toContain("rmi fullrag-rag-api:before-update");
+		expect(existsSync(markerFile())).toBe(false);
 		expect(existsSync(join(install, ".env"))).toBe(true);
 		noLock();
 	});
@@ -557,32 +692,43 @@ describe("the update script", () => {
 		const ups = lines.filter((line) => line.includes("compose up"));
 		expect(ups).toHaveLength(2);
 		expect(ups[1]?.startsWith(before)).toBe(true);
-		// The image of the running service, tagged back to the name of the compose file, then
-		// the service up without a build: the tag failed nowhere, so no build was needed.
-		expect(lines.find((line) => line.includes(" tag "))).toBe(
-			`${before} tag sha256:old-image-id fullrag-rag-api`,
-		);
+		// The old image got its second name before the merge, and the way back put the name
+		// back through it: the service came up without a build, so no build was needed.
+		const tagLines = lines.filter((line) => line.includes(" tag "));
+		expect(tagLines).toHaveLength(2);
+		expect(tagLines[0]).toBe(`${before} tag sha256:old-image-id fullrag-rag-api:before-update`);
+		expect(tagLines[1]).toBe(`${before} tag fullrag-rag-api:before-update fullrag-rag-api`);
 		expect(dockerArgs()).not.toContain("compose up -d --build");
+		// The way back ended well: the marker is gone, and the second name is removed.
+		expect(existsSync(markerFile())).toBe(false);
+		expect(dockerArgs()).toContain("rmi fullrag-rag-api:before-update");
 		noLock();
 	});
 
-	it("brings the service up with a build when the tag of the way back fails", async () => {
+	it("goes straight to a build when the old image is not there, and the result decides what is said", async () => {
 		setup();
+		// The tag fails — before the merge and on the way back — so the old image has no second
+		// name: the way back goes straight to a build, never bringing the bad image up again
+		// first, and the build's result alone decides what is said. Here the build fails too.
 		writeFileSync(join(state, "up-fails"), "");
 		writeFileSync(join(state, "tag-fails"), "");
+		writeFileSync(join(state, "wayback-up-fails"), "");
 		const before = head();
 		const result = await update(["v0.3.0", "--yes"]);
 		expect(result.code).toBe(1);
-		expect(result.output).toContain("The previous version is back.");
+		expect(result.output).toContain("the service is not up");
+		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
 		expect(head()).toBe(before);
-		// The tag failed: the up without a build is tried, and then once more with a build.
+		// The only up of the way back is the one with a build: the bad image is never brought
+		// up again first.
 		const ups = dockerLines().filter((line) => line.includes("compose up"));
-		expect(ups).toHaveLength(3);
-		expect(ups[1]).toContain("compose up -d --wait --wait-timeout 180");
-		expect(ups[2]).toContain("compose up -d --build --wait --wait-timeout 180");
+		expect(ups).toHaveLength(2);
+		expect(ups[1]).toContain("compose up -d --build --wait --wait-timeout 180");
 		expect(ups[1]?.startsWith(before)).toBe(true);
-		expect(ups[2]?.startsWith(before)).toBe(true);
-		noLock();
+		// Without a second name there is nothing to remove; the way back did not end well, so
+		// the marker stays.
+		expect(dockerArgs()).not.toContain("rmi");
+		expect(existsSync(markerFile())).toBe(true);
 	});
 
 	it("says the files are half updated when the way back cannot reset", async () => {
@@ -599,8 +745,10 @@ describe("the update script", () => {
 		expect(result.output).toContain(`git reset --hard ${before}`);
 		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
 		expect(result.output).toContain("Backup: backups/qdrant_");
-		// HEAD is still at the new version: the way back failed.
+		// HEAD is still at the new version: the way back failed. The way back did not end well,
+		// so the marker of the swap stays.
 		expect(head()).not.toBe(before);
+		expect(existsSync(markerFile())).toBe(true);
 	});
 
 	it("says the files are half updated when going back fails", async () => {
@@ -614,8 +762,9 @@ describe("the update script", () => {
 		expect(result.output).toContain("The files are half updated");
 		expect(result.output).toContain(`git reset --hard ${before}`);
 		expect(result.output).toContain("Backup: backups/qdrant_");
-		// HEAD is still at the new version: the way back failed.
+		// HEAD is still at the new version: the way back failed. The marker stays.
 		expect(head()).not.toBe(before);
+		expect(existsSync(markerFile())).toBe(true);
 	});
 
 	it("goes back when interrupted during the build, with the code of the signal", async () => {
@@ -633,10 +782,25 @@ describe("the update script", () => {
 		expect(head()).toBe(before);
 		expect(dockerArgs()).toContain("compose build\n");
 		expect(dockerArgs()).not.toContain("compose up");
-		// The build had begun: the image of the running service is tagged back.
-		expect(dockerLines().find((line) => line.includes(" tag "))).toBe(
-			`${before} tag sha256:old-image-id fullrag-rag-api`,
-		);
+		// The build had begun: the image had kept its second name, and the way back that ended
+		// well removes it. The marker is gone with it.
+		expect(dockerArgs()).toContain("rmi fullrag-rag-api:before-update");
+		expect(existsSync(markerFile())).toBe(false);
+		noLock();
+	});
+
+	it("goes back with the code of QUIT when QUIT reaches it during the build", async () => {
+		setup();
+		writeFileSync(join(state, "slow-build"), "");
+		const before = head();
+		const running = runUpdate(["v0.3.0", "--yes"]);
+		await waitUntil(() => existsSync(join(state, "build-started")), "the build to start");
+		running.child.kill("SIGQUIT");
+		const result = await running.done;
+		expect(result.code).toBe(131);
+		expect(result.output).toContain("the update was interrupted");
+		expect(result.output).toContain("The previous version is back.");
+		expect(head()).toBe(before);
 		noLock();
 	});
 
@@ -791,6 +955,35 @@ describe("the update script", () => {
 		expect(dockerArgs()).toContain("keys export");
 		expect(dockerArgs()).not.toContain("compose build");
 		expect(dockerArgs()).not.toContain("compose up");
+		// The swap began and did not end: the marker stays, for the next run to find.
+		expect(existsSync(markerFile())).toBe(true);
+	});
+
+	it("reports the marker on a second run after a half-updated merge failure", async () => {
+		setup();
+		// The same real <branch>.lock, run twice: the first run fails half way and leaves the
+		// marker; the second finds it — before "Already up to date" could say otherwise, the
+		// files are already the new ones — and prints the way out by the real state: HEAD is
+		// the old commit but the tree is dirty, so `git reset --hard` is the way out.
+		const branch = git(install, "symbolic-ref", "--short", "HEAD").trim();
+		writeFileSync(join(install, ".git", "refs", "heads", `${branch}.lock`), "");
+		const before = head();
+		const first = await update(["v0.3.0", "--yes"]);
+		expect(first.code).toBe(1);
+		expect(first.output).toContain("half updated");
+		expect(existsSync(markerFile())).toBe(true);
+		const second = await update(["v0.3.0", "--yes"]);
+		expect(second.code).toBe(1);
+		expect(second.output).toContain("did not finish");
+		expect(second.output).not.toContain("Already up to date");
+		expect(second.output).toContain("not clean");
+		expect(second.output).toContain(`git reset --hard ${before}`);
+		expect(second.output).toContain(markerFile());
+		// Nothing was touched: HEAD is still the old commit, the files still the new ones, and
+		// the marker stays until the operator runs the printed commands.
+		expect(head()).toBe(before);
+		expect(readFileSync(join(install, "package.json"), "utf8")).toContain('"version": "0.3.0"');
+		expect(existsSync(markerFile())).toBe(true);
 	});
 
 	it("goes back when a signal reaches it during the up", async () => {
@@ -810,9 +1003,10 @@ describe("the update script", () => {
 		const ups = dockerLines().filter((line) => line.includes("compose up"));
 		expect(ups).toHaveLength(2);
 		expect(ups[1]?.startsWith(before)).toBe(true);
-		expect(dockerLines().find((line) => line.includes(" tag "))).toBe(
-			`${before} tag sha256:old-image-id fullrag-rag-api`,
-		);
+		// The way back put the name back through the old image's second name.
+		const tagLines = dockerLines().filter((line) => line.includes(" tag "));
+		expect(tagLines[1]).toBe(`${before} tag fullrag-rag-api:before-update fullrag-rag-api`);
+		expect(existsSync(markerFile())).toBe(false);
 		noLock();
 	});
 
@@ -904,9 +1098,9 @@ printf 'EXIT:%s\\n' "$?"
 		await fifoOpened;
 		const result = await done;
 		expect(result.output).toMatch(/EXIT:130/);
-		// The way back ran to its end with the output closed: the image tagged back, the
-		// service up without a build.
-		expect(dockerArgs()).toContain("tag sha256:old-image-id fullrag-rag-api");
+		// The way back ran to its end with the output closed: the name put back through the
+		// old image's second name, the service up without a build.
+		expect(dockerArgs()).toContain("tag fullrag-rag-api:before-update fullrag-rag-api");
 		expect(readFileSync(join(state, "up-count"), "utf8").trim()).toBe("2");
 		expect(head()).toBe(before);
 	});
@@ -991,30 +1185,157 @@ exec "${realGit()}" "$@"
 		expect(existsSync(lock)).toBe(false);
 	});
 
-	it("says the last update did not finish when a stale lock holds the record", async () => {
+	it("leaves the marker when killed during the build, and the second run reports it", async () => {
 		setup();
-		// The merge survived the power loss: the repository is at the tag, the service is old.
-		// The lock holds the old commit and the target tag.
+		// SIGKILL in a slow build: no trap runs, the lock and the marker stay. The marker was
+		// written by the script — before the merge — not by the test.
+		writeFileSync(join(state, "slow-build"), "");
+		const before = head();
+		const running = runUpdate(["v0.3.0", "--yes"]);
+		await waitUntil(() => existsSync(join(state, "build-started")), "the build to start");
+		running.child.kill("SIGKILL");
+		const killed = await running.done;
+		expect(killed.code).toBe(-1);
+		expect(existsSync(markerFile())).toBe(true);
+		const marker = readFileSync(markerFile(), "utf8").split("\n");
+		expect(marker[0]).toBe(before);
+		expect(marker[1]).toBe("v0.3.0");
+		// The second run takes the dead lock over and reports the marker by the real state:
+		// HEAD is at the tag and the tree is clean.
+		const second = await update(["v0.3.0", "--yes"]);
+		expect(second.code).toBe(1);
+		expect(second.output).toContain("did not finish");
+		expect(second.output).toContain("to finish");
+		expect(second.output).toContain("to go back");
+		expect(second.output).toContain(`rm ${markerFile()}`);
+		// The lock of the killed run is gone, taken over; the marker stays for the operator.
+		noLock();
+		expect(existsSync(markerFile())).toBe(true);
+	});
+
+	it("repairs the marker at the tag state with its printed commands", async () => {
+		setup();
+		// HEAD at the tag, clean: the merge survived, the service may be old. The tag is the
+		// installed version now: without the marker the run would say "Already up to date".
 		git(install, "fetch", "--quiet", "origin", "refs/tags/v0.2.0:refs/tags/v0.2.0");
 		git(install, "reset", "--hard", "v0.2.0");
 		const oldSha = git(install, "rev-parse", "v0.1.0^{commit}").trim();
-		const lock = join(install, ".git", "fullrag-update.lock");
-		mkdirSync(lock);
-		writeFileSync(join(lock, "pid"), "999999");
-		writeFileSync(join(lock, "old-sha"), oldSha);
-		writeFileSync(join(lock, "target-tag"), "v0.2.0");
-		// The tag is the installed version: without the record, the run would say "Already up
-		// to date" with the old service running.
+		writeFileSync(markerFile(), `${oldSha}\nv0.2.0\n`);
 		const result = await update(["v0.2.0", "--yes"]);
 		expect(result.code).toBe(1);
-		expect(result.output).toContain("the last update did not finish");
+		expect(result.output).toContain("did not finish");
+		expect(result.output).not.toContain("Already up to date");
+		expect(result.output).toContain("to finish");
+		expect(result.output).toContain("to go back");
 		expect(result.output).toContain(`git reset --keep ${oldSha}`);
 		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
-		expect(result.output).toContain("rm -rf .git/fullrag-update.lock");
-		// Nothing was touched, and the lock stays: it is the record.
-		expect(head()).toBe(git(install, "rev-parse", "v0.2.0^{commit}").trim());
+		// The printed commands run in the repository, as the operator would run them: both
+		// blocks, and they end clean — the code at the old commit, the marker gone.
+		repairWithPrintedCommands(result.output);
+		expect(head()).toBe(oldSha);
+		expect(existsSync(markerFile())).toBe(false);
+	});
+
+	it("repairs the marker at the old-code state with its printed commands", async () => {
+		setup();
+		// HEAD at the old commit, clean: the code never moved; the service may be half updated.
+		const oldSha = head();
+		writeFileSync(markerFile(), `${oldSha}\nv0.2.0\n`);
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("The code is the old one");
+		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
+		repairWithPrintedCommands(result.output);
+		expect(head()).toBe(oldSha);
+		expect(existsSync(markerFile())).toBe(false);
+	});
+
+	it("repairs the marker at the dirty state with its printed commands", async () => {
+		setup();
+		// The tree has changes: the way out is `git reset --hard`, with its warning.
+		const oldSha = head();
+		writeFileSync(join(install, ".env.example"), "PORT=3333\nLOG_LEVEL=info\n# my change\n");
+		writeFileSync(markerFile(), `${oldSha}\nv0.2.0\n`);
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("not clean");
+		expect(result.output).toContain("discards the changes in tracked files");
+		expect(result.output).toContain(`git reset --hard ${oldSha}`);
+		repairWithPrintedCommands(result.output);
+		expect(head()).toBe(oldSha);
+		expect(readFileSync(join(install, ".env.example"), "utf8")).toBe("PORT=3333\nLOG_LEVEL=info\n");
+		expect(existsSync(markerFile())).toBe(false);
+	});
+
+	it("says so when the marker cannot be read, and prints only its path and the hint", async () => {
+		setup();
+		// A well-formed sha the repository does not know: the way out cannot be printed by the
+		// real state. The marker stays: the state is unknown.
+		writeFileSync(markerFile(), `${"0".repeat(40)}\nv0.2.0\n`);
+		const result = await update(["v0.2.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("cannot be read");
+		expect(result.output).toContain(markerFile());
+		expect(result.output).toContain("git status");
+		expect(result.output).not.toContain("to finish");
+		expect(existsSync(markerFile())).toBe(true);
 		noDocker();
-		expect(existsSync(lock)).toBe(true);
+	});
+
+	it("says it is not a git repository, outside one", async () => {
+		setup();
+		const outside = join(dir, "outside");
+		mkdirSync(join(outside, "scripts"), { recursive: true });
+		copyFileSync(join(repo, "scripts", "update.sh"), join(outside, "scripts", "update.sh"));
+		copyFileSync(
+			join(repo, "scripts", "check-update.sh"),
+			join(outside, "scripts", "check-update.sh"),
+		);
+		copyFileSync(join(repo, "scripts", "snapshot.sh"), join(outside, "scripts", "snapshot.sh"));
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"], { at: outside });
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("not a git repository");
+		expect(head()).toBe(before);
+		noDocker();
+		expect(existsSync(join(outside, ".git"))).toBe(false);
+	});
+
+	it("starts the way back after the merge ended, when a signal reaches it during the merge", async () => {
+		setup();
+		// The merge waits for a file to appear: the test decides when it ends. A signal during
+		// the merge only records: the way back starts after the merge ended, never in the
+		// middle of it — the broken code would have raced the merge.
+		writeTool(
+			"git",
+			`#!/usr/bin/env bash
+if [ "\${1:-}" = merge ]; then
+	printf 'started\\n' >>"$FULLRAG_TEST_STATE/merge-started"
+	while [ ! -e "$FULLRAG_TEST_STATE/merge-release" ]; do sleep 0.1; done
+fi
+exec "${realGit()}" "$@"
+`,
+		);
+		const before = head();
+		const running = runUpdate(["v0.3.0", "--yes"]);
+		await waitUntil(() => existsSync(join(state, "merge-started")), "the merge to start");
+		running.child.kill("SIGINT");
+		let exited = false;
+		running.done.then(() => {
+			exited = true;
+		});
+		await new Promise((resolveSleep) => setTimeout(resolveSleep, 700));
+		expect(exited).toBe(false);
+		// The merge ends well; now the way back starts.
+		writeFileSync(join(state, "merge-release"), "");
+		const result = await running.done;
+		expect(result.code).toBe(130);
+		expect(result.output).toContain("the update was interrupted");
+		expect(result.output).toContain("The previous version is back.");
+		expect(head()).toBe(before);
+		// The build never began: the merge ended first, then the way back.
+		expect(dockerArgs()).not.toContain("compose build");
+		expect(existsSync(markerFile())).toBe(false);
 	});
 
 	it("merges with --no-overwrite-ignore, so an ignored file is not overwritten", async () => {
@@ -1139,14 +1460,14 @@ describe.skipIf(!hasPython)("the update script in a real terminal", () => {
 		expect(result.output).toContain("The previous version is back.");
 		expect(head()).toBe(before);
 		// The way back: the code back first, then the service — the sha every docker call
-		// saw; the service up without a build, through the second Ctrl+C.
+		// saw; the service up without a build, through the second Ctrl+C: the name put back
+		// through the old image's second name.
 		const lines = dockerLines();
 		const ups = lines.filter((line) => line.includes("compose up"));
 		expect(ups).toHaveLength(2);
 		expect(ups[1]?.startsWith(before)).toBe(true);
-		expect(lines.find((line) => line.includes(" tag "))).toBe(
-			`${before} tag sha256:old-image-id fullrag-rag-api`,
-		);
+		const tagLines = lines.filter((line) => line.includes(" tag "));
+		expect(tagLines[1]).toBe(`${before} tag fullrag-rag-api:before-update fullrag-rag-api`);
 		expect(dockerArgs()).not.toContain("compose up -d --build");
 	});
 

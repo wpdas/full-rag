@@ -7,6 +7,10 @@
 #
 #   scripts/update.sh [<tag>] [--yes]
 #
+# Two things live in the git dir: the lock ("an update is running now"), and the marker of the
+# swap — `fullrag-update.unfinished`, written just before the merge ("a swap began and did not
+# end"). The next run finds the marker and prints the way out by the real state of the repository.
+#
 # The whole script is functions and the call of main is the last line: bash has read all of it
 # before the merge replaces this file. The functions shared with the launcher, in
 # scripts/check-update.sh, are sourced at the start, before the merge too.
@@ -18,20 +22,24 @@ cd "$(dirname "$0")/.."
 fail() { printf 'update: %s\n' "$*" >&2; exit 1; }
 
 # --- The state ------------------------------------------------------------------------------------
-# Set by main, read by the functions: the tag to update to, the answer of the question, the
-# version installed, the lock, the old commit, whether the build and the up had begun, the image
-# of the running service, the log of the commands that run apart, the backup paths.
+# Set by main, read by the functions: the tag, the installed version, the git dir and what lives
+# in it, the old commit, the old image and its second name, the signal caught during the merge.
 tag=""
 yes=false
 current=""
+gitdir=""
 lockdir=""
+marker=""
 update_log=""
 old_sha=""
-build_started=false
 up_started=false
 old_image_id=""
 old_image_name=""
+saved_image=false
+saved_image_name=""
 detached_pid=""
+signal_caught=""
+signal_code=0
 backup_list=""
 
 # --- The arguments -------------------------------------------------------------------------------
@@ -50,20 +58,27 @@ parse_args() {
 	done
 }
 
-# --- The lock ---------------------------------------------------------------------------------------
-# One update at a time: a lock made with mkdir under the git dir, removed by a trap when the script
-# ends. A stale lock, whose owner is gone, is taken over — unless it holds the record of an update
-# that did not finish, which is reported and kept.
+# --- The git dir ----------------------------------------------------------------------------------
+# Outside a git repository there is nothing to update: say so, clearly, before anything else.
+repo_git_dir() {
+	gitdir="$(git rev-parse --git-dir 2>/dev/null)" ||
+		fail "this is not a git repository: the update runs from a clone of the service"
+	# Absolute, for the paths the update prints: the cd at the start put us in the repository.
+	case "$gitdir" in /*) : ;; *) gitdir="$PWD/$gitdir" ;; esac
+}
 
-# The age of a directory, in seconds: 0 when it cannot be read. The modification time is asked of
-# three tools, in order, and the first that answers with a number wins: date -r (GNU and the BSD
-# dates that have it), stat -f %m (macOS), stat -c %Y (GNU).
-dir_age_seconds() { # $1 = the directory
-	local t now
+# --- The lock ---------------------------------------------------------------------------------------
+# One update at a time: a lock made with mkdir under the git dir, removed by a trap when the
+# script ends — and then only when the pid inside is ours. The lock is live when its pid exists —
+# kill -0 says so, or the kill is refused for permission — and ps shows update.sh in its args: a
+# pid reused by another program is not an update. A dead or unrelated owner's lock is taken over,
+# by an atomic mv to a unique name — only one process can win it. A lock without a pid may be an
+# update starting, about to write it: it is busy while it is young.
+
+dir_age_seconds() { # $1 = the directory: its age in seconds, 0 when it cannot be read. The time
+	local t now # is asked of three tools, in order; the first that answers with a number wins
 	now="$(date +%s)"
-	for t in "$(date -r "$1" +%s 2>/dev/null || true)" \
-		"$(stat -f %m "$1" 2>/dev/null || true)" \
-		"$(stat -c %Y "$1" 2>/dev/null || true)"; do
+	for t in "$(date -r "$1" +%s 2>/dev/null || true)" "$(stat -f %m "$1" 2>/dev/null || true)" "$(stat -c %Y "$1" 2>/dev/null || true)"; do
 		case "$t" in
 			"" | *[!0-9]*) ;;
 			*) printf '%s' "$((now - t))"; return 0 ;;
@@ -72,122 +87,120 @@ dir_age_seconds() { # $1 = the directory
 	printf '%s' 0
 }
 
-# The lock is stale when its owner is gone: a dead pid, or no usable pid and a lock older than a
-# minute — a lock without a pid may be an update starting, about to write it.
-lock_is_stale() { # $1 = the lock dir
-	local dir="$1" pid
-	pid="$(cat "$dir/pid" 2>/dev/null || true)"
-	if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
-		[ "$(dir_age_seconds "$dir")" -gt 60 ] && return 0
-		return 1
+lock_owner_is_live() { # $1 = the pid of the lock's owner: exists — kill -0 says so, or EPERM —
+	local pid="$1" # and ps shows update.sh: a pid reused by another program is no update
+	if ! kill -0 "$pid" 2>/dev/null; then
+		[[ "$(kill -0 "$pid" 2>&1)" == *ermit* ]] || return 1
 	fi
-	! kill -0 "$pid" 2>/dev/null
-}
-
-# A power loss (or a kill -9) between the merge and the end of `up` leaves the lock behind,
-# with the old commit and the target tag written in it: the last update did not finish, and the
-# service may still run the old version while the repository is already at the tag. The lock is
-# the record: it stays, and the two ways out are printed — the lock goes away only with the
-# command printed, the simplest that cannot loop.
-report_unfinished() { # $1 = the lock dir of the update that did not finish
-	local dir="$1" old target
-	old="$(cat "$dir/old-sha" 2>/dev/null || true)"
-	target="$(cat "$dir/target-tag" 2>/dev/null || true)"
-	printf 'update: the last update did not finish: it went from %s to %s, and the machine went down (or the update was killed) before the service was back up.\n' "$old" "$target" >&2
-	printf 'update: The repository is at %s and the service may still run the old version. Two ways out:\n' "$target" >&2
-	printf 'update:   to finish the update:\n' >&2
-	printf 'update:     docker compose up -d --build --wait --wait-timeout 180\n' >&2
-	printf 'update:   to go back:\n' >&2
-	printf 'update:     git reset --keep %s\n' "$old" >&2
-	printf 'update:     docker compose up -d --build --wait --wait-timeout 180\n' >&2
-	printf 'update: Do one of them; the versions match again when it ends. The lock is kept until then; remove it with:\n' >&2
-	printf 'update:   rm -rf %s\n' "$dir" >&2
-	exit 1
-}
-
-# Checked before anything that could say "Already up to date" with the old service running: a
-# stale lock holding the old commit and the target tag is an update that did not finish.
-check_unfinished_update() {
-	local dir
-	dir="$(git rev-parse --git-dir 2>/dev/null)/fullrag-update.lock"
-	[ -d "$dir" ] || return 0
-	lock_is_stale "$dir" || return 0
-	[ -f "$dir/old-sha" ] && [ -f "$dir/target-tag" ] || return 0
-	report_unfinished "$dir"
+	case "$(ps -p "$pid" -o args= 2>/dev/null || true)" in
+		*update.sh*) return 0 ;;
+	esac
+	return 1
 }
 
 acquire_lock() {
-	lockdir="$(git rev-parse --git-dir)/fullrag-update.lock"
-	update_log="$lockdir.log"
+	lockdir="$gitdir/fullrag-update.lock"
+	update_log="$gitdir/fullrag-update.lock.log"
+	marker="$gitdir/fullrag-update.unfinished"
 	if ! mkdir "$lockdir" 2>/dev/null; then
-		if ! lock_is_stale "$lockdir"; then
-			local busy_pid
-			busy_pid="$(cat "$lockdir/pid" 2>/dev/null || true)"
-			if [ -n "$busy_pid" ]; then
-				fail "another update is running (pid $busy_pid); try again when it ends"
-			fi
-			fail "another update is starting; try again when it ends"
+		local pid stale="$lockdir.takeover.$$"
+		pid="$(cat "$lockdir/pid" 2>/dev/null || true)"
+		if [[ "$pid" =~ ^[0-9]+$ ]]; then
+			# A live update holds the lock; a pid reused by another program does not.
+			lock_owner_is_live "$pid" &&
+				fail "another update is running (pid $pid); the lock is at $lockdir"
+		elif [ "$(dir_age_seconds "$lockdir")" -le 60 ]; then
+			fail "another update is starting; the lock is at $lockdir"
 		fi
-		# A stale lock with the record of the last update: it did not finish. The lock
-		# stays — it is the record — and the ways out are printed.
-		if [ -f "$lockdir/old-sha" ] && [ -f "$lockdir/target-tag" ]; then
-			report_unfinished "$lockdir"
-		fi
-		# A stale lock, whose process is dead or never wrote the pid: it is taken over.
-		rm -rf "$lockdir"
-		mkdir "$lockdir" 2>/dev/null || fail "cannot take the lock $lockdir; is another update starting?"
-		printf '%s' "$$" >"$lockdir/pid"
-		# The takeover is a race: read the pid again, and stop if it is not ours —
-		# another update took the lock at the same time.
-		local now_pid
-		now_pid="$(cat "$lockdir/pid" 2>/dev/null || true)"
-		if [ -n "$now_pid" ] && [ "$now_pid" != "$$" ]; then
-			fail "another update took the lock at the same time; try again when it ends"
-		fi
-	else
-		printf '%s' "$$" >"$lockdir/pid"
+		# The owner is gone — or the pid is a live program that is not an update: taken over.
+		mv "$lockdir" "$stale" 2>/dev/null || fail "another update is taking the lock; try again"
+		rm -rf "$stale"
+		mkdir "$lockdir" 2>/dev/null || fail "another update is taking the lock; try again"
 	fi
-	# The lock goes away with the script, whatever the way out.
-	trap 'rm -rf "$lockdir"' EXIT
+	printf '%s' "$$" >"$lockdir/pid"
+	# The lock goes away with the script, when the pid inside is ours.
+	trap '[ "$(cat "$lockdir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$lockdir" || :' EXIT
+}
+
+# --- The marker -----------------------------------------------------------------------------------
+# The marker of the swap is removed only at a full success, or after a way back that is verified —
+# HEAD, clean tree, the service up when it had to be. Every other exit leaves it for the next run.
+
+write_marker() { # the old commit and the target tag, written atomically
+	local tmp="$marker.tmp.$$"
+	{ printf '%s\n' "$old_sha"; printf '%s\n' "$tag"; } >"$tmp" && mv -f "$tmp" "$marker" && return 0
+	rm -f "$tmp"
+	return 1
+}
+
+# tree_is <sha>: true only when git exits 0, HEAD is that commit and the tree is clean.
+tree_is() { # $1 = the commit or the tag
+	local want
+	want="$(git rev-parse --quiet --verify "$1^{commit}" 2>/dev/null)" || return 1
+	[ "$(git rev-parse HEAD 2>/dev/null)" = "$want" ] || return 1
+	[ -z "$(git status --porcelain --untracked-files=no)" ] || return 1
+	return 0
+}
+
+# The way out of a swap that did not end: each block starts with the cd to the repository and ends
+# with the rm of the marker, so whichever one is run, it ends clean.
+check_marker() {
+	[ -f "$marker" ] || return 0
+	local old target up="docker compose up -d --build --wait --wait-timeout 180"
+	old="$(sed -n '1p' "$marker" 2>/dev/null || true)"
+	target="$(sed -n '2p' "$marker" 2>/dev/null || true)"
+	# A marker that cannot be read — or that holds a commit the repository does not know: say so,
+	# and print only its path and the git status hint. It stays: the state is unknown.
+	if ! [[ "$old" =~ ^[0-9a-fA-F]{7,64}$ ]] || ! [[ "$target" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+		! git rev-parse --quiet --verify "$old^{commit}" >/dev/null 2>&1; then
+		printf 'update: the marker of the last update cannot be read: %s\nupdate: the state of the last update is unknown; check the repository with git status.\n' "$marker" >&2
+		exit 1
+	fi
+	printf 'update: the last update did not finish: it went from %s to %s.\n' "$old" "$target" >&2
+	if tree_is "$target"; then
+		printf 'update: The repository is at %s, the tree is clean. Two ways out:\n' "$target" >&2
+		printf 'update:   to finish:\nupdate:     cd %s\nupdate:     %s\nupdate:     rm %s\nupdate:   to go back:\nupdate:     cd %s\nupdate:     git reset --keep %s\nupdate:     %s\nupdate:     rm %s\n' \
+			"$PWD" "$up" "$marker" "$PWD" "$old" "$up" "$marker" >&2
+	elif tree_is "$old"; then
+		printf 'update: The code is the old one, the tree is clean. One way out:\nupdate:     cd %s\nupdate:     %s\nupdate:     rm %s\n' \
+			"$PWD" "$up" "$marker" >&2
+	else
+		printf 'update: The repository is not clean: the tree has changes, or HEAD is elsewhere. One way out: put the code and the service back to the old version — git reset --hard discards the changes in tracked files; the tree was clean before the update.\nupdate:     cd %s\nupdate:     git reset --hard %s\nupdate:     %s\nupdate:     rm %s\n' \
+			"$PWD" "$old" "$up" "$marker" >&2
+	fi
+	exit 1
 }
 
 # --- The fetch ---------------------------------------------------------------------------------------
 # The tag and, by tag following, the release tags in between, from origin. GIT_TERMINAL_PROMPT=0:
 # a fetch that would ask for credentials fails instead of waiting. The tag is fetched even when it
-# exists here: a tag can be moved on origin, and the update must stop with git's message when it
-# changed, never merge the old value.
+# exists here: it can be moved on origin, and the update must stop with git's message when it did.
 fetch_tag() {
 	GIT_TERMINAL_PROMPT=0 git fetch --quiet origin tag "$1"
 }
 
 # --- The show ---------------------------------------------------------------------------------------
 
-setting_names() { # .env.example on stdin: the names of its settings, sorted
-	sed -nE 's/^([A-Z_]+)=.*/\1/p' | sort
-}
-
 # The settings in the new .env.example that the current one does not have, by name.
 new_settings() {
-	local current_example="" new_example="" current_names new_names added
+	local current_example="" new_example="" sed_prog='s/^([A-Z_]+)=.*/\1/p' added
 	if [ -f .env.example ]; then current_example="$(cat .env.example)"; fi
 	new_example="$(git show "$tag:.env.example" 2>/dev/null || true)"
-	current_names="$(printf '%s\n' "$current_example" | setting_names)"
-	new_names="$(printf '%s\n' "$new_example" | setting_names)"
-	added="$(comm -13 <(printf '%s\n' "$current_names") <(printf '%s\n' "$new_names") | paste -sd ' ' -)"
+	added="$(comm -13 \
+		<(printf '%s\n' "$current_example" | sed -nE "$sed_prog" | sort) \
+		<(printf '%s\n' "$new_example" | sed -nE "$sed_prog" | sort) | paste -sd ' ' -)"
 	printf '%s' "$added"
 }
 
 # The releases between the installed version and the tag, oldest first: the tags reachable from
 # the tag, newer than the installed version, sorted by version. Only --merged is asked of git —
-# git older than 2.29 refuses --merged together with --no-merged, and the notes would vanish in
-# silence — and version_cmp filters the list by hand. Their notes come from the annotated tags —
-# text from the network: control characters other than newline and tab are removed, so an escape
-# sequence cannot reach the terminal. The C1 controls too (U+0080 to U+009F, in UTF-8 the bytes
-# C2 80 to C2 9F): some terminals obey U+009B as an escape sequence. They go as the whole
-# two-byte sequences, never as the single bytes, which are UTF-8 continuations of accented
-# letters and dashes: those stay. The removal repeats until nothing changes: one match can end
-# where the next begins — in the bytes C2 C2 9B 9B, a single pass removes the second sequence
-# and leaves C2 9B, itself a C1 control, behind.
+# git older than 2.29 refuses --merged together with --no-merged — and version_cmp filters the
+# list by hand. Their notes come from the annotated tags — text from the network: control
+# characters other than newline and tab are removed, so an escape sequence cannot reach the
+# terminal; the C1 controls too (U+0080 to U+009F, UTF-8 the bytes C2 80 to C2 9F — some terminals
+# obey U+009B), as whole two-byte sequences, never as single bytes, which are UTF-8 continuations
+# of accented letters and dashes: those stay. The removal repeats until nothing changes: in
+# C2 C2 9B 9B one pass leaves C2 9B — itself a C1 control — behind.
 show_releases() {
 	local t raw contents title body
 	# The pattern of the C1 sequences, as bytes: the shell's printf writes them (\302 is C2),
@@ -196,8 +209,7 @@ show_releases() {
 	c1="$(printf '\302[\200-\237]')"
 	while IFS= read -r t; do
 		if [ -z "$t" ]; then continue; fi
-		# Only the releases newer than the installed version: the filter the --no-merged
-		# of newer git would do, done by hand for git older than 2.29.
+		# Only the releases newer than the installed version, by hand for git older than 2.29.
 		if [ "$(version_cmp "$t" "$current")" != 1 ]; then continue; fi
 		raw="$(git tag -l --format='%(contents)' "$t")"
 		contents="$(
@@ -223,9 +235,7 @@ show_update() {
 	show_releases
 	local added
 	added="$(new_settings)"
-	if [ -n "$added" ]; then
-		printf '\nNew settings in .env.example: %s\n' "$added"
-	fi
+	[ -n "$added" ] && printf '\nNew settings in .env.example: %s\n' "$added" || :
 }
 
 # --- The question -------------------------------------------------------------------------------
@@ -233,9 +243,7 @@ show_update() {
 confirm() {
 	local answer=""
 	read -r -p "Update to $tag? A backup is saved first. [y/N] " answer || answer=""
-	case "$answer" in
-		[Yy] | [Yy][Ee][Ss]) return 0 ;;
-	esac
+	case "$answer" in [Yy] | [Yy][Ee][Ss]) return 0 ;; esac
 	printf 'Cancelled; nothing was changed.\n'
 	exit 0
 }
@@ -243,12 +251,8 @@ confirm() {
 # --- The backup -------------------------------------------------------------------------------------
 
 saved_paths() { # $1 = the backup output: the paths it saved, joined with ", "
-	local line result=""
-	while IFS= read -r line; do
-		if [ -z "$line" ]; then continue; fi
-		if [ -z "$result" ]; then result="$line"; else result="$result, $line"; fi
-	done < <(printf '%s\n' "$1" | sed -nE 's/^Saved (.*)$/\1/p')
-	printf '%s' "$result"
+	printf '%s\n' "$1" | sed -nE 's/^Saved (.*)$/\1/p' |
+		awk 'length($0) { printf "%s%s", (n++ ? ", " : ""), $0 } END { if (n) printf "\n" }'
 }
 
 run_backup() {
@@ -263,12 +267,9 @@ run_backup() {
 
 # --- Running apart -------------------------------------------------------------------------------
 # The merge, and every git and docker command of the way back, run here: where the terminal's
-# signals do not reach. A second Ctrl+C — the terminal's signal goes to the foreground process
-# group only — must not cancel them half done: docker compose installs its own handler, and a
-# compose cancelled mid-up leaves the service down. Each command runs in its own process group
-# (set -m, a background job, wait, set +m), with stdin from /dev/null and the output to a log in
-# the git dir, printed when it fails. A trapped signal makes wait return early: wait again until
-# the job has ended.
+# signals do not reach, in their own process group (set -m, a background job, wait, set +m), with
+# stdin from /dev/null and the output to a log in the git dir, printed when it fails. A trapped
+# signal makes wait return early: wait again until the job has ended.
 run_detached() { # $1 = the log file; the rest: the command. Returns the code of the command.
 	local log="$1" pid status
 	shift
@@ -283,96 +284,100 @@ run_detached() { # $1 = the log file; the rest: the command. Returns the code of
 		wait "$pid" || status=$?
 		# Bash forgot the job: there is nothing more to wait for.
 		[ "$status" -eq 127 ] && break
-		# The job ended, or a trapped signal cut the wait short: wait again while the job
-		# is still there.
+		# The job ended, or a trapped signal cut the wait short: wait again while it is there.
 		kill -0 "$pid" 2>/dev/null || break
 	done
+	# The pid is spent: a way back that starts later must not wait for it again.
+	detached_pid=""
 	if [ "$status" -ne 0 ]; then
 		cat "$log" >&2 || :
 	fi
 	return "$status"
 }
 
-# The image of the running service, so the way back brings it back without the registry: its id,
-# and the name the compose file gives it. Best effort — without them the way back rebuilds.
+# --- The image of the running service -------------------------------------------------------------
+# The build gives the name to the new image, and on the containerd image store the id of the old
+# image is gone with it: `docker tag <id>` answers "No such image". The old image gets its second
+# name before the merge — the name without its tag, plus :before-update — so the way back can put
+# the name back and bring the service up without the registry. When the tag fails, the update goes
+# on: the way back rebuilds instead. Best effort all around.
 record_running_image() {
 	local container
 	container="$(docker compose ps -q rag-api 2>/dev/null)" || container=""
 	[ -n "$container" ] || return 0
 	old_image_id="$(docker inspect -f '{{.Image}}' "$container" 2>/dev/null)" || old_image_id=""
-	old_image_name="$(docker inspect -f '{{.Config.Image}}' "$container" 2>/dev/null)" ||
-		old_image_name=""
+	old_image_name="$(docker inspect -f '{{.Config.Image}}' "$container" 2>/dev/null)" || old_image_name=""
+}
+
+save_old_image() {
+	[ -n "$old_image_id" ] && [ -n "$old_image_name" ] || return 0
+	# The name without its tag: the tag is after the last colon, and a tag never holds a slash —
+	# a colon before a slash is a registry port, which stays.
+	local base="$old_image_name"
+	case "${base##*:}" in */*) : ;; *) base="${base%:*}" ;; esac
+	saved_image_name="$base:before-update"
+	if run_detached "$update_log" docker tag "$old_image_id" "$saved_image_name"; then
+		saved_image=true
+	fi
+	return 0
 }
 
 # --- The way back -------------------------------------------------------------------------------
 
 print_backup() { # the backup paths, for every message of the way back
-	if [ -n "$backup_list" ]; then
-		printf 'update: Backup: %s\n' "$backup_list" >&2
-	fi
+	[ -n "$backup_list" ] && printf 'update: Backup: %s\n' "$backup_list" >&2 || :
+}
+
+# The signal caught during the merge: the merge has ended, so the way back starts now.
+take_signal() {
+	if [ -n "$signal_caught" ]; then rollback "the update was interrupted" "$signal_code"; fi
 }
 
 rollback() { # $1 = what failed, $2 = the exit code: goes back to the old version
 	local what="$1" code="$2"
-	# The way back runs to its end whatever any command does, and whatever the terminal does:
-	# signals are ignored until it ends, and a failed printf — a closed output — must not stop
-	# it. It always ends in an exit.
+	# The way back runs to its end whatever any command and whatever the terminal does: signals
+	# are ignored until it ends, a failed printf must not stop it, and it always ends in an exit.
 	set +e
 	trap '' INT TERM HUP PIPE QUIT
 	printf 'update: %s\n' "$what" >&2
 	printf 'update: Going back to the previous version. This may take a minute; wait for it to end.\n' >&2
-	# A signal during the merge: the merge runs apart, in its own process group, and may still
-	# be running. Let it end first, so the way back does not race with it; the checks below see
-	# the state it left.
-	if [ -n "$detached_pid" ] && kill -0 "$detached_pid" 2>/dev/null; then
-		local merge_status=0
-		while :; do
-			merge_status=0
-			wait "$detached_pid" || merge_status=$?
-			kill -0 "$detached_pid" 2>/dev/null || break
-		done
-		detached_pid=""
-	fi
 	# Every git and docker command of the way back runs apart, like the merge.
 	if ! run_detached "$update_log" git reset --keep "$old_sha"; then
 		: # the check below says what happened
 	fi
-	# The code is back only when HEAD is the old commit and the tree is clean. A merge that
-	# failed half way, or a reset that could not finish, leaves the files half updated: saying
-	# "the previous version is back" then would be a lie. The script never runs --hard: the
-	# tree was clean before the update, so the operator can.
-	if [ "$(git rev-parse HEAD)" != "$old_sha" ] ||
-		[ -n "$(git status --porcelain --untracked-files=no)" ]; then
-		printf 'update: %s. The files are half updated; the way back did not finish.\n' "$what" >&2
-		printf 'update: The tree was clean before the update. Do it by hand:\n' >&2
-		printf '  git reset --hard %s\n' "$old_sha" >&2
-		printf '  docker compose up -d --build --wait --wait-timeout 180\n' >&2
+	# The code is back only when HEAD is the old commit and the tree is clean — tree_is. The
+	# script never runs --hard: the tree was clean before the update, so the operator can.
+	if ! tree_is "$old_sha"; then
+		printf 'update: %s. The files are half updated; the way back did not finish.\nupdate: The tree was clean before the update. Do it by hand:\nupdate:   git reset --hard %s\nupdate:   docker compose up -d --build --wait --wait-timeout 180\n' \
+			"$what" "$old_sha" >&2
 		print_backup
 		exit "$code"
 	fi
-	# The service back on the old image, without the registry: tag the image the service ran
-	# back to the name the compose file uses, then bring it up without a build; with a build
-	# only when the tag or that up failed.
-	local tag_ok=true
-	if [ "$build_started" = true ]; then
-		if [ -n "$old_image_id" ] && [ -n "$old_image_name" ]; then
-			run_detached "$update_log" docker tag "$old_image_id" "$old_image_name" || tag_ok=false
-		else
-			tag_ok=false
-		fi
-	fi
+	# The service back on the old image, without the registry: the old image kept its second name
+	# through the build — put the name back, then bring the service up without a build. Without the
+	# old image — no service ran, the tag failed — straight to a build: the bad image is never
+	# brought up again first, and the build's result alone decides what is said.
 	if [ "$up_started" = true ]; then
 		local up_ok=false
-		run_detached "$update_log" docker compose up -d --wait --wait-timeout 180 && up_ok=true
-		if [ "$tag_ok" != true ] || [ "$up_ok" != true ]; then
+		if [ "$saved_image" = true ] &&
+			run_detached "$update_log" docker tag "$saved_image_name" "$old_image_name" &&
+			run_detached "$update_log" docker compose up -d --wait --wait-timeout 180; then
+			up_ok=true
+		fi
+		if [ "$up_ok" != true ]; then
 			run_detached "$update_log" docker compose up -d --build --wait --wait-timeout 180 && up_ok=true
 		fi
 		if [ "$up_ok" != true ]; then
-			printf 'update: %s. The code is back, but the service is not up. Do it by hand:\n' "$what" >&2
-			printf '  docker compose up -d --build --wait --wait-timeout 180\n' >&2
+			printf 'update: %s. The code is back, but the service is not up. Do it by hand:\nupdate:   docker compose up -d --build --wait --wait-timeout 180\n' "$what" >&2
 			print_backup
 			exit "$code"
 		fi
+	fi
+	# The way back ended well — HEAD, clean tree, the service up when it had to be: the marker
+	# goes away, and the old image no longer needs its second name — a failed removal is no error.
+	rm -f "$marker"
+	if [ "$saved_image" = true ]; then
+		docker rmi "$saved_image_name" >/dev/null 2>&1 || :
 	fi
 	printf 'update: %s. The previous version is back.\n' "$what" >&2
 	print_backup
@@ -384,25 +389,24 @@ rollback() { # $1 = what failed, $2 = the exit code: goes back to the old versio
 main() {
 	parse_args "$@"
 
-	# Before the merge, Ctrl+C just leaves: nothing was changed. From the merge on, any failure
-	# or signal goes back to the old version; the traps are set below.
+	# Before the merge, Ctrl+C just leaves: nothing was changed.
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
 	trap 'exit 129' HUP
+
+	# The lock is the first thing after the arguments, before any version message: the marker of
+	# a swap that did not end is checked before "Already up to date" could say otherwise.
+	repo_git_dir
+	acquire_lock
+	check_marker
 
 	# Without a terminal the question cannot be asked: --yes is required.
 	if [ "$yes" != true ] && [ ! -t 0 ]; then
 		fail "without a terminal, pass --yes to update"
 	fi
 
-	# An update that did not finish — a power loss between the merge and the end of `up` — is
-	# reported before anything else, the "Already up to date" included.
-	check_unfinished_update
-
 	if [ -z "$tag" ]; then
-		# The two reasons of a failure say it: the origin is not a GitHub repository, or
-		# GitHub could not be reached. The origin address is never printed: it may hold a
-		# token.
+		# The two reasons of a failure say it. The origin address is never printed: a token.
 		local release_rc=0
 		tag="$(latest_release_tag)" || release_rc=$?
 		if [ "$release_rc" -ne 0 ]; then
@@ -418,7 +422,7 @@ main() {
 	fi
 
 	current="$(package_version)" || fail "could not read the version from package.json"
-	local ordering
+	local ordering spec merge_ok
 	ordering="$(version_cmp "$tag" "$current")"
 	if [ "$ordering" = 0 ]; then
 		printf 'Already up to date: %s.\n' "$tag"
@@ -428,20 +432,14 @@ main() {
 		fail "$tag is not newer than the installed version ($current)"
 	fi
 
-	# Tracked files changed: the merge would mix them with the update. Untracked files are fine:
-	# git itself refuses to overwrite them.
+	# Tracked files changed: the merge would mix them with the update. Untracked files are fine.
 	if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 		fail "there are uncommitted changes; commit or discard them first"
 	fi
 
-	acquire_lock
-
 	# The tag must be local to be checked and merged: fetch it — even when it exists here, a tag
-	# can be moved on origin — and, by tag following, the release tags in between. When git
-	# refuses because the tag changed, stop with its message.
+	# can be moved on origin. When git refuses because it changed, stop with its message.
 	fetch_tag "$tag" || fail "could not fetch $tag from origin"
-	# HEAD must be an ancestor of the tag: the update takes the repository to the tag without
-	# losing commits of its own, or of another branch.
 	git merge-base --is-ancestor HEAD "$tag" ||
 		fail "HEAD is not an ancestor of $tag: it has commits of its own, or is on another branch"
 
@@ -454,52 +452,54 @@ main() {
 	run_backup
 
 	old_sha="$(git rev-parse HEAD)"
-	# The merge is the point of no return: from here on, any failure or signal goes back. QUIT
-	# and PIPE too, as INT: a closed output or a Ctrl-\ must not leave the update half done.
-	trap 'rollback "the update was interrupted" 130' INT
-	trap 'rollback "the update was interrupted" 143' TERM
-	trap 'rollback "the update was interrupted" 129' HUP
-	trap 'rollback "the update was interrupted" 131' QUIT
-	trap 'rollback "the update was interrupted" 141' PIPE
-	# The old commit and the target tag, in the lock dir, before the merge: if the machine goes
-	# down between here and the end of `up`, the next run finds them and says the last update
-	# did not finish, instead of "Already up to date" with the old service running.
-	printf '%s' "$old_sha" >"$lockdir/old-sha"
-	printf '%s' "$tag" >"$lockdir/target-tag"
-	# The merge runs apart, where the terminal's signals do not reach, and its output goes to
-	# the log: printed when it fails.
-	: >"$update_log"
-	if ! run_detached "$update_log" git merge --ff-only --no-overwrite-ignore "$tag"; then
-		# A merge can fail half way: git writes the files, then cannot move the ref — a stale
-		# lock on it, for example. The tree is not the old version any more, and saying
+	record_running_image
+	# The log of the commands that run apart, with umask 077: its content is the machine's.
+	(umask 077; : >"$update_log")
+	save_old_image
+	# The marker of the swap, written just before the merge: the next run finds it if the machine
+	# goes down or the update is killed from here to the end of `up`.
+	write_marker || fail "could not record the update; nothing was changed"
+	# The merge is the point of no return: while it runs apart, the traps only record the signal.
+	signal_caught=""
+	signal_code=0
+	for spec in "INT:130" "TERM:143" "HUP:129" "QUIT:131" "PIPE:141"; do
+		trap "signal_caught=${spec%%:*}; signal_code=${spec##*:}" "${spec%%:*}"
+	done
+	merge_ok=false
+	if run_detached "$update_log" git merge --ff-only --no-overwrite-ignore "$tag"; then
+		merge_ok=true
+	fi
+	# The merge has ended: from here on — foreground commands — a signal starts the way back.
+	for spec in "INT:130" "TERM:143" "HUP:129" "QUIT:131" "PIPE:141"; do
+		trap "rollback \"the update was interrupted\" ${spec##*:}" "${spec%%:*}"
+	done
+	take_signal
+	if [ "$merge_ok" != true ]; then
+		# A merge can fail half way: git writes the files, then cannot move the ref. Saying
 		# "nothing was changed" then would be a lie.
-		if [ "$(git rev-parse HEAD)" = "$old_sha" ] &&
-			[ -z "$(git status --porcelain --untracked-files=no)" ]; then
+		if tree_is "$old_sha"; then
 			fail "the merge to $tag failed; nothing was changed"
 		fi
-		printf 'update: the merge to %s failed with the files half updated.\n' "$tag" >&2
-		printf 'update: The tree was clean before the update. Do it by hand:\n' >&2
-		printf '  git reset --hard %s\n' "$old_sha" >&2
-		printf '  docker compose up -d --build --wait --wait-timeout 180\n' >&2
+		printf 'update: the merge to %s failed with the files half updated.\nupdate: The tree was clean before the update. Do it by hand:\nupdate:   git reset --hard %s\nupdate:   docker compose up -d --build --wait --wait-timeout 180\n' \
+			"$tag" "$old_sha" >&2
 		print_backup
 		exit 1
 	fi
 
-	record_running_image
-
-	build_started=true
 	docker compose build || rollback "the build failed" 1
 
 	up_started=true
-	# The wait is bounded: a version that crashes at boot restarts for ever (restart:
-	# unless-stopped) and the wait could never end, so the way back would never run.
+	# The wait is bounded: a version that crashes at boot restarts for ever, the wait never ends.
 	docker compose up -d --wait --wait-timeout 180 ||
 		rollback "bringing the new version up failed" 1
 
-	printf 'Updated to %s.\n' "$tag"
-	if [ -n "$backup_list" ]; then
-		printf 'Backup: %s\n' "$backup_list"
-	fi
+	# The update succeeded: the signals are ignored until the end, the marker goes away, the old
+	# image loses its second name — a failed removal is no error — and no failed message stops it.
+	trap '' INT TERM HUP QUIT PIPE
+	rm -f "$marker"
+	[ "$saved_image" = true ] && docker rmi "$saved_image_name" >/dev/null 2>&1 || :
+	printf 'Updated to %s.\n' "$tag" || :
+	[ -n "$backup_list" ] && printf 'Backup: %s\n' "$backup_list" || :
 }
 
 main "$@"; exit $?
