@@ -157,13 +157,24 @@ new_settings() {
 # The releases between the installed version and the tag, oldest first: the tags reachable from
 # the tag but not from HEAD, sorted by version. Their notes come from the annotated tags — text
 # from the network: control characters other than newline and tab are removed, so an escape
-# sequence cannot reach the terminal.
+# sequence cannot reach the terminal. The C1 controls too (U+0080 to U+009F, in UTF-8 the bytes
+# C2 80 to C2 9F): some terminals obey U+009B as an escape sequence. They go as the whole
+# two-byte sequences, never as the single bytes, which are UTF-8 continuations of accented
+# letters and dashes: those stay.
 show_releases() {
 	local t raw contents title body
+	# The pattern of the C1 sequences, as bytes: the shell's printf writes them (\302 is C2),
+	# and awk removes every match of it, in the C locale, so the range is bytewise.
+	local c1
+	c1="$(printf '\302[\200-\237]')"
 	while IFS= read -r t; do
 		if [ -z "$t" ]; then continue; fi
 		raw="$(git tag -l --format='%(contents)' "$t")"
-		contents="$(printf '%s\n' "$raw" | LC_ALL=C tr -d '\001-\010\013-\037\177')"
+		contents="$(
+			printf '%s\n' "$raw" |
+				LC_ALL=C tr -d '\001-\010\013-\037\177' |
+				LC_ALL=C awk -v c1="$c1" '{ gsub(c1, ""); print }'
+		)"
 		if [ -z "$contents" ]; then
 			printf '\n%s\n' "$t"
 			continue
@@ -230,13 +241,13 @@ rollback() { # $1 = what failed, $2 = the exit code: goes back to the old versio
 		printf 'update: %s. Going back failed; do it by hand:\n' "$what" >&2
 		printf '  git reset --keep %s\n' "$old_sha" >&2
 		if [ "$up_started" = true ]; then
-			printf '  docker compose up -d --build --wait\n' >&2
+			printf '  docker compose up -d --build --wait --wait-timeout 180\n' >&2
 		fi
 		exit 1
 	fi
-	if [ "$up_started" = true ] && ! docker compose up -d --build --wait; then
+	if [ "$up_started" = true ] && ! docker compose up -d --build --wait --wait-timeout 180; then
 		printf 'update: %s. The code is back, but the service is not up. Do it by hand:\n' "$what" >&2
-		printf '  docker compose up -d --build --wait\n' >&2
+		printf '  docker compose up -d --build --wait --wait-timeout 180\n' >&2
 		exit 1
 	fi
 	printf 'update: %s. The previous version is back.\n' "$what" >&2
@@ -318,7 +329,10 @@ main() {
 	docker compose build || rollback "the build failed" 1
 
 	up_started=true
-	docker compose up -d --wait || rollback "bringing the new version up failed" 1
+	# The wait is bounded: a version that crashes at boot restarts for ever (restart:
+	# unless-stopped) and the wait could never end, so the way back would never run.
+	docker compose up -d --wait --wait-timeout 180 ||
+		rollback "bringing the new version up failed" 1
 
 	printf 'Updated to %s.\n' "$tag"
 	if [ -n "$backup_list" ]; then

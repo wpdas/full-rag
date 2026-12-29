@@ -96,8 +96,13 @@ done
 if [ -n "$out" ]; then echo snapshot >"$out"; else echo '{"result":{"name":"s1"}}'; fi
 `;
 
-/** The notes of the second release hold escape sequences: text from the network. */
-const ESCAPE_NOTES = "Notes with \u001b[31mred\u001b[0m, \u0007bell and \rcarriage return.";
+/**
+ * The notes of the second release hold escape sequences and C1 controls — text from the network —
+ * beside accented letters and a dash, which must stay.
+ */
+const ESCAPE_NOTES =
+	"Notes with \u001b[31mred\u001b[0m, \u0007bell and \rcarriage return, " +
+	"\u009bCSI and \u0085NEL. café — naïve stay.";
 
 function git(cwd: string, ...args: string[]): string {
 	const result = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -258,9 +263,9 @@ describe("the update script", () => {
 			result.output.indexOf("Fast-forward"),
 		);
 		expect(dockerArgs().indexOf("compose build")).toBeLessThan(
-			dockerArgs().indexOf("compose up -d --wait"),
+			dockerArgs().indexOf("compose up -d --wait --wait-timeout 180"),
 		);
-		expect(dockerArgs()).toContain("compose up -d --wait\n");
+		expect(dockerArgs()).toContain("compose up -d --wait --wait-timeout 180\n");
 		// The success, with the backup paths.
 		expect(result.output).toContain("Updated to v0.3.0.");
 		const backupLine = result.output.split("\n").find((line) => line.startsWith("Backup: ")) ?? "";
@@ -466,10 +471,28 @@ describe("the update script", () => {
 		expect(result.output).toContain("bringing the new version up failed");
 		expect(result.output).toContain("The previous version is back.");
 		expect(head()).toBe(before);
-		expect(dockerArgs()).toContain("compose up -d --wait\n");
+		// Both the update's wait and the way back's wait are bounded: a version that crashes at
+		// boot restarts for ever, and the wait could never end.
+		expect(dockerArgs()).toContain("compose up -d --wait --wait-timeout 180\n");
 		// The way back brings the old service up again.
-		expect(dockerArgs()).toContain("compose up -d --build --wait\n");
+		expect(dockerArgs()).toContain("compose up -d --build --wait --wait-timeout 180\n");
 		noLock();
+	});
+
+	it("names the bounded wait in the commands printed to do it by hand", async () => {
+		setup();
+		// The build succeeds but dirties a tracked file, and the up fails: the way back cannot
+		// `git reset --keep` either, so it prints the commands to do it by hand.
+		writeFileSync(join(state, "dirty-tree-on-build"), "");
+		writeFileSync(join(state, "up-fails"), "");
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("Going back failed");
+		expect(result.output).toContain(`git reset --keep ${before}`);
+		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180");
+		// HEAD is still at the new version: the way back failed.
+		expect(head()).not.toBe(before);
 	});
 
 	it("says the commands to do it by hand when going back fails", async () => {
@@ -507,13 +530,18 @@ describe("the update script", () => {
 		setup();
 		const result = await update(["v0.3.0", "--yes"]);
 		expect(result.code).toBe(0);
-		// The notes of v0.2.0 hold escape sequences; none of them reaches the terminal.
+		// The notes of v0.2.0 hold escape sequences and C1 controls; none of them reaches the
+		// terminal, and the accented letters and the dash of the notes stay.
 		expect(result.output).toContain("Second release");
 		expect(result.output).toContain("[31mred");
-		expect(result.output).toContain("bell and carriage return.");
+		expect(result.output).toContain("bell and carriage return,");
+		expect(result.output).toContain("CSI and NEL. café — naïve stay.");
 		const control = [...result.output].filter((character) => {
 			const code = character.codePointAt(0) ?? 0;
-			return (code < 32 || code === 127) && code !== 9 && code !== 10;
+			// The ASCII controls and the C1 block (U+0080 to U+009F), beyond newline and tab.
+			return (
+				(code < 32 || code === 127 || (code >= 128 && code <= 159)) && code !== 9 && code !== 10
+			);
 		});
 		expect(control).toEqual([]);
 	});

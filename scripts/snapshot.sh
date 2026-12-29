@@ -45,6 +45,10 @@ backup() {
 # snapshot with the same date. Without the API, or without a keys file, it says so; the documents
 # are still backed up. With --strict, only a missing keys file is fine: the API not running, or
 # the file not readable, fails the backup.
+#
+# The function is called as `backup_keys ... || exit 1`, and that context turns `set -e` off
+# inside it: a failed chmod or mv would go unnoticed and it would say "Saved". Every step that
+# must succeed ends the script itself, loudly, in both modes.
 backup_keys() {
 	local out="$1" rc=0
 	docker compose exec -T rag-api node dist/cli/main.js keys export >"$out.part" 2>/dev/null || rc=$?
@@ -54,8 +58,16 @@ backup_keys() {
 				rm -f "$out.part"
 				echo "There is no keys file: the keys were not backed up." >&2
 			else
-				chmod 600 "$out.part"
-				mv "$out.part" "$out"
+				if ! chmod 600 "$out.part"; then
+					rm -f "$out.part"
+					echo "The keys file could not be made private." >&2
+					exit 1
+				fi
+				if ! mv "$out.part" "$out"; then
+					rm -f "$out.part"
+					echo "The keys file could not be saved: $out" >&2
+					exit 1
+				fi
 				echo "Saved $out"
 			fi
 			;;
