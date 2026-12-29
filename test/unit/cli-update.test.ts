@@ -2273,13 +2273,12 @@ describe("the update check and its cache", () => {
 		);
 		// The check reads the cache — the old time — and waits inside the read.
 		const running = runCheck(at, "check_for_update");
-		// What the other session writes when it finishes: the time of its attempt and the
-		// tag it found. The time is thirty seconds ago: recent enough to wait a day — and
-		// never in the future of the check's now, which it caught before waiting inside the
-		// read: a second boundary crossed in between would make a now-time future, and a
-		// future time counts as never.
+		// What the other session writes when it finishes: the time of its attempt and the tag it
+		// found. A second later than this check's first look at the clock, on purpose: against
+		// that old time the attempt would look like the future, and count as never.
 		await waitUntil(() => existsSync(join(state, "sed-read-done")), "the check to read the cache");
-		writeFileSync(cacheFile(at), `${Math.floor(Date.now() / 1000) - 30}\nv0.5.0\n`);
+		await new Promise((resolve) => setTimeout(resolve, 1100));
+		writeFileSync(cacheFile(at), `${Math.floor(Date.now() / 1000)}\nv0.5.0\n`);
 		const result = await running;
 		expect(result.code).toBe(0);
 		// The time read again, with the lock held, is the other check's — recent: this one

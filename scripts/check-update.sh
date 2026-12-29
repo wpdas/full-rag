@@ -237,7 +237,9 @@ check_for_update() { # the check itself: never fails, never waits longer than cu
 		mkdir "$lock" 2>/dev/null || return 0
 	fi
 	# The lock is held: the time is read again — another check may have finished since the
-	# first read and recorded its attempt, and then this one must not ask twice.
+	# first read and recorded its attempt, and then this one must not ask twice. The clock is
+	# read again too: against the old time, that attempt would look like the future.
+	now="$(date +%s)"
 	last="$(last_attempt_seconds "$file" "$now")"
 	if [ "$((now - last))" -lt 86400 ]; then
 		rmdir "$lock" 2>/dev/null || true

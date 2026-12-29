@@ -38,9 +38,14 @@ let gitBefore: Record<string, string>;
  * cache, its lock, the takeover and the temp writes — before and after every test.
  */
 const gitUpdateEntries = (): Record<string, string> => {
-	const gitDir = join(repo, ".git");
 	const entries: Record<string, string> = {};
-	if (!existsSync(gitDir)) return entries;
+	// Asked of git, not `.git`: in a linked worktree that is a file.
+	const git = spawnSync("git", ["rev-parse", "--absolute-git-dir"], {
+		cwd: repo,
+		encoding: "utf8",
+	});
+	const gitDir = (git.stdout ?? "").trim();
+	if (git.status !== 0 || !existsSync(gitDir)) return entries;
 	for (const name of readdirSync(gitDir)) {
 		if (!name.startsWith("fullrag-update")) continue;
 		const path = join(gitDir, name);
