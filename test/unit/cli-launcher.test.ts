@@ -337,6 +337,29 @@ describe("the launcher", () => {
 		expect(readdirSync(join(state, "devshm"))).toHaveLength(0);
 	});
 
+	it("keeps the code of an interrupted program when the handoff is claimed but empty", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		writeFileSync(join(state, "keys"), "");
+		const result = await runLauncher(["keys", "create"], {
+			stdin: "\n",
+			env: { FULLRAG_TEST_PROGRAM_EXIT: "130" },
+		});
+		// The session ends on 130; a 1 would show the menu again.
+		expect(result.code).toBe(130);
+		expect(result.stdout).toContain("A new key may exist");
+	});
+
+	it("says nothing of a new key when the read fails after a command that creates none", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		touch("running");
+		touch("read-fails");
+		const result = await runLauncher(["keys", "list"], { stdin: "" });
+		expect(result.code).toBe(0);
+		expect(result.stdout + result.stderr).not.toContain("may exist");
+	});
+
 	it("says the key could not be read, keeps the handoff and exits 1 when reading fails", async () => {
 		writeTool("docker", FAKE_DOCKER);
 		writeTool("pbcopy", fakeClipboard("clipboard"));

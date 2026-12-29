@@ -106,11 +106,12 @@ if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; th
 	# program before it shows it again — TERM and HUP show it here; only on a terminal, where
 	# a cursor is.
 	session_signal() {
+		# A closed terminal refuses the writes: the code of the signal must go on anyway.
 		if [ "$paused" = true ]; then
-			printf '\n'
+			printf '\n' 2>/dev/null || true
 		fi
 		if [ "$2" = true ] && [ -t 1 ]; then
-			printf '\033[?25h'
+			printf '\033[?25h' 2>/dev/null || true
 		fi
 		exit "$1"
 	}
@@ -643,6 +644,8 @@ read_status=0
 handoff_state="$(docker compose exec -T rag-api </dev/null sh -c 'if [ ! -e "$1" ]; then printf missing; elif [ ! -s "$1" ]; then printf empty; else cat "$1"; fi' sh "$handoff")" ||
 	read_status=$?
 if [ "$read_status" != 0 ]; then
+	# A command that creates no key loses nothing here: only its own code matters.
+	if [ "$may_create_key" != true ]; then exit "$status"; fi
 	echo "The new key could not be read: it may exist and was not delivered. 'fullrag keys list' shows its name. If it was a new key, revoke it with \`fullrag keys revoke <name>\` and create another. If it was a rotation, run \`fullrag keys rotate <name> --cancel\`: the old key still works." >&2
 	exit 1
 fi
@@ -658,8 +661,11 @@ missing)
 empty)
 	# Claimed, not written: the key may exist and its name is unknown — the general warning,
 	# with the guide of how to replace it. The empty file holds nothing: it goes away.
+	# The code of the program goes on, so an interrupt still ends the session; a success that
+	# delivered nothing is a failure.
 	cleanup
 	report_undelivered
+	if [ "$status" != 0 ]; then exit "$status"; fi
 	exit 1
 	;;
 esac
@@ -765,12 +771,8 @@ deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
 		key_list+=("$key")
 	done < <(printf '%s\n' "$keys")
 	count=${#names[@]}
-	# Every key starts undelivered: its copy, or showing it with `s`, takes its name out of
-	# the list. An interrupt or the end of the input names what is left.
-	undelivered=()
-	if [ "$count" -gt 0 ]; then
-		undelivered=("${names[@]}")
-	fi
+	# Every key is in the undelivered list since the handoff was read: its copy, or showing it
+	# with `s`, takes its name out. An interrupt or the end of the input names what is left.
 	i=0
 	while [ "$i" -lt "$count" ]; do
 		name="${names[$i]}"

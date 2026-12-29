@@ -56,7 +56,8 @@ launcher reads and removes it. If the write fails after the keys exist, the prog
 it created — revoking the pair in one change, or cancelling the rotation — and leaves alone a record
 another change owns; if that fails too it names them and says what to do — for a rotation, only
 `--cancel`: the new value was never delivered, and finishing the rotation would cut the only key the
-application uses. If the launcher cannot read the file at all, it keeps it and says the key may
+application uses. When no key was stored the program removes the file, so a file that is there but
+empty means that a key may exist, and the launcher says so. If the launcher cannot read the file at all, it keeps it and says the key may
 exist: `fullrag keys list` shows its name. If it was a new key, revoke it with
 `fullrag keys revoke <name>` and create another; if it was a rotation, run
 `fullrag keys rotate <name> --cancel`: the old key still works.

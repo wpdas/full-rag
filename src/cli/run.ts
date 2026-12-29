@@ -362,9 +362,11 @@ async function keysCreate(args: readonly string[], deps: CliDeps): Promise<numbe
 	// The names are checked against the limit before anything is created.
 	base = await resolveBaseName(base, access, deps);
 
-	// The handoff file is claimed before the first change: if it cannot be opened, nothing
-	// changes, and if the write fails once the keys exist, this call takes them back.
-	const claimed = handoff !== undefined ? await claimHandoff(handoff) : undefined;
+	// The handoff file is claimed right before the change: if it cannot be opened, nothing
+	// changes, and if the write fails once the keys exist, this call takes them back. It is
+	// never held during a question: Ctrl+C there ends the program at once, and the claim left
+	// behind would make the launcher warn of a key that was never created.
+	let claimed: FileHandle | undefined;
 	// Whether the keys reached the handoff file: after that, the claim stays whatever
 	// happens — the keys are in the file, for the launcher to read.
 	let written = false;
@@ -377,6 +379,7 @@ async function keysCreate(args: readonly string[], deps: CliDeps): Promise<numbe
 							{ name: `${base}-index`, tenants, access: "write" as KeyAccess },
 						]
 					: [{ name: base, tenants, access }];
+			if (handoff !== undefined) claimed = await claimHandoff(handoff);
 			try {
 				const created = await deps.store.create(requests);
 				const names = created.map(({ name }) => name).join(", ");
@@ -431,6 +434,10 @@ async function keysCreate(args: readonly string[], deps: CliDeps): Promise<numbe
 				// A taken name explains itself and, in a terminal, asks for another one.
 				if (error instanceof KeyStoreError && error.code === "name_taken" && deps.io.interactive) {
 					say(deps.io, `${error.message}\n`);
+					if (claimed !== undefined && handoff !== undefined) {
+						await releaseClaim(claimed, handoff);
+						claimed = undefined;
+					}
 					// The new base goes through the same check of the limit: one over it explains
 					// itself and asks again, instead of failing the create.
 					base = await resolveBaseName(await askName(deps), access, deps);

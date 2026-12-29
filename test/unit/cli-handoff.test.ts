@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -244,6 +244,27 @@ describe("the claim of the handoff file", () => {
 		expect(h.stderr()).toContain("Cancelled");
 		expect((await h.store.list()).map((view) => view.name)).toEqual(["tenant-a-search"]);
 		expect(existsSync(join(h.dir, "handoff"))).toBe(false);
+	});
+
+	it("holds no claim during the question for another name, where Ctrl+C ends the program at once", async () => {
+		h = await harness({ interactive: true, lines: ["other"] });
+		const handoff = join(h.dir, "handoff");
+		h.deps.env.FULLRAG_HANDOFF = handoff;
+		await h.store.create([{ name: "tenant-a-search", tenants: ["tenant-a"], access: "read" }]);
+		const claimed: boolean[] = [];
+		const line = h.deps.io.line;
+		h.deps.io.line = async (...args) => {
+			claimed.push(existsSync(handoff));
+			return line(...args);
+		};
+		const code = await runCli(
+			["keys", "create", "--tenant", "tenant-a", "--access", "read"],
+			h.deps,
+		);
+		expect(code).toBe(0);
+		expect(claimed).toEqual([false]);
+		// The claim is taken again for the new name, and the key is delivered.
+		expect(readFileSync(handoff, "utf8")).toMatch(/^other\S*\tfrag_/);
 	});
 
 	it("removes the claim when the store refuses the rotation", async () => {
