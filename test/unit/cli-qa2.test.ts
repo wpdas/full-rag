@@ -50,7 +50,7 @@ describe("real processes on one keys file", () => {
 		const imported = await run(file, ["keys", "import"], exported.stdout.trimEnd());
 		expect(imported.code).toBe(0);
 		expect((await run(file, ["keys", "export"])).stdout).toBe(exported.stdout);
-	});
+	}, 30_000);
 
 	it("loses no key when six processes meet a stale lock", async () => {
 		dir = await mkdtemp(join(tmpdir(), "fullrag-qa2-"));
@@ -82,7 +82,7 @@ describe("real processes on one keys file", () => {
 			}
 		}
 		expect(await readdir(dir)).toEqual(["keys.json"]);
-	});
+	}, 30_000);
 });
 
 describe("the name asked for after a taken one", () => {

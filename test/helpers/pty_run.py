@@ -18,7 +18,7 @@ import time
 
 spec = json.load(sys.stdin)
 master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, spec.get("cols", 80), 0, 0))
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", spec.get("rows", 40), spec.get("cols", 80), 0, 0))
 
 
 def take_terminal():

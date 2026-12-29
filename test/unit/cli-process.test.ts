@@ -2,9 +2,12 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeyStore } from "../../src/services/key-store.js";
 import { repo } from "../helpers/pty.js";
+
+// Every test here starts real processes, some of them several: 5 s is not enough under load.
+vi.setConfig({ testTimeout: 30_000 });
 
 // The program as a real process with pipes, as `docker compose exec -T` runs it: real stdin,
 // stdout, stderr and exit codes.

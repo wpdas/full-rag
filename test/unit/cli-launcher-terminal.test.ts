@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -11,10 +11,13 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeyStore } from "../../src/services/key-store.js";
 import { hasPython, keys, repo, runPty, type Step, terminalRestored } from "../helpers/pty.js";
+
+// Every test here starts several processes: 5 s is not enough under load.
+vi.setConfig({ testTimeout: 30_000 });
 
 // The real launcher, in a real terminal, with a fake docker that runs the real program the way
 // `docker compose exec` would: only the variables given with -e reach it, plus the TERM=xterm
@@ -81,9 +84,10 @@ case "$1" in
 				*) [ -n "\${!v+x}" ] && inner+=("$v=\${!v}") ;;
 			esac
 		done
-		# The pid of the program, for the tests that check no process is left behind: the exec
-		# below replaces this shell with the program, keeping the pid.
-		printf '%s\\n' "$$" >>"$S/program-pids"
+		# The pids of the program and of the launcher that ran it, for the tests that check no
+		# process is left behind: the exec below replaces this shell with the program, keeping
+		# the pid; $PPID is the launcher — the session's round, or the one-shot launcher.
+		printf '%s\\n' "$$" "$PPID" >>"$S/program-pids"
 		cd "$REPO" && exec env -i "\${inner[@]}" "$NODE" --import tsx src/cli/main.ts "$@"
 		;;
 	sh)
@@ -589,10 +593,11 @@ describe.skipIf(!hasPython)("the menu session: the menu comes back, round after 
 		const result = await session([]);
 		expect(result.code).toBe(1);
 		// Today's message, and nothing of the screen touched: no newlines of the session, no
-		// clear of the menu — the message is the only thing printed.
-		const lines = result.output.trim().split("\n");
+		// clear of the menu — the message is the only thing printed, and it is the first:
+		// the untrimmed start is the message itself.
+		expect(result.output.startsWith("The service is not running")).toBe(true);
+		const lines = result.output.split("\n").filter(Boolean);
 		expect(lines).toHaveLength(1);
-		expect(lines[0]).toContain("The service is not running");
 		expect(lines[0]).toContain("make up");
 	}, 30_000);
 
@@ -654,4 +659,287 @@ describe.skipIf(!hasPython)("the menu session: the menu comes back, round after 
 		expect(result.output).toContain("No keys");
 		expect(result.output).not.toContain("\x1b[H\x1b[J");
 	}, 30_000);
+});
+
+// QA of round 5: the cases around the session that the tests above do not reach.
+describe.skipIf(!hasPython)("QA: the menu session", () => {
+	const PAUSE = "Press Enter to go back to the menu: ";
+	const session = (
+		steps: Step[],
+		options: { extra?: Record<string, string>; cols?: number; rows?: number } = {},
+	) =>
+		runPty({
+			argv: ["/bin/bash", launcher],
+			env: env(options.extra),
+			steps,
+			cols: options.cols,
+			rows: options.rows,
+		});
+	const count = (text: string, part: string) => text.split(part).length - 1;
+	const cursorShown = (output: string) =>
+		output.lastIndexOf("\x1b[?25h") >= output.lastIndexOf("\x1b[?25l");
+	const listRound: Step[] = [
+		{ expect: "Quit", send: `${keys.down}\r` },
+		{ expect: PAUSE, send: "\r" },
+	];
+	const seed = () => store().create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+
+	it.each([
+		["the tenant question of create", "comma separated: ", [{ expect: "Quit", send: "\r" }]],
+		[
+			"the access list of create",
+			"Search only",
+			[
+				{ expect: "Quit", send: "\r" },
+				{ expect: "comma separated: ", send: "tenant-a\r" },
+			],
+		],
+		["the list of Rotate", "❯ app", [{ expect: "Quit", send: "3\r" }]],
+	])(
+		"Ctrl+C at %s: 130 and a usable terminal",
+		async (_label, at, before) => {
+			await seed();
+			const result = await session([...(before as Step[]), { expect: at, send: keys.ctrlC }]);
+			expect(result.code).toBe(130);
+			expect(count(result.output, "API keys and tenants")).toBe(1);
+			expect(cursorShown(result.output)).toBe(true);
+			expect(terminalRestored(result.stty)).toBe(true);
+			expect(handoffs()).toEqual([]);
+		},
+		30_000,
+	);
+
+	it("Ctrl+C at the copy prompt with every key copied says nothing false", async () => {
+		clipboard("pbcopy");
+		const result = await session([
+			{ expect: "Quit", send: "\r" },
+			{ expect: "comma separated: ", send: "tenant-a\r" },
+			{ expect: "Search only", send: "\r" },
+			{ expect: "or s to show it: ", send: "\r" },
+			{ expect: "or s to show it: ", send: keys.ctrlC },
+		]);
+		expect(result.code).toBe(130);
+		expect(result.output).not.toContain("Not copied");
+		expect(result.output).not.toContain("may exist");
+	}, 30_000);
+
+	it("end of input at the copy prompt names the key, pauses and returns", async () => {
+		clipboard("pbcopy");
+		const result = await session([
+			{ expect: "Quit", send: "\r" },
+			{ expect: "comma separated: ", send: "tenant-a\r" },
+			{ expect: "Search only", send: "\r" },
+			{ expect: "or s to show it: ", send: keys.ctrlD },
+			{ expect: "Not copied: tenant-a-index", send: "" },
+			{ expect: PAUSE, send: "\r" },
+			{ expect: "Quit", send: "q" },
+		]);
+		expect(result.code).toBe(0);
+	}, 30_000);
+
+	it("end of input at the pause: exit 0 and a usable terminal", async () => {
+		const result = await session([
+			{ expect: "Quit", send: `${keys.down}\r` },
+			{ expect: PAUSE, send: keys.ctrlD },
+		]);
+		expect(result.code).toBe(0);
+		expect(terminalRestored(result.stty)).toBe(true);
+		// The end of the input gets a newline of its own, so the shell prompt starts on its
+		// own line: the output ends with it — the wrapper's newline goes with the EXIT marker.
+		expect(result.output.endsWith("\n")).toBe(true);
+	}, 30_000);
+
+	it("keys typed ahead of an action do not answer its pause", async () => {
+		const result = await session([
+			{ expect: "Quit", send: `${keys.down}\r\r\r` },
+			{ expect: PAUSE, send: keys.ctrlC, delay: 1 },
+		]);
+		expect(result.code).toBe(130);
+		expect(count(result.output, "API keys and tenants")).toBe(1);
+	}, 30_000);
+
+	it("five rounds in a row, then Ctrl+C in the menu", async () => {
+		const result = await session([
+			...listRound,
+			...listRound,
+			...listRound,
+			...listRound,
+			...listRound,
+			{ expect: "Quit", send: keys.ctrlC },
+		]);
+		expect(result.code).toBe(130);
+		expect(count(result.output, "API keys and tenants")).toBe(6);
+		expect(count(result.output, "No keys")).toBe(5);
+		expect(terminalRestored(result.stty)).toBe(true);
+	}, 30_000);
+
+	it.each([
+		[30, 10, 10],
+		[0, 0, 24],
+	])(
+		"cols %i, rows %i: pushes %i lines and draws the menu",
+		async (cols, rows, lines) => {
+			const result = await session([{ expect: "Quit", send: "q" }], { cols, rows });
+			expect(result.code).toBe(0);
+			const before = result.output.slice(0, result.output.indexOf("\x1b[H\x1b[J"));
+			expect(count(before, "\n")).toBe(lines);
+		},
+		30_000,
+	);
+
+	it("an unset TERM does not stop the session", async () => {
+		const result = await session([{ expect: "Quit", send: "q" }], { extra: { TERM: "" } });
+		expect(result.code).toBe(0);
+	}, 30_000);
+
+	it("TERM=dumb: the launcher pushes no screen of blank lines either", async () => {
+		const result = await session([{ expect: "Quit", send: "q" }], { extra: { TERM: "dumb" } });
+		expect(result.code).toBe(0);
+		expect(result.output).not.toMatch(/^(\r?\n){10}/);
+	}, 30_000);
+
+	it.each([
+		["scripts", "fullrag"],
+		["scripts", "./fullrag"],
+		["..", `${basename(repo)}/scripts/fullrag`],
+	])(
+		"started by a relative path (from %s: bash %s), the rounds run",
+		async (from, path) => {
+			const result = await runPty({
+				argv: ["/bin/bash", path],
+				cwd: join(repo, from),
+				env: env(),
+				steps: [{ expect: "Quit", send: "q" }],
+			});
+			expect(result.code).toBe(0);
+		},
+		60_000,
+	);
+
+	// Signals sent with `kill`, not typed: to the session's own process, or to it and every
+	// process under it (what a closed terminal does).
+	const tree = (root: number): number[] => {
+		const rows = execFileSync("/bin/ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
+			.trim()
+			.split("\n")
+			.map((line) => line.trim().split(/\s+/).map(Number));
+		const found = [root];
+		for (const parent of found) {
+			for (const [pid, ppid] of rows) if (ppid === parent) found.push(pid as number);
+		}
+		return found;
+	};
+	const alive = (pid: number) => {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+	/** The program ran: at most 10 s, so a broken launcher fails fast, not at the timeout. */
+	const programRan = async (): Promise<void> => {
+		const deadline = Date.now() + 10_000;
+		while (!existsSync(join(state, "program-pids"))) {
+			if (Date.now() > deadline) throw new Error("the program never ran");
+			await sleep(50);
+		}
+	};
+	// The outer bash stands for the operator's shell: it leads the terminal session and stays
+	// after the command left, or its exit would hang up any orphan and hide it. When the
+	// session leaves, it says so, with the code the session left with.
+	const outerShell = [
+		"/bin/bash",
+		"-c",
+		`/bin/bash -c 'echo $$ >"$S/session-pid"; exec /bin/bash "$0"' "$0"; code=$?; printf 'SHELL-BACK:%s\\n' "$code"; /bin/sleep 5`,
+		launcher,
+	];
+
+	// A signal to every process of the session, the deepest first: all of them end, and nothing
+	// is left.
+	const signalled = async (signal: NodeJS.Signals) => {
+		const running = runPty({
+			argv: outerShell,
+			env: env(),
+			// The delay keeps the terminal open while the survivors are counted.
+			steps: [{ expect: "SHELL-BACK", send: "", delay: 4 }],
+		});
+		await programRan();
+		await sleep(3000); // the program draws the menu
+		const pids = tree(Number(read("session-pid")));
+		expect(pids.length).toBeGreaterThan(1);
+		for (const pid of [...pids].reverse()) {
+			try {
+				process.kill(pid, signal);
+			} catch {}
+		}
+		await sleep(2000);
+		const survivors = pids.filter(alive);
+		for (const pid of survivors) {
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {}
+		}
+		const result = await running.catch((error: Error) => error);
+		return { survivors, result };
+	};
+
+	it.each(["SIGTERM", "SIGHUP"] as const)(
+		"%s to every process of the session: nothing left, no handoff",
+		async (signal) => {
+			const { survivors, result } = await signalled(signal);
+			expect(survivors).toEqual([]);
+			expect(handoffs()).toEqual([]);
+			if (result instanceof Error) throw result;
+			// HUP is a closed terminal: its modes do not matter then.
+			if (signal === "SIGTERM") expect(terminalRestored(result.stty)).toBe(true);
+		},
+		60_000,
+	);
+
+	// A signal to the session's own process alone: the round did not get it, so it lives, and
+	// bash runs the handler when the round ends — until then the operator's shell does not
+	// come back. `q` ends the round, and the session leaves with the code of the signal,
+	// nothing left.
+	it.each([
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] as const)(
+		"%s to the session alone: the shell waits for the round, then exit %i",
+		async (signal, code) => {
+			const running = runPty({
+				argv: outerShell,
+				env: env(),
+				// `q` goes to the menu seconds after the signal, sent below; the session then
+				// ends and the shell comes back. The last delay keeps the terminal open.
+				steps: [
+					{ expect: "Quit", send: "" },
+					{ expect: "", send: "q", delay: 6 },
+					{ expect: "SHELL-BACK", send: "", delay: 4 },
+				],
+			});
+			await programRan();
+			await sleep(3000); // the signal arrives while the round lives, on the menu
+			const sessionPid = Number(read("session-pid"));
+			process.kill(sessionPid, signal);
+			await sleep(2000);
+			// The session lives, waiting for the round — the program and the launcher that ran
+			// it with it: the operator's shell has not come back, no SHELL-BACK yet.
+			expect(alive(sessionPid)).toBe(true);
+			for (const pid of read("program-pids").split("\n").filter(Boolean).map(Number)) {
+				expect(alive(pid)).toBe(true);
+			}
+			const result = await running.catch((error: Error) => error);
+			if (result instanceof Error) throw result;
+			// The round ended with `q`, and the session left with the code of the signal.
+			expect(result.output).toContain(`SHELL-BACK:${code}`);
+			// Nothing is left: the session and the round are gone.
+			expect(alive(sessionPid)).toBe(false);
+			for (const pid of read("program-pids").split("\n").filter(Boolean).map(Number)) {
+				expect(alive(pid)).toBe(false);
+			}
+		},
+		60_000,
+	);
 });

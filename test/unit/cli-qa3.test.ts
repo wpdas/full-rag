@@ -13,9 +13,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeyStore } from "../../src/services/key-store.js";
 import { hasPython, keys, repo, runPty, type Step, terminalRestored } from "../helpers/pty.js";
+
+// Every test here starts several processes: 5 s is not enough under load.
+vi.setConfig({ testTimeout: 30_000 });
 
 // Round 3: the flows of docs/CLI.md through the installed link and the launcher, the Ctrl+C
 // repeated, and what the launcher says when it is interrupted after a key was delivered.

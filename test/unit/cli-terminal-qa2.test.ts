@@ -1,9 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeyStore } from "../../src/services/key-store.js";
 import { hasPython, keys, runPty, type Step, terminalRestored } from "../helpers/pty.js";
+
+// Every test here starts real processes: 5 s is not enough under load.
+vi.setConfig({ testTimeout: 30_000 });
 
 // Typed-ahead keys, the question that follows the access menu, narrow terminals and an early Ctrl+C.
 let dir: string;

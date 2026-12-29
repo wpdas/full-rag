@@ -11,6 +11,8 @@ export interface Step {
 	/** Text to wait for, after what the step before waited for. */
 	expect: string;
 	send: string;
+	/** Seconds to wait before sending; 0.25 by default. */
+	delay?: number;
 }
 
 export interface PtyResult {
@@ -36,6 +38,7 @@ export function runPty(options: {
 	env: Record<string, string>;
 	cwd?: string;
 	cols?: number;
+	rows?: number;
 	steps?: Step[];
 }): Promise<PtyResult> {
 	return new Promise((resolveRun, rejectRun) => {
