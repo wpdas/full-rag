@@ -25,17 +25,17 @@ const ENV_KEY = "key-of-the-env-00000";
 const ENV_KEY2 = "key-of-the-env-00001";
 
 describe("keys migrate: what it reads", () => {
-	it("says there is nothing to import when API_KEYS is absent, and writes nothing", async () => {
+	it("says there is nothing to move when API_KEYS is absent, and writes nothing", async () => {
 		const code = await run(["keys", "migrate"]);
 		expect(code).toBe(0);
-		expect(h?.stderr()).toContain("API_KEYS has no keys: there is nothing to import.");
+		expect(h?.stderr()).toContain("API_KEYS has no keys: there is nothing to move.");
 		expect(await h?.store.list()).toEqual([]);
 	});
 
-	it("says there is nothing to import when API_KEYS is empty", async () => {
+	it("says there is nothing to move when API_KEYS is empty", async () => {
 		const code = await run(["keys", "migrate"], { env: { API_KEYS: "" } });
 		expect(code).toBe(0);
-		expect(h?.stderr()).toContain("API_KEYS has no keys: there is nothing to import.");
+		expect(h?.stderr()).toContain("API_KEYS has no keys: there is nothing to move.");
 		expect(await h?.store.list()).toEqual([]);
 	});
 
@@ -82,10 +82,10 @@ describe("keys migrate: moving the keys", () => {
 		expect(text).toContain(hashKey(ENV_KEY));
 		// What to do next: remove API_KEYS from .env and run `make up`; it never edits .env.
 		expect(h?.stderr()).toContain("Moved 1 key.");
-		expect(h?.stderr()).toContain("The applications do not change anything.");
+		expect(h?.stderr()).toContain("The applications keep using the same key.");
 		expect(h?.stderr()).toContain("remove API_KEYS from .env");
 		expect(h?.stderr()).toContain("make up");
-		expect(h?.stderr()).toContain("revoking one of these keys does not stop it");
+		expect(h?.stderr()).toContain("revoking or rotating its key does not stop the old value");
 	});
 
 	it("keeps the key out of the screen in a terminal too", async () => {
@@ -134,7 +134,7 @@ describe("keys migrate: moving the keys", () => {
 		// The second time the hash is stored already: reported, skipped, nothing changes.
 		expect(await runCli(["keys", "migrate", "--yes"], h.deps)).toBe(0);
 		expect(h.stderr()).toContain('.env entry 1 is already stored as "tenant-a-index".');
-		expect(h.stderr()).toContain("Moved 0 keys.");
+		expect(h.stderr()).toContain("No key was moved.");
 		expect((await h.store.list()).map((view) => view.name)).toEqual(["tenant-a-index"]);
 	});
 
@@ -237,6 +237,25 @@ describe("keys migrate: the questions", () => {
 	});
 });
 
+describe("keys migrate: a key typed as a name", () => {
+	it("refuses it without repeating it, and asks again", async () => {
+		const code = await run(["keys", "migrate"], {
+			interactive: true,
+			env: { API_KEYS: `${ENV_KEY}:tenant-a,${ENV_KEY2}:tenant-b` },
+			// The key of the other entry is refused too.
+			lines: [ENV_KEY2, ENV_KEY, "good-name", "", "y"],
+		});
+		expect(code).toBe(0);
+		expect(h?.stderr()).toContain("That is one of the keys, not a name.");
+		expect(h?.stderr()).not.toContain(ENV_KEY);
+		expect(h?.stderr()).not.toContain(ENV_KEY2);
+		expect((await h?.store.list())?.map((view) => view.name)).toEqual([
+			"good-name",
+			"tenant-b-index",
+		]);
+	});
+});
+
 describe("keys migrate: the entry with *", () => {
 	it("explains, warns the list takes effect at once, and skips it on an empty answer", async () => {
 		const code = await run(["keys", "migrate"], {
@@ -253,10 +272,25 @@ describe("keys migrate: the entry with *", () => {
 		expect(h?.stderr()).toContain("stops working right away");
 		// Skipped: named at the end, with what happens when API_KEYS is removed.
 		expect(h?.stderr()).toContain(
-			".env entry 1 was skipped: it stops working when API_KEYS is removed.",
+			"Not moved: .env entry 1. It works only while it is in API_KEYS: keep it there",
 		);
-		expect(h?.stderr()).toContain("Moved 0 keys.");
+		expect(h?.stderr()).toContain("No key was moved.");
+		// Following the end of the message never cuts the key that was left out.
+		expect(h?.stderr()).not.toMatch(/remove/i);
+		// The list of tenants is never complete, and says so even when no other key names one.
+		expect(h?.stderr()).toContain("A tenant used only through this key is not listed anywhere");
 		expect(await h?.store.list()).toEqual([]);
+	});
+
+	it("says what the key lost, and the way back, when a list took the place of the *", async () => {
+		const code = await run(["keys", "migrate"], {
+			interactive: true,
+			env: { API_KEYS: `${ENV_KEY}:*` },
+			lines: ["tenant-a, tenant-b", "", "y"],
+		});
+		expect(code).toBe(0);
+		expect(h?.stderr()).toContain('"tenant-a-index" now reaches only tenant-a, tenant-b.');
+		expect(h?.stderr()).toContain("fullrag keys revoke tenant-a-index");
 	});
 
 	it("suggests the tenants known to the service as plain text, not as a default", async () => {
@@ -269,9 +303,9 @@ describe("keys migrate: the entry with *", () => {
 		});
 		const code = await runCli(["keys", "migrate"], h.deps);
 		expect(code).toBe(0);
-		expect(h.stderr()).toContain("Tenants known to the service: tenant-known");
+		expect(h.stderr()).toContain("Tenants named by the other keys: tenant-known");
 		expect(h.stderr()).toContain(
-			".env entry 1 was skipped: it stops working when API_KEYS is removed.",
+			"Not moved: .env entry 1. It works only while it is in API_KEYS: keep it there",
 		);
 		expect((await h.store.list()).map((view) => view.name)).toEqual(["tenant-known-index"]);
 	});
@@ -311,8 +345,10 @@ describe("keys migrate: the entry with *", () => {
 		expect(code).toBe(0);
 		expect(h.stderr()).toContain("Moved 1 key.");
 		expect(h.stderr()).toContain(
-			".env entry 2 was skipped: it stops working when API_KEYS is removed.",
+			"Not moved: .env entry 2. It works only while it is in API_KEYS: keep it there",
 		);
+		expect(h.stderr()).toContain("Now remove the other entries from API_KEYS");
+		expect(h.stderr()).not.toContain("remove API_KEYS");
 		expect((await h.store.list()).map((view) => view.name)).toEqual(["tenant-a-index"]);
 	});
 });

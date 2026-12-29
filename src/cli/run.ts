@@ -188,7 +188,7 @@ it twice changes nothing. An entry with "*" asks for the list of tenants, becaus
 names its tenants; an empty answer skips it. The suggested names come from the first tenant, as
 \`keys create\` makes them; a terminal asks for each one, and Enter takes the suggestion. --yes
 takes the suggested names and refuses an entry with "*" — that entry needs a terminal. At the end
-it says what to do next: remove API_KEYS from .env and run \`make up\`. It never edits .env.
+it says which entries can leave API_KEYS in .env, followed by \`make up\`. It never edits .env.
 `;
 		}
 		if (second === "rotate") {
@@ -878,6 +878,7 @@ async function askMigrateName(
 	deps: CliDeps,
 	suggestion: string,
 	taken: ReadonlySet<string>,
+	keyHashes: ReadonlySet<string>,
 ): Promise<string> {
 	for (;;) {
 		say(deps.io, `Name [${suggestion}]: `);
@@ -885,6 +886,11 @@ async function askMigrateName(
 		if (line === null) throw new ExpectedFailure("Cancelled.");
 		const typed = line.trim();
 		const name = typed === "" ? suggestion : typed;
+		// A key pasted by mistake would be kept in clear, as a name. The answer never repeats it.
+		if (keyHashes.has(hashKey(name))) {
+			say(deps.io, "That is one of the keys, not a name. Type a name for it.\n");
+			continue;
+		}
 		if (!TENANT_ID_PATTERN.test(name)) {
 			say(deps.io, `Invalid name "${name}".\n`);
 			continue;
@@ -913,9 +919,11 @@ async function askStarTenants(
 		deps.io,
 		"The list takes effect at once: while the key is in API_KEYS and in the file, the stored one wins — a tenant left out stops working right away.\n",
 	);
-	if (known.length > 0) {
-		say(deps.io, `Tenants known to the service: ${known.join(", ")}\n`);
-	}
+	// The service cannot know these: a tenant reached only through "*" is named nowhere.
+	say(
+		deps.io,
+		`${known.length > 0 ? `Tenants named by the other keys: ${known.join(", ")}. ` : ""}A tenant used only through this key is not listed anywhere: check the applications that use it.\n`,
+	);
 	for (;;) {
 		say(deps.io, `Tenant id(s), comma separated — empty skips ${entryName}: `);
 		const line = await deps.io.line();
@@ -934,18 +942,45 @@ async function askStarTenants(
 	}
 }
 
-/** The end of a successful migrate: what to do next — it never edits .env — and the entries
- * skipped without being stored: they work only through API_KEYS, so they stop working when it
- * is removed. */
-function migrateDone(deps: CliDeps, moved: number, skipped: readonly string[]): number {
-	const plural = moved === 1 ? "key" : "keys";
+/** The end of a migrate: what to do next — it never edits .env. An entry left out works only
+ * while it is in API_KEYS, so with one of them the message never says to remove the setting: the
+ * operator who follows it would cut an application that is running. `total` is the number of
+ * entries in API_KEYS. */
+function migrateDone(
+	deps: CliDeps,
+	total: number,
+	moved: number,
+	skipped: readonly string[],
+	narrowed: readonly { name: string; tenants: readonly string[] }[] = [],
+): number {
+	if (moved > 0) {
+		say(
+			deps.io,
+			`Moved ${moved} ${moved === 1 ? "key" : "keys"}. The applications keep using the same ${moved === 1 ? "key" : "keys"}.\n`,
+		);
+	} else {
+		say(deps.io, "No key was moved.\n");
+	}
+	for (const { name, tenants } of narrowed) {
+		say(
+			deps.io,
+			`"${name}" now reaches only ${tenants.join(", ")}. If an application lost a tenant, \`fullrag keys revoke ${name}\` brings "*" back while the key is still in API_KEYS.\n`,
+		);
+	}
+	if (skipped.length > 0) {
+		say(
+			deps.io,
+			`Not moved: ${skipped.join(", ")}. It works only while it is in API_KEYS: keep it there until no application uses it.\n`,
+		);
+		if (skipped.length === total) return 0;
+		say(deps.io, "Now remove the other entries from API_KEYS in .env and run `make up`.\n");
+	} else {
+		say(deps.io, "Now remove API_KEYS from .env and run `make up`.\n");
+	}
 	say(
 		deps.io,
-		`Moved ${moved} ${plural}. The applications do not change anything. Now remove API_KEYS from .env and run \`make up\`: until then, revoking one of these keys does not stop it.\n`,
+		"Until an entry leaves API_KEYS, revoking or rotating its key does not stop the old value.\n",
 	);
-	for (const entryName of skipped) {
-		say(deps.io, `${entryName} was skipped: it stops working when API_KEYS is removed.\n`);
-	}
 	return 0;
 }
 
@@ -964,10 +999,10 @@ async function keysMigrate(args: readonly string[], deps: CliDeps): Promise<numb
 	const yes = flags.has("yes");
 
 	// The keys the running service has: the program runs inside the container, so API_KEYS is
-	// what the service itself reads. Absent or empty: there is nothing to import.
+	// what the service itself reads. Absent or empty: there is nothing to move.
 	const raw = deps.env.API_KEYS;
 	if (raw === undefined || raw === "") {
-		say(deps.io, "API_KEYS has no keys: there is nothing to import.\n");
+		say(deps.io, "API_KEYS has no keys: there is nothing to move.\n");
 		return 0;
 	}
 	let apiKeys: ApiKey[];
@@ -989,7 +1024,7 @@ async function keysMigrate(args: readonly string[], deps: CliDeps): Promise<numb
 		}
 	}
 	const toMove = candidates.filter((candidate) => candidate.storedAs === undefined);
-	if (toMove.length === 0) return migrateDone(deps, 0, []);
+	if (toMove.length === 0) return migrateDone(deps, candidates.length, 0, []);
 
 	// The questions need a terminal; --yes answers them with the suggestions.
 	if (!deps.io.interactive && !yes) {
@@ -1010,7 +1045,9 @@ async function keysMigrate(args: readonly string[], deps: CliDeps): Promise<numb
 
 	// The names taken: the ones of the store and the ones chosen in this run.
 	const taken = new Set(records.map((record) => record.name));
+	const keyHashes = new Set(candidates.map((candidate) => candidate.hash));
 	const chosen: MigrateKeyRequest[] = [];
+	const narrowed: { name: string; tenants: string[] }[] = [];
 	const skipped: string[] = [];
 	for (const candidate of toMove) {
 		const { apiKey, entryName } = candidate;
@@ -1037,13 +1074,14 @@ async function keysMigrate(args: readonly string[], deps: CliDeps): Promise<numb
 				`The suggested name "${suggestion}" for ${entryName} is over the limit of ${NAME_MAX} characters: run \`fullrag keys migrate\` without --yes to choose a name.`,
 			);
 		}
-		const name = yes ? suggestion : await askMigrateName(deps, suggestion, taken);
+		const name = yes ? suggestion : await askMigrateName(deps, suggestion, taken, keyHashes);
 		taken.add(name);
 		chosen.push({ name, tenants, access: apiKey.access, hash: candidate.hash });
+		if (apiKey.tenants === "*") narrowed.push({ name, tenants });
 	}
 	if (chosen.length === 0) {
 		// Every entry with "*" was skipped: nothing to move, nothing stored.
-		return migrateDone(deps, 0, skipped);
+		return migrateDone(deps, candidates.length, 0, skipped);
 	}
 
 	// The summary and one confirmation, the default no, as revoke. --yes skips it.
@@ -1067,7 +1105,7 @@ async function keysMigrate(args: readonly string[], deps: CliDeps): Promise<numb
 
 	// One change: all of them, or none. The hashes go in; the keys never leave this program.
 	await deps.store.migrateKeys(chosen);
-	return migrateDone(deps, chosen.length, skipped);
+	return migrateDone(deps, candidates.length, chosen.length, skipped, narrowed);
 }
 
 /** Hidden: the backup writes the keys file out through it. A missing file is no keys: empty. */
@@ -1209,7 +1247,7 @@ const MENU_ITEMS = [
  * key the store does not keep (hasKeysToMigrate). */
 const MOVE_KEYS_ITEM: MenuChoice = {
 	label: "Move the keys of .env",
-	description: "import the keys of API_KEYS into the file",
+	description: "keep the same keys, stored as hashes",
 };
 
 /** An address the round may offer: `http://localhost:<port>/admin` or `http://<ipv4>:<port>/admin`.

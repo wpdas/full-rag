@@ -173,7 +173,8 @@ JSON file (`KEYS_FILE`, `data/keys.json` by default) that keeps only SHA-256 has
 leak of the file does not leak a key. `API_KEYS` still works — with one warning at the boot, with the
 number of entries at most, never a key, a tenant or a name — and will be removed in a future version:
 `fullrag keys migrate` moves the keys set there into the file, in one change, the applications changing
-nothing. Unsalted SHA-256 is enough: the keys have 256 random bits. One
+nothing. Unsalted SHA-256 is enough for the keys `fullrag` makes, which have 256 random bits; a short
+key written by hand could be guessed from its hash, so rotate one after moving it. One
 class, the key store, is the only writer of the file: every change takes a lock (`<file>.lock`, a
 random token inside, retried for 5 s, taken over by rename when older than 30 s — the rename removes
 the lock only while the token read before it is still the one at the lock, putting back any other,
@@ -343,7 +344,8 @@ points come back unordered, so the page is sorted in the store.
 - API keys come from a file of hashes (`KEYS_FILE`), are compared in constant time and are limited to
   tenants. `API_KEYS` in the environment is deprecated and will be removed; `fullrag keys migrate`
   moves those keys into the file, and an entry with `*` names its tenants in the move. The file keeps
-  only SHA-256 hashes, never keys, and is written with mode 0600; a leak of it does not leak a key.
+  only SHA-256 hashes, never keys, and is written with mode 0600; a leak of it does not leak a
+  key made by `fullrag`.
   A key with `*` reaches all of them and is meant for administration — the file never lists `*`.
   A key may be read-only (`key:tenants:read` in `API_KEYS`, `access: "read"` in the file): it may
   search and list, and every write is refused with `read_only_key` before the body is read.

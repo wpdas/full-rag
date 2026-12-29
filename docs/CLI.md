@@ -150,16 +150,18 @@ this is how its keys move before a future version removes it.
 An entry whose hash is stored already is reported as `already stored as "<name>"` and skipped, so
 running it twice changes nothing. An entry with `*` asks for the list of tenants — a stored key
 names its tenants, and the list takes effect at once: while the key is in `API_KEYS` and in the
-file, the stored one wins, so a tenant left out stops working right away. An empty answer skips
-the entry, and the end names it: it stops working when `API_KEYS` is removed. The suggested names
+file, the stored one wins, so a tenant left out stops working right away. The command cannot list the
+tenants used only through that key: check the applications first. `fullrag keys revoke <name>` brings
+the `*` back while the key is still in `API_KEYS`. An empty answer skips the entry, which then works
+only while it stays in `API_KEYS`. The suggested names
 come from the first tenant, as `keys create` makes them, made unique with `-2`, `-3`; a terminal
 asks for each one, and Enter takes the suggestion. `--yes` takes the suggested names and refuses an
 entry with `*` — it needs a terminal then.
 
 No key is delivered: there is nothing to copy, and the launcher says nothing of a new key. At the
-end the command says what to do next: remove `API_KEYS` from `.env` and run `make up` — until
-then, revoking one of the moved keys does not stop it, because `API_KEYS` still grants it. It
-never edits `.env`.
+end the command says what to do next: remove `API_KEYS` from `.env`, or only the entries that were
+moved when one was skipped, and run `make up`. Until then, revoking or rotating a moved key does not
+stop its old value, because `API_KEYS` still grants it. It never edits `.env`.
 
 The menu offers **Move the keys of .env** after **List keys**, and only when `API_KEYS` has a
 valid key whose hash the store does not keep.
