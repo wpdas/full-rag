@@ -76,6 +76,10 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
 
 - [x] **`fullrag` command** ([#17](https://github.com/wpdas/full-rag/issues/17)): create, list, rotate and revoke API keys, and list the tenants, on the
   machine that runs the service. No editing of `.env` and no restart; the keys are stored as hashes
+- [x] **Import the keys of `API_KEYS`, and deprecate it** ([#26](https://github.com/wpdas/full-rag/issues/26)):
+  `fullrag keys migrate` moves the keys set in `API_KEYS` into the file of hashes — the same keys, the
+  same tenants and access, in one change, and the applications change nothing — and the service warns
+  at the boot that `API_KEYS` is deprecated. Removing `API_KEYS` is a later, breaking change
 
 ## Next: admin panel
 

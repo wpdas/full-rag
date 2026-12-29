@@ -168,9 +168,13 @@ before the body is read. Unknown keys share one counter (`invalid`) so they cann
 use up the budget of a valid key. The hooks are added to the whole `/v1` scope, not to each route, so
 a new route cannot be left without a limit.
 
-**API keys may also live in a file of hashes.** Besides `API_KEYS`, the service reads the keys from a
+**API keys live in a file of hashes; `API_KEYS` is deprecated.** The service reads the keys from a
 JSON file (`KEYS_FILE`, `data/keys.json` by default) that keeps only SHA-256 hashes, never the keys: a
-leak of the file does not leak a key. Unsalted SHA-256 is enough: the keys have 256 random bits. One
+leak of the file does not leak a key. `API_KEYS` still works — with one warning at the boot, with the
+number of entries at most, never a key, a tenant or a name — and will be removed in a future version:
+`fullrag keys migrate` moves the keys set there into the file, in one change, the applications changing
+nothing. Unsalted SHA-256 is enough for the keys `fullrag` makes, which have 256 random bits; a short
+key written by hand could be guessed from its hash, so rotate one after moving it. One
 class, the key store, is the only writer of the file: every change takes a lock (`<file>.lock`, a
 random token inside, retried for 5 s, taken over by rename when older than 30 s — the rename removes
 the lock only while the token read before it is still the one at the lock, putting back any other,
@@ -214,12 +218,14 @@ or a log — and is copied to the clipboard (`pbcopy`, `wl-copy`, `xclip`, `xsel
 sequence over SSH) without being shown; `s` shows
 it if the copy failed, and keys interrupted before being copied are named with how to replace them.
 `--show` prints the keys as `name<TAB>key` lines instead, which is required when there is no terminal.
-The keys commands read only the keys file and `API_KEYS`, never Qdrant or the rest of the
-configuration; `tenants list` counts documents through Qdrant and still shows the tenants with `?` if
-it fails. `make backup` also saves the keys file, and `make restore-keys` puts one back through the
-hidden `keys import` / `keys export`, run with `docker compose run` so it works while the service
-restarts, validated and written with the lock and rename of the key store. The full reference is in
-[CLI.md](CLI.md).
+`keys migrate` moves the keys of `API_KEYS` into the file — it delivers no key, so there is no
+handoff and the launcher says nothing of a new key — and the menu offers it only when `API_KEYS` has
+a key the store does not keep. The keys commands read only the keys file and `API_KEYS`, never Qdrant
+or the rest of the configuration; `tenants list` counts documents through Qdrant and still shows the
+tenants with `?` if it fails. `make backup` also saves the keys file, and `make restore-keys` puts
+one back through the hidden `keys import` / `keys export`, run with `docker compose run` so it works
+while the service restarts, validated and written with the lock and rename of the key store. The
+full reference is in [CLI.md](CLI.md).
 
 **The service updates itself from the host, and the menu offers it.** `fullrag update` is one script
 of functions, `scripts/update.sh`, shared with the launcher through `scripts/check-update.sh`: it
@@ -335,13 +341,15 @@ points come back unordered, so the page is sorted in the store.
 
 ## Security
 
-- API keys come from the environment or from a file of hashes (`KEYS_FILE`), are compared in constant
-  time and are limited to tenants. The file keeps only SHA-256 hashes, never keys, and is written with
-  mode 0600; a leak of it does not leak a key. A key with `*` reaches all of them and is meant for
-  administration — the file never lists `*`. A key may be read-only (`key:tenants:read` in `API_KEYS`,
-  `access: "read"` in the file): it may search and list, and every write is refused with
-  `read_only_key` before the body is read. Rotating a key lets the old value work until the rotation
-  is finished.
+- API keys come from a file of hashes (`KEYS_FILE`), are compared in constant time and are limited to
+  tenants. `API_KEYS` in the environment is deprecated and will be removed; `fullrag keys migrate`
+  moves those keys into the file, and an entry with `*` names its tenants in the move. The file keeps
+  only SHA-256 hashes, never keys, and is written with mode 0600; a leak of it does not leak a
+  key made by `fullrag`.
+  A key with `*` reaches all of them and is meant for administration — the file never lists `*`.
+  A key may be read-only (`key:tenants:read` in `API_KEYS`, `access: "read"` in the file): it may
+  search and list, and every write is refused with `read_only_key` before the body is read.
+  Rotating a key lets the old value work until the rotation is finished.
 - The panel is off by default, and it does not keep `/admin` out of the public proxies and tunnels:
   whoever runs the service must publish only `/v1`, `/health` and, if they wish, `/llms.txt` —
   optional and safe to publish; to offer it publicly, add it to the paths the proxy or tunnel

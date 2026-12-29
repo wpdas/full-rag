@@ -273,5 +273,14 @@ export async function buildApp({
 			"No API key is set: every /v1 call is answered with 401. Create one with `fullrag keys create`.",
 		);
 	}
+	// API_KEYS is deprecated: the keys of the file are the way going forward, and
+	// `fullrag keys migrate` moves the keys in. One warning at the boot, with the number of
+	// entries at most — never a key, a tenant or a name.
+	if (config.API_KEYS.length > 0) {
+		const entries = config.API_KEYS.length;
+		app.log.warn(
+			`API_KEYS is deprecated and will be removed in a future version: ${entries} ${entries === 1 ? "entry" : "entries"} set. Move the keys with \`fullrag keys migrate\`.`,
+		);
+	}
 	return app;
 }

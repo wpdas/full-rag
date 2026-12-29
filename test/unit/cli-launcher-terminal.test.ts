@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { KeyStore } from "../../src/services/key-store.js";
+import { hashKey, KeyStore } from "../../src/services/key-store.js";
 import { hasPython, keys, repo, runPty, type Step, terminalRestored } from "../helpers/pty.js";
 
 // Every test here starts several processes: 5 s is not enough under load.
@@ -111,6 +111,10 @@ case "$1" in
 	node)
 		shift; shift # node dist/cli/main.js
 		inner=(PATH=/usr/bin:/bin "KEYS_FILE=$S/keys.json")
+		# The container's own environment carries API_KEYS — Compose reads .env — and the
+		# program reads what the running service has: the fake passes it from the launcher's
+		# environment, which the tests set. The launcher itself never passes it as an argument.
+		[ -n "\${API_KEYS:-}" ] && inner+=("API_KEYS=$API_KEYS")
 		[ "$tty" = 1 ] && inner+=(TERM=xterm)
 		for v in "\${vars[@]}"; do
 			case "$v" in
@@ -1560,5 +1564,103 @@ fi`,
 		expect(result.output).not.toContain("plain HTTP");
 		// The menu was drawn in both rounds.
 		expect(result.output.split("API keys and tenants").length - 1).toBe(2);
+	}, 30_000);
+});
+
+// Task #26: `keys migrate` moves the keys of API_KEYS into the file. The fake docker passes
+// API_KEYS to the program, as the container's environment carries it, and runs the real program.
+describe.skipIf(!hasPython)("the launcher moves the keys of API_KEYS", () => {
+	const ENV_KEY = "key-of-the-env-00000";
+	// The env is built per test: `bin` and `state` are made in beforeEach, after the describe
+	// body was read — an env() at this level would have no PATH and no S, and the launcher
+	// would find the real docker of the machine instead of the fake.
+	const withKeys = () => env({ API_KEYS: `${ENV_KEY}:tenant-a` });
+
+	it("imports from the menu: the item shows, the questions run, the key is stored", async () => {
+		const result = await runPty({
+			argv: ["/bin/bash", launcher],
+			env: withKeys(),
+			steps: [
+				// The menu offers the Move item after List keys: down past List keys, Enter
+				// chooses the Move item.
+				{ expect: "❯ Create keys", send: `${keys.down}${keys.down}\r` },
+				// The name question: Enter takes the suggestion.
+				{ expect: "Name [tenant-a-index]: ", send: "\r" },
+				// The confirmation: yes.
+				{ expect: "[y/N]", send: "y\r" },
+				// The migration ended in success: the session pauses, the menu comes back.
+				{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+				{ expect: "Quit", send: "q" },
+			],
+		});
+		expect(result.code).toBe(0);
+		// The key is stored under the suggested name, as its hash; the key itself is nowhere:
+		// not on the screen, not in the arguments the launcher gave the program.
+		expect(await isKeyOf(ENV_KEY, "tenant-a-index")).toBe(true);
+		expect(result.output).not.toContain(ENV_KEY);
+		expect(read("docker-args")).not.toContain(ENV_KEY);
+		expect(handoffs()).toEqual([]);
+		// The end says what to do next.
+		expect(result.output).toContain("Moved 1 key.");
+		expect(result.output).toContain("remove API_KEYS from .env");
+	}, 30_000);
+
+	it("the menu hides the item when the key is stored already", async () => {
+		// The key is in the file before the session: the menu has nothing to move.
+		await store().migrateKeys([
+			{
+				name: "tenant-a-index",
+				hash: hashKey(ENV_KEY),
+				tenants: ["tenant-a"],
+				access: "write",
+			},
+		]);
+		const result = await runPty({
+			argv: ["/bin/bash", launcher],
+			env: withKeys(),
+			steps: [{ expect: "Quit", send: "q" }],
+		});
+		expect(result.code).toBe(0);
+		expect(result.output).toContain("❯ Create keys");
+		expect(result.output).not.toContain("Move the keys of .env");
+	}, 30_000);
+
+	it("leaves no warning of a new key when Ctrl+C ends a question of keys migrate", async () => {
+		const result = await runPty({
+			argv: ["/bin/bash", launcher, "keys", "migrate"],
+			env: withKeys(),
+			steps: [{ expect: "Name [tenant-a-index]: ", send: keys.ctrlC }],
+		});
+		// The program leaves with the code of the signal. The launcher says nothing of keys:
+		// migrate delivers no key — there is no handoff — so a new key cannot exist.
+		expect(result.code).toBe(130);
+		expect(result.output).not.toContain("may exist");
+		expect(result.output).not.toContain("Not copied");
+		expect(result.output).not.toContain(ENV_KEY);
+		expect(await store().list()).toEqual([]);
+		expect(handoffs()).toEqual([]);
+		expect(terminalRestored(result.stty)).toBe(true);
+	}, 30_000);
+
+	it("stores nothing when Ctrl+C ends a question of the menu item, and the terminal is usable", async () => {
+		// The fake docker shares the terminal with the launcher, so its trap fires too and warns
+		// of a possible new key; in real Docker the program gets the Ctrl+C and nothing is said.
+		// What this test keeps true is the rest:
+		// the program leaves with the code of the signal, nothing is stored, and the terminal
+		// comes back usable.
+		const result = await runPty({
+			argv: ["/bin/bash", launcher],
+			env: withKeys(),
+			steps: [
+				{ expect: "❯ Create keys", send: `${keys.down}${keys.down}\r` },
+				{ expect: "Name [tenant-a-index]: ", send: keys.ctrlC },
+			],
+		});
+		expect(result.code).toBe(130);
+		expect(result.output).not.toContain("Not copied");
+		expect(result.output).not.toContain(ENV_KEY);
+		expect(await store().list()).toEqual([]);
+		expect(handoffs()).toEqual([]);
+		expect(terminalRestored(result.stty)).toBe(true);
 	}, 30_000);
 });

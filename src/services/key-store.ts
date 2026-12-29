@@ -47,8 +47,21 @@ export interface NewKeyRequest {
 	access: KeyAccess;
 }
 
+/**
+ * What one migrated key is asked for: the name, the hash of the key — never the key itself,
+ * which stays with the caller — the tenants and the access. The id and the date the store makes
+ * itself. Used by the `fullrag keys migrate` command, which moves the keys of API_KEYS in.
+ */
+export interface MigrateKeyRequest {
+	name: string;
+	hash: string;
+	tenants: string[];
+	access: KeyAccess;
+}
+
 export type KeyStoreErrorCode =
 	| "name_taken"
+	| "hash_taken"
 	| "not_found"
 	| "rotation_pending"
 	| "not_rotating"
@@ -243,6 +256,44 @@ export class KeyStore {
 				created.push({ name: entry.name, key });
 			}
 			return { records: [...records, ...added], value: created };
+		});
+	}
+
+	/**
+	 * Moves keys into the file in ONE change: all of them, or none — the `fullrag keys migrate`
+	 * command, which brings in the keys of API_KEYS. It takes the hash of each key, never the
+	 * key: the clear key stays with the caller, for as short as possible. The entries are
+	 * validated the way a create validates its requests; a name taken, or a hash already in the
+	 * file — the current hash or the previous one of any record — is an error, checked again
+	 * under the lock, with the file read again, so a concurrent change cannot slip one in.
+	 */
+	async migrateKeys(requests: MigrateKeyRequest[]): Promise<void> {
+		await this.change((records) => {
+			const names = new Set(records.map((record) => record.name));
+			const hashes = new Set<string>();
+			for (const record of records) {
+				hashes.add(record.hash);
+				if (record.previous_hash !== undefined) hashes.add(record.previous_hash);
+			}
+			const added: StoredKeyRecord[] = [];
+			for (const request of requests) {
+				const entry = parseMigratedEntry(request);
+				if (names.has(entry.name)) {
+					throw new KeyStoreError("name_taken", `The name "${entry.name}" is already taken.`);
+				}
+				// The key is stored once: the same hash under another name would be ambiguous,
+				// and the message names neither the hash nor the key — only that it is there.
+				if (hashes.has(entry.hash)) {
+					throw new KeyStoreError(
+						"hash_taken",
+						"The key is already in the file, under another name.",
+					);
+				}
+				names.add(entry.name);
+				hashes.add(entry.hash);
+				added.push(entry);
+			}
+			return { records: [...records, ...added], value: undefined };
 		});
 	}
 
@@ -597,6 +648,24 @@ function parseNewEntry(request: NewKeyRequest, key: string): StoredKeyRecord {
 	if (!result.success) {
 		// The caller gave a bad name, tenant or access: a plain error, like the config gives.
 		throw new Error(`The new key is not valid: ${zodDetail(result.error)}`);
+	}
+	return result.data;
+}
+
+/** The record of a migrated key: the hash is the one given — never the key, which the store
+ * never sees — and the input is validated the way a create validates its request. The detail of
+ * a failure names the rule, never a value, so a hash cannot reach a message. */
+function parseMigratedEntry(request: MigrateKeyRequest): StoredKeyRecord {
+	const result = keyEntry.safeParse({
+		id: randomUUID(),
+		name: request.name,
+		hash: request.hash,
+		tenants: request.tenants,
+		access: request.access,
+		created_at: new Date().toISOString(),
+	});
+	if (!result.success) {
+		throw new Error(`The key to migrate is not valid: ${zodDetail(result.error)}`);
 	}
 	return result.data;
 }
