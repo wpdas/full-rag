@@ -197,7 +197,11 @@ the program with `docker compose exec`, so the machine needs only Docker. `fullr
 terminal is a session: the launcher loops, each round running itself again as a child process, so
 the one-shot path — the service check, the handoff, the traps, the delivery — is fresh every round
 and the parent holds no key; the menu round answers reserved exit codes for the quit and for the
-way back, and Ctrl+C ends the session only after the child has said what it has to say. A new key
+way back, and Ctrl+C ends the session only after the child has said what it has to say. The menu also
+offers **Open the admin panel** in a session: the launcher reads the binding the container really
+publishes with one `docker inspect` — never `.env` — the program validates and lists the addresses
+this machine can open, and choosing one answers a reserved exit code the round uses to open the
+address in a browser; the admin key is never read, printed or put in the address. A new key
 never appears on the screen or in a log: the launcher passes the program a random handoff file in
 the container's `/dev/shm`, the program claims it before its first change — a failure there creates
 nothing — and writes `name<TAB>key` lines there with mode 0600; if the write fails afterwards the

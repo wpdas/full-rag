@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadConfig, parseApiKeys } from "../../src/config.js";
+import { loadConfig, parseApiKeys, readFlag } from "../../src/config.js";
 
 const KEY = "0123456789abcdef";
 const OTHER = "fedcba9876543210";
@@ -209,5 +209,36 @@ describe("the admin panel setting", () => {
 		} catch (error) {
 			expect(String(error)).not.toContain(over);
 		}
+	});
+});
+
+// The `fullrag` menu reads ENABLE_ADMIN without loading the whole configuration, through this one
+// reading — the rule the schema's `flag` also uses, so the two never differ.
+describe("readFlag, the boolean reading the menu shares with the schema", () => {
+	it('reads only "true" as on', () => {
+		expect(readFlag("true", false)).toBe(true);
+		expect(readFlag("true", true)).toBe(true);
+		expect(readFlag("false", false)).toBe(false);
+		expect(readFlag("false", true)).toBe(false);
+	});
+	it("falls back when the value is absent or empty", () => {
+		expect(readFlag(undefined, false)).toBe(false);
+		expect(readFlag("", false)).toBe(false);
+		expect(readFlag(undefined, true)).toBe(true);
+		expect(readFlag("", true)).toBe(true);
+	});
+	it("reads anything else as off — the schema refuses it at the boot", () => {
+		expect(readFlag("yes", false)).toBe(false);
+		expect(readFlag("1", false)).toBe(false);
+		expect(readFlag("TRUE", false)).toBe(false);
+	});
+	it("agrees with the schema on ENABLE_ADMIN", () => {
+		expect(loadConfig({ ...env, ENABLE_ADMIN: "true", ADMIN_KEY }).ENABLE_ADMIN).toBe(
+			readFlag("true", false),
+		);
+		expect(loadConfig({ ...env }).ENABLE_ADMIN).toBe(readFlag(undefined, false));
+		expect(loadConfig({ ...env, ENABLE_ADMIN: "false" }).ENABLE_ADMIN).toBe(
+			readFlag("false", false),
+		);
 	});
 });

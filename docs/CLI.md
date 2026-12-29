@@ -84,6 +84,21 @@ cleared before the title, and what was on the screen before the session goes to 
 never erased. `fullrag <command>`, and `fullrag` without a terminal, do not change: one action, the
 same output and the same exit codes.
 
+### Opening the admin panel
+
+In a session the menu offers **Open the admin panel**. The launcher reads the address the running
+container really publishes — with one `docker inspect` of its port, never `API_BIND` or `PORT` from
+`.env`, which may have changed since — and the program lists the addresses this machine can open:
+localhost, and each private IPv4 of the machine when the port is published on every interface.
+Choosing one prints the address and opens it in the browser: `open` on macOS; on Linux, `xdg-open`
+when there is a display, run in the background with every descriptor on `/dev/null` so the menu never
+waits. Over SSH, or without an opener, it prints the address and opens nothing; localhost over SSH
+opens only on the machine that runs the service. An
+address that is not localhost is plain http — the admin key crosses the network unencrypted —
+described in the list and the warning repeated after the address. With the panel off it says to set
+`ENABLE_ADMIN=true` and `ADMIN_KEY` in `.env` and run `make up`; when the service publishes no address
+this machine can open, it says so. The admin key is never read, printed or put in the address.
+
 ### `keys create`
 
 ```bash
