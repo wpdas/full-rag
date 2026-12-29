@@ -184,6 +184,111 @@ describe("admin panel api client", () => {
 		]);
 	});
 
+	it("maps the keys to the names of TypeScript, with no key in sight", async () => {
+		const { calls } = stubFetch(() =>
+			jsonResponse({
+				keys: [
+					{
+						name: ".env entry 1",
+						tenants: ["support-bot"],
+						access: "write",
+						origin: "env",
+						rotating: false,
+						created_at: null,
+					},
+					{
+						name: "app-help-index",
+						tenants: "*",
+						access: "write",
+						origin: "file",
+						rotating: true,
+						created_at: "2026-12-29T12:00:00.000Z",
+					},
+					{
+						name: "docs-site-search",
+						tenants: ["docs-site", "support-bot"],
+						access: "read",
+						origin: "file",
+						rotating: false,
+						created_at: "2026-12-28T00:00:00.000Z",
+					},
+				],
+			}),
+		);
+		const api = createApiClient();
+		expect(await api.listKeys()).toEqual([
+			{
+				name: ".env entry 1",
+				tenants: ["support-bot"],
+				access: "write",
+				origin: "env",
+				rotating: false,
+				createdAt: null,
+			},
+			{
+				name: "app-help-index",
+				tenants: "*",
+				access: "write",
+				origin: "file",
+				rotating: true,
+				createdAt: "2026-12-29T12:00:00.000Z",
+			},
+			{
+				name: "docs-site-search",
+				tenants: ["docs-site", "support-bot"],
+				access: "read",
+				origin: "file",
+				rotating: false,
+				createdAt: "2026-12-28T00:00:00.000Z",
+			},
+		]);
+		// A read of the session, like the others: the route and the method, exact.
+		expect(calls[0]?.url).toBe("/admin/api/keys");
+		expect(calls[0]?.init?.method).toBe("GET");
+	});
+
+	it("refuses a key whose field is not the shape the API promises", async () => {
+		// One field off the shape at a time: each is a bad answer, not a crash further on.
+		const base = {
+			name: "k",
+			tenants: ["t"],
+			access: "write",
+			origin: "file",
+			rotating: false,
+			created_at: null,
+		};
+		const offShape = [
+			{ ...base, tenants: "no" },
+			{ ...base, access: "superuser" },
+			{ ...base, origin: "database" },
+			{ ...base, rotating: "yes" },
+			{ ...base, created_at: 5 },
+			{ ...base, name: 7 },
+			{ ...base, tenants: [5] },
+		];
+		for (const key of offShape) {
+			stubFetch(() => jsonResponse({ keys: [key] }));
+			const error = await thrownError(createApiClient().listKeys());
+			expect(error, JSON.stringify(key)).toMatchObject({ code: "bad_response" });
+		}
+	});
+
+	it("names the two limits of the running configuration, and nothing else of them", async () => {
+		const { calls } = stubFetch(() =>
+			jsonResponse({ max_upload_mb: 7, rate_limit_per_minute: 42, admin_key: "no" }),
+		);
+		const api = createApiClient();
+		expect(await api.getLimits()).toEqual({ maxUploadMb: 7, rateLimitPerMinute: 42 });
+		expect(calls[0]?.url).toBe("/admin/api/limits");
+		expect(calls[0]?.init?.method).toBe("GET");
+	});
+
+	it("refuses a limit that is not a number", async () => {
+		stubFetch(() => jsonResponse({ max_upload_mb: "20", rate_limit_per_minute: 300 }));
+		const error = await thrownError(createApiClient().getLimits());
+		expect(error).toMatchObject({ code: "bad_response" });
+	});
+
 	it("answers a readable error when the answer is not the expected shape", async () => {
 		stubFetch(() => jsonResponse({ tenants: "no" }));
 		const api = createApiClient();

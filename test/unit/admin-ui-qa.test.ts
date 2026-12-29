@@ -393,6 +393,10 @@ describe("pages", () => {
 			await tick();
 			expect(app.text(), hash).toContain("The page address is not valid");
 		}
-		expect(app.calls.filter((c) => c.path !== "/session" && c.path !== "/tenants")).toEqual([]);
+		// The frame reads its own menu data whatever the hash — the session, the tenants and the
+		// count of the keys — and nothing else: a hostile hash turns no request of its own.
+		expect(
+			app.calls.filter((c) => c.path !== "/session" && c.path !== "/tenants" && c.path !== "/keys"),
+		).toEqual([]);
 	});
 });

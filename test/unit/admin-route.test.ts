@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildHash, isEmptyHash, type PanelRoute, parseHash } from "../../admin/src/lib/route.js";
+import {
+	buildHash,
+	isEmptyHash,
+	type PanelRoute,
+	parseHash,
+	routeName,
+	routeTenant,
+} from "../../admin/src/lib/route.js";
 
 const DOC = "3f0c2a9e-51d7-4b7e-9a35-0c6b7f1f2d10";
 
@@ -37,8 +44,8 @@ describe("admin panel hash route", () => {
 
 	it("accepts the whole alphabet of a tenant id, and the limits of it", () => {
 		// The first character and the rest, the longest id the API accepts: 64 characters.
-		expect(parseHash("#/t/0/documents")?.tenant).toBe("0");
-		expect(parseHash("#/t/A-b_c9/documents")?.tenant).toBe("A-b_c9");
+		expect(routeTenant(parseHash("#/t/0/documents"))).toBe("0");
+		expect(routeTenant(parseHash("#/t/A-b_c9/documents"))).toBe("A-b_c9");
 		const longest = "a".repeat(64);
 		expect(parseHash(`#/t/${longest}/search`)).toEqual({ kind: "search", tenant: longest });
 		// The first one over the limit: the API would refuse it, so the route refuses it too.
@@ -127,5 +134,74 @@ describe("admin panel hash route", () => {
 		for (const hash of ["#/t/app-help", "#/garbage", "#/t"]) {
 			expect(isEmptyHash(hash), hash).toBe(false);
 		}
+	});
+});
+
+describe("the routes without a tenant", () => {
+	it("reads the keys page and the sections of the help", () => {
+		expect(parseHash("#/keys")).toEqual({ kind: "keys" });
+		// A trailing slash changes nothing, as in the tenant routes.
+		expect(parseHash("#/keys/")).toEqual({ kind: "keys" });
+		expect(parseHash("#/help")).toEqual({ kind: "help", section: "start" });
+		expect(parseHash("#/help/")).toEqual({ kind: "help", section: "start" });
+		expect(parseHash("#/help/command")).toEqual({ kind: "help", section: "command" });
+		expect(parseHash("#/help/application")).toEqual({ kind: "help", section: "application" });
+		expect(parseHash("#/help/errors")).toEqual({ kind: "help", section: "errors" });
+	});
+
+	it("refuses what is not one of those pages", () => {
+		for (const hash of [
+			"#/keys/extra", // more than the route
+			"#/keys/keys",
+			"#/help/keys", // a section that does not exist
+			"#/help/Start", // the sections are lowercase
+			"#/helpx",
+			"#/key",
+			"#/helpp",
+			"#/t/keys/extra/extra/extra", // the tenant routes keep their own shape
+		]) {
+			expect(parseHash(hash), hash).toBeNull();
+		}
+	});
+
+	it("opens a tenant called keys or help at its own address", () => {
+		// The service pages and the tenants with those names do not mix: `#/t/keys` is a tenant.
+		expect(parseHash("#/t/keys")).toEqual({ kind: "documents", tenant: "keys" });
+		expect(parseHash("#/t/help")).toEqual({ kind: "documents", tenant: "help" });
+		expect(parseHash("#/t/keys/search")).toEqual({ kind: "search", tenant: "keys" });
+		expect(parseHash("#/t/help/documents")).toEqual({ kind: "documents", tenant: "help" });
+	});
+
+	it("writes the hash of those pages, and reads it back", () => {
+		expect(buildHash({ kind: "keys" })).toBe("#/keys");
+		expect(buildHash({ kind: "help", section: "start" })).toBe("#/help");
+		expect(buildHash({ kind: "help", section: "command" })).toBe("#/help/command");
+		expect(buildHash({ kind: "help", section: "application" })).toBe("#/help/application");
+		expect(buildHash({ kind: "help", section: "errors" })).toBe("#/help/errors");
+		const routes: PanelRoute[] = [
+			{ kind: "keys" },
+			{ kind: "help", section: "start" },
+			{ kind: "help", section: "command" },
+			{ kind: "help", section: "application" },
+			{ kind: "help", section: "errors" },
+		];
+		for (const route of routes) {
+			expect(parseHash(buildHash(route)), route.kind).toEqual(route);
+		}
+	});
+
+	it("names the page for the title and the menu summary, and tells the tenant of none", () => {
+		expect(routeName({ kind: "keys" })).toBe("API keys");
+		expect(routeName({ kind: "help", section: "start" })).toBe("Help: start here");
+		expect(routeName({ kind: "help", section: "command" })).toBe("Help: the fullrag command");
+		expect(routeName({ kind: "help", section: "application" })).toBe("Help: from an application");
+		expect(routeName({ kind: "help", section: "errors" })).toBe("Help: errors");
+		expect(routeName({ kind: "documents", tenant: "app-help" })).toBe("app-help");
+		// The pages without a tenant have no tenant for the menu to mark.
+		expect(routeTenant({ kind: "keys" })).toBeNull();
+		expect(routeTenant({ kind: "help", section: "errors" })).toBeNull();
+		expect(routeTenant(null)).toBeNull();
+		expect(routeTenant({ kind: "documents", tenant: "app-help" })).toBe("app-help");
+		expect(routeTenant(parseHash("#/t/keys/search"))).toBe("keys");
 	});
 });

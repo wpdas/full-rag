@@ -1,17 +1,34 @@
 /**
  * The route of the panel, kept in the URL hash: the sections of a tenant
- * (`#/t/<tenant>/documents|search|add`) and the pages of one document
- * (`#/t/<tenant>/d/<doc_id>` and `.../d/<doc_id>/replace`). The hash is the whole state of the
- * page, so the panel keeps its place when it is served or reloaded, and the history of the browser
- * works. Pure module: no DOM, no React, tested with vitest.
+ * (`#/t/<tenant>/documents|search|add`), the pages of one document
+ * (`#/t/<tenant>/d/<doc_id>` and `.../d/<doc_id>/replace`) and the pages without a tenant
+ * (`#/keys` and the sections of the help, `#/help` and `#/help/<section>`). The hash is the whole
+ * state of the page, so the panel keeps its place when it is served or reloaded, and the history of
+ * the browser works. Pure module: no DOM, no React, tested with vitest.
  */
+
+/**
+ * The sections of the help, in the order of the tabs: the `id` is the one of the address
+ * (`#/help` is the start, the others are `#/help/<id>`), the `label` the one the tab shows and the
+ * `title` the one of the page, as the design's.
+ */
+export const HELP_SECTIONS = [
+	{ id: "start", label: "Start here", title: "Help: start here" },
+	{ id: "command", label: "The fullrag command", title: "Help: the fullrag command" },
+	{ id: "application", label: "From an application", title: "Help: from an application" },
+	{ id: "errors", label: "Errors", title: "Help: errors" },
+] as const;
+
+export type HelpSection = (typeof HELP_SECTIONS)[number]["id"];
 
 export type PanelRoute =
 	| { kind: "documents"; tenant: string }
 	| { kind: "search"; tenant: string }
 	| { kind: "add"; tenant: string }
 	| { kind: "document"; tenant: string; docId: string }
-	| { kind: "replace"; tenant: string; docId: string };
+	| { kind: "replace"; tenant: string; docId: string }
+	| { kind: "keys" }
+	| { kind: "help"; section: HelpSection };
 
 /**
  * The same pattern as the API's one (TENANT_ID_PATTERN in src/utils/tenant.ts): a tenant id that
@@ -23,6 +40,27 @@ const TENANT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 /** The shape of a `doc_id`: the API answers with `z.uuid()`, so anything else is refused here. */
 const DOC_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * The pages without a tenant: `#/keys` and the sections of the help. A hash that is not one of
+ * these gives null, and the tenant routes are read below — `#/t/keys` is a tenant called keys, not
+ * the keys page.
+ */
+const SERVICE_HASH = /^#\/(keys|help)(?:\/([^/]+))?\/?$/;
+
+function parseServiceHash(hash: string): PanelRoute | null {
+	const match = SERVICE_HASH.exec(hash);
+	if (match === null) return null;
+	const first = match[1];
+	const second = match[2];
+	if (first === "keys") return second === undefined ? { kind: "keys" } : null;
+	if (first !== "help") return null;
+	if (second === undefined) return { kind: "help", section: "start" };
+	for (const entry of HELP_SECTIONS) {
+		if (entry.id === second) return { kind: "help", section: entry.id };
+	}
+	return null;
+}
+
 const isSection = (value: string): value is "documents" | "search" | "add" =>
 	value === "documents" || value === "search" || value === "add";
 
@@ -31,6 +69,8 @@ const isSection = (value: string): value is "documents" | "search" | "add" =>
  * does not carry a route, or that carries one the API would refuse, gives null.
  */
 export function parseHash(hash: string): PanelRoute | null {
+	const service = parseServiceHash(hash);
+	if (service !== null) return service;
 	const match = /^#\/t\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?(?:\/([^/]+))?\/?$/.exec(hash);
 	if (match === null) return null;
 	const encodedTenant = match[1];
@@ -65,6 +105,10 @@ export function parseHash(hash: string): PanelRoute | null {
 
 /** The hash of a route. Every value is encoded, as every value that goes into a URL. */
 export function buildHash(route: PanelRoute): string {
+	if (route.kind === "keys") return "#/keys";
+	if (route.kind === "help") {
+		return route.section === "start" ? "#/help" : `#/help/${route.section}`;
+	}
 	const base = `#/t/${encodeURIComponent(route.tenant)}`;
 	switch (route.kind) {
 		case "documents":
@@ -78,6 +122,31 @@ export function buildHash(route: PanelRoute): string {
 		case "replace":
 			return `${base}/d/${encodeURIComponent(route.docId)}/replace`;
 	}
+}
+
+/**
+ * The name of the page in the title of the tab and in the summary of the menu: the tenant of a
+ * tenant route, and the page's own name — the design's one — for the pages without a tenant.
+ */
+export function routeName(route: PanelRoute): string {
+	switch (route.kind) {
+		case "keys":
+			return "API keys";
+		case "help": {
+			const entry = HELP_SECTIONS.find((candidate) => candidate.id === route.section);
+			return entry?.title ?? "Help";
+		}
+		default:
+			return route.tenant;
+	}
+}
+
+/**
+ * The tenant of a route, or null for the pages without one: the menu marks no tenant link while
+ * one of those is open.
+ */
+export function routeTenant(route: PanelRoute | null): string | null {
+	return route !== null && "tenant" in route ? route.tenant : null;
 }
 
 /** The hash that carries no route at all: "", "#" or "#/". The panel then opens its first tenant. */

@@ -286,10 +286,12 @@ development). The API reads the folder once at the start and serves the index an
 memory by exact name: a request never becomes a path on disk, and an encoded traversal like
 `..%2f..%2fpackage.json` is only a name the memory does not hold, so it answers the normal 404.
 There is no fallback to index.html: the panel keeps its place in the URL hash — the documents,
-search and add pages of a tenant (`#/t/<tenant>/documents|search|add`) and the pages of one document
-(`#/t/<tenant>/d/<doc_id>` and its `/replace`) — and `/admin/api` keeps its own JSON 404 and 401. Every answer
-of the pages carries a strict CSP — `default-src 'none'`, with script, style, image and connections
-only from the panel itself, and `frame-ancestors 'none'` — plus `nosniff`,
+search and add pages of a tenant (`#/t/<tenant>/documents|search|add`), the pages of one document
+(`#/t/<tenant>/d/<doc_id>` and its `/replace`) and the pages without a tenant: the keys (`#/keys`)
+and the sections of the help (`#/help` and `#/help/<section>`) — and `/admin/api` keeps its own
+JSON 404 and 401. Every answer of the pages carries a strict CSP — `default-src 'none'`, with
+script, style, image and connections only from the panel itself, and `frame-ancestors 'none'` —
+plus `nosniff`,
 `referrer-policy: same-origin` and `x-frame-options: DENY`; the index is `no-cache` and the hashed
 assets are immutable. The folder is a parameter of `buildApp`, resolved from the code by default, so
 it works from `src/` and from `dist/` alike. When it is missing the service still starts and `/admin`
@@ -309,6 +311,17 @@ built field by field from a view that holds no key and no hash, under a strict s
 tenant list it is evaluated per request, so a new key shows without a restart, and a file that
 cannot be read keeps the last good keys. `GET /admin/api/limits` names the upload and the rate
 limits of the running configuration, and nothing else of it.
+
+**The help and the keys pages show what already is, and never duplicate it.** The keys page lists
+the keys in words — "Search only", "Every tenant", "Not recorded" — and creates, rotates and
+revokes stays with the `fullrag` command. The help has four sections, each at its own hash, and a
+test keeps its examples honest: every `fullrag` command it names is compared with the help of the
+command — the program's for the keys and the tenants, the launcher's for the update — and every
+`curl` with the routes and the fields of `/v1`. The copy buttons take the clipboard when it exists —
+over plain http on other addresses it does not — and otherwise select the text and say so through
+the live region of the page, so the readers hear it too. The limits the errors section names come
+from `GET /admin/api/limits`, and without them the text names no number: the panel never invents a
+limit.
 
 **Chunk pages are a range, not a cursor.** An ordered scroll of Qdrant returns no page cursor, and
 the `chunk_index` of a document are consecutive, so `[from, from + limit)` is exactly one page. The
