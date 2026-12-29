@@ -226,6 +226,30 @@ describe.skipIf(!hasPython)("the launcher in a real terminal, with the real prog
 	});
 
 	it.each([
+		["wl-copy", { WAYLAND_DISPLAY: "wayland-0" }, "wl-copy"],
+		["xclip", { DISPLAY: ":0" }, "xclip -selection clipboard"],
+	])(
+		"runs %s in a session of its own, so Ctrl+C at the last prompt leaves the key",
+		async (tool, display, command) => {
+			clipboard(tool);
+			writeFileSync(
+				join(bin, "setsid"),
+				`#!/bin/bash\nprintf '%s\\n' "$*" >>"${join(state, "setsid-args")}"\nexec "$@"\n`,
+				{ mode: 0o755 },
+			);
+			const result = await runPty({
+				argv: ["/bin/bash", launcher, ...create],
+				env: env(display),
+				steps: onePair,
+			});
+			expect(result.code).toBe(0);
+			// One call per key of the pair; the key itself is never an argument.
+			expect(read("setsid-args")).toBe(`${command}\n${command}\n`);
+			expect(await isKeyOf(read(`${tool}-clip`), "tenant-a-index")).toBe(true);
+		},
+	);
+
+	it.each([
 		["SSH_TTY", { SSH_TTY: "/dev/ttys009" }],
 		["no clipboard tool", {}],
 	])("sends OSC 52 to the terminal with %s", async (label, extra) => {

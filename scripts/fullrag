@@ -680,11 +680,22 @@ cleanup
 # captured. It is a path, never the key.
 tty_device="${FULLRAG_TTY:-/dev/tty}"
 
+# On Linux the clipboard has no storage of its own: `wl-copy` and `xclip` stay in the background and
+# serve the key from there. In a session of their own, the Ctrl+C that leaves the last prompt does
+# not reach them, and the key is still there to paste. `xsel` detaches by itself.
+detached() {
+	if command -v setsid >/dev/null 2>&1; then
+		setsid "$@"
+	else
+		"$@"
+	fi
+}
+
 copy_with_tool() { # $1 = the tool, $2 = the key: the key goes in through a pipe, never an argument
 	case "$1" in
 		pbcopy) printf '%s' "$2" | pbcopy ;;
-		wl-copy) printf '%s' "$2" | wl-copy ;;
-		xclip) printf '%s' "$2" | xclip -selection clipboard ;;
+		wl-copy) printf '%s' "$2" | detached wl-copy ;;
+		xclip) printf '%s' "$2" | detached xclip -selection clipboard ;;
 		xsel) printf '%s' "$2" | xsel --input --clipboard ;;
 	esac
 }
