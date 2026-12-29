@@ -8,7 +8,8 @@ It is two pieces:
 
 - the **launcher**, `scripts/fullrag`, a bash script that works with bash 3.2 (macOS) and Linux. It
   finds the repository by following its own symlink, checks the service is running, and runs the
-  program inside the `rag-api` container with `docker compose exec`. The machine needs only Docker.
+  program inside the `rag-api` container with `docker compose exec`. The machine needs only Docker,
+  except for [`fullrag update`](#update), which runs on the host and needs git and curl too.
 - the **program**, in TypeScript (`src/cli/`, built to `dist/cli/main.js`), which runs inside the
   container and talks to the keys file.
 
@@ -160,7 +161,8 @@ fullrag update [<tag>] [--yes]
 ```
 
 Takes the installation to `<tag>` — the latest published release when it is omitted — and brings the
-service up on it; it needs git and curl besides Docker. The update is one script on the host,
+service up on it; it needs git and curl besides Docker, and the service running, because the backup is
+taken from it. The update is one script on the host,
 `scripts/update.sh`: it refuses, changing nothing, a tag that does not look like `v0.0.0`, one not
 newer than the installed version, tracked files changed (a `git status` that fails is not a clean
 tree), HEAD not an ancestor of the tag, or another update running — a lock in the git dir, live

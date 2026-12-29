@@ -563,6 +563,39 @@ describe("the update script", () => {
 		expect(readFileSync(join(install, "docker-compose.override.yml"))).toEqual(overrideBefore);
 	});
 
+	it.each([
+		["succeeds", null],
+		["goes back", "up-fails"],
+	])("never stops nor removes a container or a volume when it %s", async (_label, failure) => {
+		setup();
+		if (failure !== null) writeFileSync(join(state, failure), "");
+		await update(["v0.3.0", "--yes"]);
+		const calls = dockerLines().map((line) => line.slice(line.indexOf(" ") + 1));
+		// The old service runs while the image is built, and the volumes are never touched.
+		expect(calls).toContain("compose build");
+		expect(
+			calls.filter((call) =>
+				/^(compose (down|stop|kill|rm|restart)|stop|kill|rm|volume)\b/.test(call),
+			),
+		).toEqual([]);
+		expect(calls.findIndex((call) => call.startsWith("compose up"))).toBeGreaterThan(
+			calls.indexOf("compose build"),
+		);
+	});
+
+	it("stops when the snapshot cannot be saved, as with the service down, changing nothing", async () => {
+		setup();
+		writeTool("curl", "#!/usr/bin/env bash\nexit 7\n");
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("the backup failed; nothing was changed");
+		expect(head()).toBe(before);
+		expect(existsSync(markerFile())).toBe(false);
+		expect(existsSync(join(state, "docker-args"))).toBe(false);
+		noLock();
+	});
+
 	it.each([["1.2.3"], ["v1.2"], ["v1.2.3.4"], ["release-1"]])(
 		"refuses the tag %j, changing nothing",
 		async (bad) => {

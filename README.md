@@ -102,7 +102,7 @@ with their notes and the new settings, asks (the default is no), backs up the co
 merges to the tag, rebuilds the image while the old service runs, and brings the new one up; the
 previous version is back if anything fails — the way back runs apart from the terminal's signals, so a
 second Ctrl+C cannot stop it, and a power loss mid-update is reported by the next run, with the ways
-out. It needs git and curl besides Docker. The `fullrag` menu offers the update when a new release is
+out. It needs git and curl besides Docker, and the service running. The `fullrag` menu offers the update when a new release is
 out; the check is one request a day, in the background, from the origin remote — an origin whose
 address holds a token gets no check — and `UPDATE_CHECK=false` in `.env` turns it off. See the
 [command reference](docs/CLI.md).
