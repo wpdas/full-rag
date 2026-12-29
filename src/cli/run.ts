@@ -610,8 +610,10 @@ async function keysRotate(args: readonly string[], deps: CliDeps): Promise<numbe
 					outcome.done.length > 0
 						? `The handoff file could not be written: the rotation of ${name} was cancelled and the old key works. Rotate again when ready.`
 						: `The handoff file could not be written: the rotation of ${name} is no longer the one started, and was left alone.`,
+				// Only `--cancel`: the new value was never delivered, so `--finish` would stop
+				// the old key — the only one the application uses.
 				lost: (names) =>
-					`The handoff file could not be written and cancelling the rotation of ${names} failed too. The old key still works: finish it with \`fullrag keys rotate ${names} --finish\` or cancel it with \`fullrag keys rotate ${names} --cancel\`.`,
+					`The handoff file could not be written and cancelling the rotation of ${names} failed too. The old key still works: cancel the rotation with \`fullrag keys rotate ${names} --cancel\`. Do not finish it: the new value was never delivered, and finishing it would cut the only key the application uses.`,
 			},
 		);
 		if (failure !== undefined) return failure;

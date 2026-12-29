@@ -95,6 +95,30 @@ describe("the handoff file of the launcher", () => {
 		expect(record).not.toHaveProperty("previous_hash");
 	});
 
+	it("offers only --cancel when the rotation is lost: --finish would cut the key in use", async () => {
+		h = await harness({ interactive: true });
+		h.deps.env.FULLRAG_HANDOFF = join(h.dir, "handoff");
+		await h.store.create([{ name: "app", tenants: ["tenant-a"], access: "write" }]);
+		const [first] = await h.store.load();
+		// The undo fails too: the store is one whose undoRotation throws.
+		const store = Object.create(h.store) as KeyStore;
+		store.undoRotation = async () => {
+			throw new Error("the store is gone");
+		};
+		h.deps.store = store;
+		state.failHandoffWrite = true;
+		const code = await runCli(["keys", "rotate", "app"], h.deps);
+		expect(code).toBe(1);
+		// The old key still works, and the only way out is --cancel: the new value was never
+		// delivered, and finishing the rotation would stop the key the application uses.
+		expect(h.stderr()).toContain("The old key still works");
+		expect(h.stderr()).toContain("--cancel");
+		expect(h.stderr()).not.toContain("--finish");
+		// The rotation is still pending: the undo failed, so the record keeps the old hash.
+		const [record] = await h.store.load();
+		expect(record?.previous_hash).toBe(first?.hash);
+	});
+
 	it("names the key and says what to do when undoing fails too", async () => {
 		h = await harness({ interactive: true });
 		h.deps.env.FULLRAG_HANDOFF = join(h.dir, "handoff");

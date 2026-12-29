@@ -45,12 +45,19 @@ handoff="/dev/shm/fullrag-${RANDOM}-${RANDOM}"
 cleanup() { docker compose exec -T rag-api </dev/null rm -f "$handoff" 2>/dev/null || true; }
 # The keys not copied yet: the traps name them when the operator interrupts the delivery.
 undelivered=()
+# The handoff was read and the names are in: an interrupt then knows the whole delivery, and an
+# empty list means every key was delivered (or none existed) — not that a key was lost.
+handoff_read=false
 report_undelivered() { # says which keys were not copied, and how to replace them
 	if [ "${#undelivered[@]}" -gt 0 ]; then
 		local list
 		list="$(printf '%s, ' "${undelivered[@]}")"
 		list="${list%, }"
 		printf 'Not copied: %s.\n' "$list"
+	elif [ "$handoff_read" = true ]; then
+		# Nothing left to say: the keys reached the operator, or none were created. Saying
+		# otherwise would make the operator revoke or cancel a key that is fine.
+		return 0
 	else
 		# The handoff was not read yet: the names are unknown, but the keys may exist.
 		printf 'A new key may exist and was not delivered. `fullrag keys list` shows the names.\n'
@@ -102,6 +109,9 @@ while IFS=$'\t' read -r name key; do
 	[ -n "$name" ] || continue
 	undelivered+=("$name")
 done < <(printf '%s\n' "$keys")
+# The handoff is read, with its names — there may be none: from here an interrupt knows the
+# whole delivery, and an empty list is silence, not a false alarm.
+handoff_read=true
 cleanup
 
 # --- Copy each new key to the clipboard, one at a time, without showing it -------------------
@@ -221,7 +231,13 @@ deliver_keys() { # $1 = the handoff lines, `name<TAB>key`
 		done
 		i=$((i + 1))
 	done
-	undelivered=()
+	# Every key reached the operator, or none was created: nothing left. A name still here means
+	# the Enter went past a copy that failed — the key exists and never reached the operator:
+	# it is named, not cleared in silence.
+	if [ "${#undelivered[@]}" -gt 0 ]; then
+		report_undelivered
+		exit 1
+	fi
 }
 
 deliver_keys "$keys"
