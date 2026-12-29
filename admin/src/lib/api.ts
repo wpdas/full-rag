@@ -26,6 +26,25 @@ export interface Tenant {
 	documentCount: number;
 }
 
+/** One API key as the panel lists it: the grants and the dates, never the key itself. */
+export interface ApiKeyRow {
+	name: string;
+	/** The ids of the tenants, or `"*"` for a key of every tenant. */
+	tenants: string[] | "*";
+	access: "read" | "write";
+	origin: "env" | "file";
+	/** True while a rotation is pending: the old value still works. */
+	rotating: boolean;
+	/** The date of the key, or null for an entry of API_KEYS, which has none. */
+	createdAt: string | null;
+}
+
+/** The two limits of the running configuration, as the panel names them. */
+export interface PanelLimits {
+	maxUploadMb: number;
+	rateLimitPerMinute: number;
+}
+
 /** What the add and replace pages send: a file, one URL, or text. */
 export type DocumentInput =
 	{ kind: "file"; file: File } | { kind: "url"; url: string } | { kind: "text"; text: string };
@@ -51,6 +70,10 @@ export interface ApiClient {
 	signIn(key: string): Promise<void>;
 	signOut(): Promise<void>;
 	listTenants(): Promise<Tenant[]>;
+	/** The API keys, the entries of API_KEYS first; a read of the session like the others. */
+	listKeys(signal?: AbortSignal): Promise<ApiKeyRow[]>;
+	/** The two limits of the running configuration, and nothing else of them. */
+	getLimits(signal?: AbortSignal): Promise<PanelLimits>;
 	listDocuments(
 		tenantId: string,
 		page?: { cursor?: string; limit?: number },
@@ -196,6 +219,19 @@ function requireNumber(record: Record<string, unknown>, key: string): number {
 	return value;
 }
 
+/** One of the values the API promises for a field: anything else is a bad answer. */
+function requireOneOf<T extends string>(
+	record: Record<string, unknown>,
+	key: string,
+	values: readonly [T, ...T[]],
+): T {
+	const value = record[key];
+	for (const option of values) {
+		if (value === option) return option;
+	}
+	throw badResponse();
+}
+
 /** A nullable field: null or the type, and nothing else. */
 function requireNullable<T>(value: unknown, check: (item: unknown) => item is T): T | null {
 	if (value === null) return null;
@@ -222,6 +258,37 @@ function toDocumentsPage(value: unknown): DocumentsPage {
 	return {
 		documents: requireArray(record.documents).map(toDocumentRow),
 		nextCursor: requireNullable(record.next_cursor, isString),
+	};
+}
+
+function toApiKeyRow(value: unknown): ApiKeyRow {
+	const record = requireRecord(value);
+	const { name, tenants, rotating, created_at: createdAt } = record;
+	if (typeof name !== "string") throw badResponse();
+	let tenantIds: string[] | "*";
+	if (tenants === "*") tenantIds = "*";
+	else {
+		tenantIds = requireArray(tenants).map((item) => {
+			if (typeof item !== "string") throw badResponse();
+			return item;
+		});
+	}
+	if (typeof rotating !== "boolean") throw badResponse();
+	return {
+		name,
+		tenants: tenantIds,
+		access: requireOneOf(record, "access", ["read", "write"]),
+		origin: requireOneOf(record, "origin", ["env", "file"]),
+		rotating,
+		createdAt: requireNullable(createdAt, isString),
+	};
+}
+
+function toPanelLimits(value: unknown): PanelLimits {
+	const record = requireRecord(value);
+	return {
+		maxUploadMb: requireNumber(record, "max_upload_mb"),
+		rateLimitPerMinute: requireNumber(record, "rate_limit_per_minute"),
 	};
 }
 
@@ -344,6 +411,16 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 					documentCount: requireNumber(record, "document_count"),
 				};
 			});
+		},
+		async listKeys(signal) {
+			const response = await call("GET", "/keys", { endsSession: true, signal });
+			const body = await readJson(response);
+			if (!isRecord(body)) throw badResponse();
+			return requireArray(body.keys).map(toApiKeyRow);
+		},
+		async getLimits(signal) {
+			const response = await call("GET", "/limits", { endsSession: true, signal });
+			return toPanelLimits(await readJson(response));
 		},
 		async listDocuments(tenantId, page = {}, signal) {
 			const limit = page.limit ?? DOCUMENTS_PAGE_SIZE;

@@ -11,7 +11,7 @@ import {
 	validatorCompiler,
 	type ZodTypeProvider,
 } from "fastify-type-provider-zod";
-import type { Config } from "./config.js";
+import type { ApiKeyGrant, Config } from "./config.js";
 import { createHtmlPool } from "./extractors/html.js";
 import { createDefaultRegistry } from "./extractors/registry.js";
 import { AdminSessions } from "./middlewares/admin-session.js";
@@ -31,7 +31,12 @@ import { healthRoutes } from "./routes/health.js";
 import { llmsRoutes } from "./routes/llms.js";
 import { retrieveRoutes } from "./routes/retrieve.js";
 import { IngestionService } from "./services/ingestion.js";
-import { KeyFileCache, type KeyStore } from "./services/key-store.js";
+import {
+	KeyFileCache,
+	type KeyRecordView,
+	type KeyStore,
+	keyRecordView,
+} from "./services/key-store.js";
 import { RetrievalService } from "./services/retrieval.js";
 import type { VectorStore } from "./services/vector-store.js";
 import { safeFetch } from "./utils/safe-fetch.js";
@@ -230,6 +235,18 @@ export async function buildApp({
 			];
 			return [...new Set(names)];
 		};
+		// The keys the panel lists: the entries of API_KEYS without the keys themselves, and the
+		// stored keys as a view with no key and no hash. The stored keys are evaluated per
+		// request, after a refresh, so a new key shows without a restart; a file that cannot be
+		// read keeps the last good keys, as the tenant list does.
+		const envKeyGrants: ApiKeyGrant[] = config.API_KEYS.map(({ tenants, access }) => ({
+			tenants,
+			access,
+		}));
+		const storedKeyViews = async (): Promise<KeyRecordView[]> => {
+			await storedKeys?.refresh();
+			return (storedKeys?.keys ?? []).map(keyRecordView);
+		};
 		await app.register(adminRoutes, {
 			prefix: "/admin/api",
 			sessions: new AdminSessions(config.ADMIN_KEY),
@@ -237,6 +254,12 @@ export async function buildApp({
 			retrieval,
 			store,
 			tenantNames,
+			envKeyGrants,
+			storedKeyViews,
+			limits: {
+				maxUploadMb: config.MAX_UPLOAD_MB,
+				rateLimitPerMinute: config.RATE_LIMIT_PER_MINUTE,
+			},
 		});
 		// The pages of the panel, from the built files. The folder is read once at the start;
 		// when it is missing the service still starts, and /admin answers 503.

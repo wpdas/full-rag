@@ -159,6 +159,8 @@ other is refused with `403` `origin_not_allowed`.
 | Method and path | Purpose |
 | --- | --- |
 | `GET /admin/api/tenants` | The tenants the service knows, from `API_KEYS` and the keys file, sorted, with their document count |
+| `GET /admin/api/keys` | The API keys, the entries of `API_KEYS` and the keys of the file, without the keys themselves |
+| `GET /admin/api/limits` | The upload limit and the rate limit of the running configuration, and nothing else of it |
 | `GET /admin/api/documents?tenant_id=` | List the documents of a tenant, as `GET /v1/documents` |
 | `GET /admin/api/documents/:doc_id/chunks?tenant_id=` | The chunks of the newest revision, in pages |
 | `POST /admin/api/documents` | Index a document, as `POST /v1/documents` |
@@ -166,9 +168,10 @@ other is refused with `403` `origin_not_allowed`.
 | `DELETE /admin/api/documents/:doc_id?tenant_id=` | Delete a document, as in `/v1` |
 | `POST /admin/api/search` | Search as `POST /v1/retrieve`, with its limits and defaults |
 
-Every call carries one tenant, in the `tenant_id` query or body field, the tenants list alone
-excepted; a `doc_id` of another tenant gives `404`, as in `/v1`. Add, replace and delete accept the
-same bodies, files and error codes as their `/v1` counterparts.
+Every call carries one tenant, in the `tenant_id` query or body field; the tenants list, the keys
+list and the limits alone excepted, for they are about the service and not about one tenant. A
+`doc_id` of another tenant gives `404`, as in `/v1`. Add, replace and delete accept the same
+bodies, files and error codes as their `/v1` counterparts.
 
 ### `GET /admin/api/documents/:doc_id/chunks`
 
@@ -197,6 +200,53 @@ same bodies, files and error codes as their `/v1` counterparts.
 
 `document` has the fields of the answer of `POST /v1/documents` plus the `revision` the chunks come
 from, always the newest one. `next_from` is the `from` of the next page, and `null` at the end.
+
+### `GET /admin/api/keys`
+
+Every key without the key itself: the entries of `API_KEYS`, named `.env entry <n>` as
+`fullrag keys list` names them, first, and the keys of the file after, in the order of the file.
+
+```json
+{
+	"keys": [
+		{
+			"name": ".env entry 1",
+			"tenants": ["app-financeiro"],
+			"access": "write",
+			"origin": "env",
+			"rotating": false,
+			"created_at": null
+		},
+		{
+			"name": "app-help-index",
+			"tenants": ["app-help"],
+			"access": "write",
+			"origin": "file",
+			"rotating": false,
+			"created_at": "2026-12-29T12:00:00.000Z"
+		}
+	]
+}
+```
+
+`tenants` is the list of the ids, or `"*"` for a key of every tenant. `created_at` is the date of
+the key, or `null` for an entry of `API_KEYS`, which has none. `rotating` is true while a rotation
+is pending. The list is evaluated per request, so a new key shows without a restart. A keys file
+that cannot be read — or that is invalid — answers `200` with the last good keys, as the tenants
+list does; a missing file means no stored keys, and the answer holds only the entries of
+`API_KEYS`.
+
+### `GET /admin/api/limits`
+
+The two limits of the running configuration the panel may name, and nothing else of it:
+
+```json
+{ "max_upload_mb": 20, "rate_limit_per_minute": 300 }
+```
+
+`max_upload_mb` is the upload limit (`MAX_UPLOAD_MB`), and may be a fraction.
+`rate_limit_per_minute` is the rate limit (`RATE_LIMIT_PER_MINUTE`): `0` means that the limit is
+off in this service.
 
 ## Errors
 

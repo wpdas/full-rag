@@ -18,7 +18,8 @@ an LLM or an agent.
 - **Files, URLs or plain text**: PDF, HTML, Markdown and text, uploaded or fetched from a public URL, with a
   registry to add more formats. Pages are read without running their JavaScript
 - **Safe updates**: the previous version of a document stays until the new one is indexed
-- **Admin panel**, off by default: manage the documents of every tenant and test searches in the browser
+- **Admin panel**, off by default: manage the documents of every tenant, test searches in the
+  browser, list the API keys and read the built-in help
 - **Built for shared use**: a rate limit per API key, and one hostile or huge HTML page does not stop the
   service for the others
 
@@ -73,7 +74,10 @@ that only searches takes `Search only`, which is read-only. Keep keys on the app
 To turn the panel on, set `ENABLE_ADMIN=true` and an `ADMIN_KEY` of at least 24 characters, different
 from the application keys, and restart. It lives at `http://localhost:3333/admin` and
 signs in with that key — the application keys do not work there. From it you list the tenants, add a
-file, a text or several URLs, replace and delete documents, and test a search with its scores.
+file, a text or several URLs, replace and delete documents, and test a search with its scores. It
+lists the API keys for reference only — they are created, replaced and revoked with `fullrag` — and
+its help covers what a tenant and each kind of key are, the command, the calls of an application
+and its errors.
 
 Keep it on a trusted, private network: over plain http the admin key and the session cookie travel
 unencrypted, and the panel does not keep `/admin` out of public proxies and tunnels. Publish `/v1`

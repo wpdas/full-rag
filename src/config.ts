@@ -14,6 +14,20 @@ export interface ApiKey {
 }
 
 /**
+ * One entry of API_KEYS without the key itself: what the key grants. The panel lists these, so a
+ * key can never reach an answer built from them.
+ */
+export type ApiKeyGrant = Pick<ApiKey, "tenants" | "access">;
+
+/**
+ * The name of the API_KEYS entry at position `index`: `fullrag keys list` and the panel API share
+ * this one function, so the two never differ. The position, never the key itself.
+ */
+export function apiKeyEntryName(index: number): string {
+	return `.env entry ${index + 1}`;
+}
+
+/**
  * Parses `key-a:tenant-1|tenant-2,key-b:*` and `key-c:tenant-3:read`.
  *
  * The access is only ever the THIRD part: `key:tenants:read` makes the key read-only. Any other

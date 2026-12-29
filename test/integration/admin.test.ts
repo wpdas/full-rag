@@ -6,6 +6,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
+import { hashKey } from "../../src/services/key-store.js";
 import { VectorStore, type VectorStoreOptions } from "../../src/services/vector-store.js";
 import type { AuthorizedTenant } from "../../src/utils/tenant.js";
 import { FakeEmbeddingProvider, makePdf } from "../helpers/fixtures.js";
@@ -550,6 +551,45 @@ describe("validation", () => {
 			const response = await admin(method, path, body ? { body } : {});
 			expect(response.status, `${method} ${path}`).toBe(400);
 			expect(response.body.error.code, `${method} ${path}`).toBe("validation_error");
+		}
+	});
+});
+
+describe("the keys and the limits of the service", () => {
+	it("refuses without a session and with an x-api-key of /v1, and lists no key", async () => {
+		// The two routes are about the service, not about one tenant: the session is all they
+		// ask for, and the key of /v1 is not a session.
+		for (const path of ["/admin/api/keys", "/admin/api/limits"]) {
+			const anonymous = await app.inject({
+				method: "GET",
+				url: path,
+				headers: { host: HOST, origin: `http://${HOST}` },
+			});
+			expect(anonymous.statusCode, `${path} without a session`).toBe(401);
+			expect(anonymous.json(), `${path} without a session`).toEqual({
+				error: { code: "unauthorized", message: "Sign in to the admin panel." },
+			});
+			const withKey = await app.inject({
+				method: "GET",
+				url: path,
+				headers: { host: HOST, origin: `http://${HOST}`, "x-api-key": KEYS.a },
+			});
+			expect(withKey.statusCode, `${path} with an API key`).toBe(401);
+			expect(withKey.json(), `${path} with an API key`).toEqual({
+				error: { code: "unauthorized", message: "Sign in to the admin panel." },
+			});
+		}
+		// The list itself, with a session: the entries of API_KEYS by their position, and no key
+		// and no hash of them in the body. The output is there first — the names of the entries —
+		// so the absence is proved against a real answer.
+		const listed = await admin("GET", "/admin/api/keys");
+		expect(listed.status).toBe(200);
+		expect(listed.raw).toContain(".env entry 1");
+		expect(listed.raw).toContain(".env entry 3");
+		for (const secret of [KEYS.a, KEYS.b, KEYS.star]) {
+			expect(listed.raw, secret).not.toContain(secret);
+			const hash = hashKey(secret);
+			expect(listed.raw, hash).not.toContain(hash);
 		}
 	});
 });

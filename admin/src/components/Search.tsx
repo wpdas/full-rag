@@ -81,7 +81,9 @@ export function Search({ api, tenant }: SearchProps) {
 
 	return (
 		<>
-			<h1 className="tenant-title">{tenant}</h1>
+			<h1 className="tenant-title" tabIndex={-1}>
+				{tenant}
+			</h1>
 			<TenantTabs tenant={tenant} current="search" />
 			<form className="search-form" onSubmit={(event) => void runSearch(event)}>
 				<div className="field search-question">

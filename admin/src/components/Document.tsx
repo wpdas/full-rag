@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type ApiClient, errorMessage, isAborted } from "../lib/api.js";
 import { isShortPage, revisionChanged } from "../lib/chunks.js";
-import { requestHeadingFocus } from "../lib/focus.js";
+import { consumeHeadingFocus, requestHeadingFocus } from "../lib/focus.js";
 import { formatCount, formatUtcTimestamp } from "../lib/format.js";
 import { buildHash } from "../lib/route.js";
 import type { ChunkRow, DocumentWithRevision } from "../lib/types.js";
@@ -50,6 +50,8 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 	const [reload, setReload] = useState(0);
 	const moreController = useRef<AbortController | null>(null);
 	const deleteButtonRef = useRef<HTMLButtonElement>(null);
+	const headingRef = useRef<HTMLHeadingElement>(null);
+	const errorHeadingRef = useRef<HTMLHeadingElement>(null);
 	// Whether this page is still the one on screen: a delete answered after the page was left does
 	// not navigate, it only tells the count of the tenant again. The hash alone cannot tell it —
 	// Back and Forward can land on the same hash — so the mount itself is the mark.
@@ -99,6 +101,20 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 
 	// A load more under way is cancelled when the page is left.
 	useEffect(() => () => moreController.current?.abort(), []);
+
+	// The heading when it arrives: a change of page asked for the focus while the document was
+	// loading and had no heading to take it. The request ends on the heading of the page — the one
+	// of the document that arrived, or the one of the error state, so a document that fails to load
+	// ends the request where it fails, and it does not linger to move the focus of a later page.
+	// It goes to the heading only while the focus is still on the body — the operator has not moved
+	// it to a control of their own — and never twice.
+	useEffect(() => {
+		if (state.kind !== "ready" && state.kind !== "error") return;
+		if (!consumeHeadingFocus()) return;
+		if (document.activeElement !== document.body) return;
+		const heading = state.kind === "ready" ? headingRef.current : errorHeadingRef.current;
+		heading?.focus();
+	}, [state.kind]);
 
 	const loadMore = async () => {
 		if (state.kind !== "ready" || state.data.nextFrom === null || loadingMore) return;
@@ -179,6 +195,11 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 			{state.kind === "loading" && <p className="status">Loading the document…</p>}
 			{state.kind === "error" && (
 				<div className="state">
+					{/* The heading of the error state: a document that fails to load has a page with a
+					    heading like every other, and the focus request of a change of page ends here. */}
+					<h1 className="state-title" tabIndex={-1} ref={errorHeadingRef}>
+						The document could not be read
+					</h1>
 					<p className="error">{state.message}</p>
 					<a className="button button-secondary" href={buildHash({ kind: "documents", tenant })}>
 						Back to {tenant}
@@ -188,7 +209,9 @@ export function Document({ api, tenant, docId, onTenantsChanged }: DocumentProps
 			{state.kind === "ready" && (
 				<>
 					<header className="content-header">
-						<h1 className="document-title-page">{state.data.document.title}</h1>
+						<h1 className="document-title-page" ref={headingRef} tabIndex={-1}>
+							{state.data.document.title}
+						</h1>
 						<div className="row-actions">
 							<a
 								className="button button-secondary"

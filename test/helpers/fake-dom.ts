@@ -53,6 +53,23 @@ export class FakeNode {
 		this.childNodes = [];
 		if (value !== "") this.appendChild(this.ownerDocument.createTextNode(value));
 	}
+	/**
+	 * The one selector the panel uses: a tag name, the first match in depth order. The fake DOM has
+	 * no selector engine; any other selector is a mistake the test should see, not a null.
+	 */
+	querySelector(selector: string): FakeElement | null {
+		if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(selector)) {
+			throw new Error(`the fake DOM selects tag names only, got "${selector}"`);
+		}
+		const found: FakeElement[] = [];
+		const walk = (node: FakeNode): void => {
+			if (node instanceof FakeElement && node.localName === selector.toLowerCase())
+				found.push(node);
+			for (const child of node.childNodes) walk(child);
+		};
+		walk(this);
+		return found[0] ?? null;
+	}
 	addEventListener() {}
 	removeEventListener() {}
 }

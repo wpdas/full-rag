@@ -204,7 +204,7 @@ export function Add({ api, tenant, onTenantsChanged, mode, docId }: AddProps) {
 		return (
 			<div className="add-page">
 				<section className="add-card" aria-label="Replace document">
-					<h1 className="dialog-title">
+					<h1 className="dialog-title" tabIndex={-1}>
 						Replace document in <span className="mono">{tenant}</span>
 					</h1>
 					<div className="error" role="alert">
@@ -224,7 +224,7 @@ export function Add({ api, tenant, onTenantsChanged, mode, docId }: AddProps) {
 				className="add-card"
 				aria-label={mode === "replace" ? "Replace document" : "Add document"}
 			>
-				<h1 className="dialog-title">
+				<h1 className="dialog-title" tabIndex={-1}>
 					{mode === "replace" ? "Replace document in " : "Add document to "}
 					<span className="mono">{tenant}</span>
 				</h1>

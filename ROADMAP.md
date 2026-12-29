@@ -91,7 +91,7 @@ It is not a product for end users: no accounts and no chat.
   and delete with confirmation
 - [x] **Search test**: ask a question and see the passages with their scores, to choose `score_threshold`
   and `top_k` with real questions
-- [ ] **Help page and list of keys** ([#18](https://github.com/wpdas/full-rag/issues/18)): what a tenant and each kind of key are, how to use the
+- [x] **Help page and list of keys** ([#18](https://github.com/wpdas/full-rag/issues/18)): what a tenant and each kind of key are, how to use the
   command below, and how to connect an application. The keys are listed for reference only
 - [ ] Optional: create and revoke API keys in the panel. The command below covers it with less risk, because a
   stolen session of the panel cannot create a key that outlives it

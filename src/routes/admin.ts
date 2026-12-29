@@ -1,5 +1,6 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
+import type { ApiKeyGrant } from "../config.js";
 import {
 	type AdminSessions,
 	adminCookie,
@@ -11,17 +12,18 @@ import {
 	readAdminCookies,
 } from "../middlewares/admin-session.js";
 import type { IngestionService } from "../services/ingestion.js";
+import type { KeyRecordView } from "../services/key-store.js";
 import type { RetrievalService } from "../services/retrieval.js";
 import type { VectorStore } from "../services/vector-store.js";
 import { AppError } from "../utils/errors.js";
-import { adminDataRoutes } from "./admin-data.js";
+import { adminDataRoutes, type PanelLimits } from "./admin-data.js";
 
 const loginBody = z.strictObject({ key: z.string().min(1).max(500) });
 
 /**
  * The routes of the panel, registered under /admin/api only when ENABLE_ADMIN is true.
  *
- * Everything here answers with tenant data or a session cookie: the whole plugin refuses
+ * Everything here answers with data of the service or a session cookie: the whole plugin refuses
  * foreign origins on state-changing methods, no layer may cache the answers, and every route
  * stays out of the OpenAPI document.
  */
@@ -32,7 +34,16 @@ export const adminRoutes: FastifyPluginAsyncZod<{
 	store: VectorStore;
 	/** The tenants to list, evaluated per request: the configuration and the stored keys. */
 	tenantNames: () => Promise<string[]>;
-}> = async (app, { sessions, ingestion, retrieval, store, tenantNames }) => {
+	/** The API_KEYS entries for the keys list: the grants without the keys themselves. */
+	envKeyGrants: readonly ApiKeyGrant[];
+	/** The stored keys for the keys list, a view with no key and no hash, per request. */
+	storedKeyViews: () => Promise<KeyRecordView[]>;
+	/** The two limits of the configuration the panel may name, and nothing else of them. */
+	limits: PanelLimits;
+}> = async (
+	app,
+	{ sessions, ingestion, retrieval, store, tenantNames, envKeyGrants, storedKeyViews, limits },
+) => {
 	app.decorateRequest("adminSession", false);
 	// Hide every panel route from the OpenAPI document at once, before any is registered:
 	// the panel is not a public API and may change without notice. @fastify/swagger reads
@@ -86,6 +97,14 @@ export const adminRoutes: FastifyPluginAsyncZod<{
 			return reply.code(204).send();
 		});
 
-		await admin.register(adminDataRoutes, { ingestion, retrieval, store, tenantNames });
+		await admin.register(adminDataRoutes, {
+			ingestion,
+			retrieval,
+			store,
+			tenantNames,
+			envKeyGrants,
+			storedKeyViews,
+			limits,
+		});
 	});
 };

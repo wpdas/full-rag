@@ -1,5 +1,5 @@
 import { type FileHandle, open } from "node:fs/promises";
-import { type ApiKey, type KeyAccess, parseApiKeys } from "../config.js";
+import { type ApiKey, apiKeyEntryName, type KeyAccess, parseApiKeys } from "../config.js";
 import { authorizeOperator } from "../middlewares/auth.js";
 import { hashKey, type KeyStore, KeyStoreError, type UndoOutcome } from "../services/key-store.js";
 import type { AuthorizedTenant } from "../utils/tenant.js";
@@ -552,7 +552,9 @@ async function keysList(args: readonly string[], deps: CliDeps): Promise<number>
 	const rows: string[][] = [["NAME", "TENANTS", "ACCESS", "ORIGIN", "CREATED"]];
 	readApiKeys(deps).forEach((apiKey, index) => {
 		const tenants = apiKey.tenants === "*" ? "*" : [...apiKey.tenants].join(", ");
-		rows.push([`.env entry ${index + 1}`, tenants, apiKey.access, ".env", "—"]);
+		// The name is the one the panel API gives the same entry: one function, so the two
+		// never differ.
+		rows.push([apiKeyEntryName(index), tenants, apiKey.access, ".env", "—"]);
 	});
 	for (const record of records) {
 		const access = record.rotating ? `${record.access} (rotating)` : record.access;
@@ -801,7 +803,7 @@ async function tenantsList(args: readonly string[], deps: CliDeps): Promise<numb
 		const keys: string[] = [];
 		apiKeys.forEach((apiKey, index) => {
 			if (apiKey.tenants === "*" || [...apiKey.tenants].includes(name)) {
-				keys.push(`.env entry ${index + 1} (${apiKey.access})`);
+				keys.push(`${apiKeyEntryName(index)} (${apiKey.access})`);
 			}
 		});
 		for (const record of records) {

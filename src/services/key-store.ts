@@ -27,6 +27,19 @@ export interface KeyRecordView {
 	rotating: boolean;
 }
 
+/** A record as a view for listing: no hashes, and whether a rotation is pending. The `fullrag`
+ * command and the panel list from this one mapping, so the two never differ. */
+export function keyRecordView(record: StoredKeyRecord): KeyRecordView {
+	return {
+		id: record.id,
+		name: record.name,
+		tenants: record.tenants,
+		access: record.access,
+		created_at: record.created_at,
+		rotating: record.previous_hash !== undefined,
+	};
+}
+
 /** What a create is asked for; the id, the hashes and the date the store makes itself. */
 export interface NewKeyRequest {
 	name: string;
@@ -207,14 +220,7 @@ export class KeyStore {
 	/** The records for listing: no hashes, and whether a rotation is pending. */
 	async list(): Promise<KeyRecordView[]> {
 		const records = await this.load();
-		return records.map((record) => ({
-			id: record.id,
-			name: record.name,
-			tenants: record.tenants,
-			access: record.access,
-			created_at: record.created_at,
-			rotating: record.previous_hash !== undefined,
-		}));
+		return records.map(keyRecordView);
 	}
 
 	/**
