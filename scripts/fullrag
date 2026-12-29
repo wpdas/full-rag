@@ -43,9 +43,9 @@ fi
 # Each round runs this same launcher as a child process, marked with FULLRAG_SESSION=1, so the
 # one-shot path below — the handoff, the traps and the delivery of the keys — stays exactly as
 # it is and is fresh in every round. The parent holds no key: it reads the exit code of the
-# child. The session ends only with Quit — or q/Esc in the menu — and with Ctrl+C. `fullrag
-# <command>`, and `fullrag` without a terminal, never come here: same output, same exit codes,
-# one action.
+# child. The session ends with Quit — or q/Esc in the menu —, Ctrl+D at the pause, Ctrl+C, or a
+# TERM or HUP signal. `fullrag <command>`, and `fullrag` without a terminal, never come here: same
+# output, same exit codes, one action.
 if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; then
 	# The reserved exit codes of the menu round, as MENU_QUIT and MENU_BACK in src/cli/run.ts:
 	# the child marks the round with FULLRAG_MENU=1 to the program (below), which answers them.
