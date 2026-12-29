@@ -215,11 +215,12 @@ and the next run finds it, before "Already up to date" could say otherwise, and 
 by the real state of the repository: finish the update or go back, when HEAD is the tag and the
 tree is clean; put the service in step with the code, when HEAD is the old commit and the tree is
 clean; put the service up at the code that is there — no reset, HEAD is elsewhere on purpose — when
-HEAD is neither of the two with a clean tree; or `git reset --hard` to the old commit — discarding
-the changes in tracked files, which `git status` shows as new files the update may have left — when
-the tree is dirty. Each block of commands starts with the cd to the repository and ends with the
-rm of the marker; the commands are joined with `&&`, one per line, indented and without the
-`update:` prefix, the paths quoted for the shell: they can be pasted. A marker that cannot be read
+HEAD is neither of the two with a clean tree; or `git reset --hard` to the old commit when the
+tree is dirty. `git reset --hard` discards the changes in tracked files. `git status` shows the
+new files the update may have left, and they are left in place. Each block of commands starts with
+the cd to the repository and ends with the rm of the marker; the commands are joined with `&&`, one
+per line, indented and without the `update:` prefix, the paths quoted for the shell: they can be
+pasted. A marker that cannot be read
 says so, and prints only its path and a `git status` hint. A release that needs new settings or a
 reindex is not refused: it is shown before the question. `.env` and the volumes are never written,
 and `docker compose down -v` never runs.

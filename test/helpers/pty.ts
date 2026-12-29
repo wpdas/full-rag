@@ -13,6 +13,9 @@ export interface Step {
 	send: string;
 	/** Seconds to wait before sending; 0.25 by default. */
 	delay?: number;
+	/** A file the test creates when it is ready: the step waits for it before sending, so the
+	 * input goes when the test's checks are done, not after a fixed delay. */
+	wait_file?: string;
 }
 
 export interface PtyResult {

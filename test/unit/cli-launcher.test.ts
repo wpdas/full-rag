@@ -318,6 +318,25 @@ describe("the launcher", () => {
 		expect(stateExists("clipboard")).toBe(false);
 	});
 
+	it("warns of a key that may exist when the handoff is claimed but empty, and exits 1", async () => {
+		writeTool("docker", FAKE_DOCKER);
+		writeTool("pbcopy", fakeClipboard("clipboard"));
+		touch("running");
+		// The program claimed the handoff and ended before writing it — an empty file: claimed,
+		// not written. The key may exist, and its name is unknown.
+		writeFileSync(join(state, "keys"), "");
+
+		const result = await runLauncher(["keys", "create"], { stdin: "\n" });
+		expect(result.code).toBe(1);
+		// The general warning, with the guide of how to replace the key.
+		expect(result.stdout).toContain("A new key may exist");
+		expect(result.stdout).toContain("fullrag keys list");
+		expect(result.stdout).toContain("fullrag keys revoke");
+		expect(result.stdout).toContain("fullrag keys rotate");
+		// The empty file holds nothing: it goes away.
+		expect(readdirSync(join(state, "devshm"))).toHaveLength(0);
+	});
+
 	it("says the key could not be read, keeps the handoff and exits 1 when reading fails", async () => {
 		writeTool("docker", FAKE_DOCKER);
 		writeTool("pbcopy", fakeClipboard("clipboard"));

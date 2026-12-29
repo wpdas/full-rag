@@ -65,6 +65,15 @@ for step in spec.get("steps", []):
     if position == -1:
         failed = step["expect"]
         break
+    wait_file = step.get("wait_file")
+    if wait_file:
+        # The test sends this input when it is ready: wait for its file, then send.
+        file_deadline = time.time() + 20.0
+        while not os.path.exists(wait_file) and time.time() < file_deadline:
+            time.sleep(0.05)
+        if not os.path.exists(wait_file):
+            failed = wait_file
+            break
     # Give the program time to start listening after it printed the prompt.
     time.sleep(step.get("delay", 0.25))
     os.write(master, step["send"].encode())

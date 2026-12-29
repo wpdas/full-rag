@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,9 +7,11 @@ import { hashKey, type KeyStore } from "../../src/services/key-store.js";
 import { cleanHarness, type Harness, harness } from "../helpers/cli-harness.js";
 
 // The handoff write can fail once the keys exist: the test makes the open of the handoff file
-// return a handle whose write fails, through a flag the mock checks. Every other open — the
-// keys file, the lock, the temp file — is the real one. The rename counter fails one rename of
-// the undo, to tell one change from two.
+// return a handle whose write fails, through a flag the mock checks. The claim is real — the
+// file exists, empty, as the launcher would find it — so the tests can see whether the command
+// removes it when nothing was created. Every other open — the keys file, the lock, the temp
+// file — is the real one. The rename counter fails one rename of the undo, to tell one change
+// from two.
 const state = vi.hoisted(() => ({ failHandoffWrite: false, failRenameAt: 0, renames: 0 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -17,15 +20,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 	return {
 		...actual,
 		open: async (path: string, ...rest: unknown[]) => {
+			const handle = (await realOpen(path, ...rest)) as { close: () => Promise<void> };
 			if (state.failHandoffWrite && path.endsWith("handoff")) {
 				return {
 					writeFile: async () => {
 						throw new Error("no space left on device");
 					},
-					close: async () => {},
+					close: handle.close.bind(handle),
 				};
 			}
-			return realOpen(path, ...rest);
+			return handle;
 		},
 		rename: async (...args: Parameters<typeof actual.rename>) => {
 			state.renames += 1;
@@ -188,6 +192,9 @@ describe("the handoff file of the launcher", () => {
 		for (const { key } of made) {
 			expect(h.stderr()).not.toContain(hashKey(key));
 		}
+		// The undo left nothing of this call: the record left alone is no longer the one
+		// created. The claim goes away — the launcher does not warn of the other change's key.
+		expect(existsSync(join(h.dir, "handoff"))).toBe(false);
 	});
 
 	it("leaves the rotation alone when another change finished it, and says so", async () => {
@@ -213,6 +220,74 @@ describe("the handoff file of the launcher", () => {
 		expect(record).not.toHaveProperty("previous_hash");
 		expect(h.stderr()).toContain("app");
 		expect(h.stderr()).toContain("left alone");
+		// The rotation left alone keeps the new value: a key exists that the delivery never
+		// reached. The claim stays, and the launcher warns of the key.
+		expect(existsSync(join(h.dir, "handoff"))).toBe(true);
+	});
+});
+
+// The claim of the handoff file goes away on every exit where no key was stored: a cancelled
+// question, a refused name, a store that failed — so the launcher, which trusts the difference
+// between a missing file and an empty one, does not warn of a key that does not exist.
+describe("the claim of the handoff file", () => {
+	it("removes the claim when the question after it is cancelled", async () => {
+		h = await harness({ interactive: true });
+		h.deps.env.FULLRAG_HANDOFF = join(h.dir, "handoff");
+		// The pair's search name is taken: the command asks for another base name — and the
+		// input ends there. Nothing was created, and the claim goes away.
+		await h.store.create([{ name: "tenant-a-search", tenants: ["tenant-a"], access: "read" }]);
+		const code = await runCli(
+			["keys", "create", "--tenant", "tenant-a", "--access", "pair"],
+			h.deps,
+		);
+		expect(code).toBe(1);
+		expect(h.stderr()).toContain("Cancelled");
+		expect((await h.store.list()).map((view) => view.name)).toEqual(["tenant-a-search"]);
+		expect(existsSync(join(h.dir, "handoff"))).toBe(false);
+	});
+
+	it("removes the claim when the store refuses the rotation", async () => {
+		h = await harness({ interactive: true });
+		h.deps.env.FULLRAG_HANDOFF = join(h.dir, "handoff");
+		// The rotation did not happen — the store refused: no new value exists.
+		const code = await runCli(["keys", "rotate", "ghost"], h.deps);
+		expect(code).toBe(1);
+		expect(h.stderr()).toContain("ghost");
+		expect(existsSync(join(h.dir, "handoff"))).toBe(false);
+	});
+
+	it("removes the claim when the write fails and the undo takes back everything", async () => {
+		h = await harness({ interactive: true });
+		h.deps.env.FULLRAG_HANDOFF = join(h.dir, "handoff");
+		state.failHandoffWrite = true;
+		const code = await runCli(
+			["keys", "create", "--tenant", "tenant-a", "--access", "pair"],
+			h.deps,
+		);
+		expect(code).toBe(1);
+		expect(h.stderr()).toContain("revoked");
+		// The keys were taken back: nothing was created, and the claim goes away.
+		expect(existsSync(join(h.dir, "handoff"))).toBe(false);
+	});
+
+	it("keeps the claim when the write fails and the undo fails too", async () => {
+		h = await harness({ interactive: true });
+		h.deps.env.FULLRAG_HANDOFF = join(h.dir, "handoff");
+		// The undo fails: the keys exist and were never delivered. The claim stays, empty —
+		// the launcher warns of the key whose name it does not know.
+		const store = Object.create(h.store) as KeyStore;
+		store.revokeCreated = async () => {
+			throw new Error("the store is gone");
+		};
+		h.deps.store = store;
+		state.failHandoffWrite = true;
+		const code = await runCli(
+			["keys", "create", "--tenant", "tenant-a", "--access", "pair"],
+			h.deps,
+		);
+		expect(code).toBe(1);
+		expect(h.stderr()).toContain("revoke");
+		expect(existsSync(join(h.dir, "handoff"))).toBe(true);
 	});
 });
 

@@ -156,6 +156,17 @@ elif [ "$cmd" = tag ]; then
 		printf 'Error response from daemon: No such image: %s\\n' "$src" >&2
 		exit 1
 	fi
+	# Only the second tag fails: the way back's, after the save's.
+	if [ -e "$state/tag-fails-second" ]; then
+		n=0
+		[ -f "$state/tag-count" ] && n="$(cat "$state/tag-count")"
+		n=$((n + 1))
+		printf '%s\\n' "$n" >"$state/tag-count"
+		if [ "$n" -gt 1 ]; then
+			printf 'Error response from daemon: No such image: %s\\n' "$src" >&2
+			exit 1
+		fi
+	fi
 	# The source: a name in the store, or the id the service name points to. Once the name moved
 	# to the new image, the id of the old one is unknown: "No such image", as on containerd.
 	id=""
@@ -972,6 +983,103 @@ describe("the update script", () => {
 		// the marker stays.
 		expect(dockerArgs()).not.toContain("rmi");
 		expect(existsSync(markerFile())).toBe(true);
+	});
+
+	it("counts the name as back when the fallback build brings the service up", async () => {
+		setup();
+		// The update's up fails; the way back's tag fails too, so the name does not go back
+		// through the saved image — and the fallback up with a build succeeds: the build put
+		// the name back itself, so the name counts as back and the marker goes away.
+		writeFileSync(join(state, "up-fails"), "");
+		writeFileSync(join(state, "tag-fails-second"), "");
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("bringing the new version up failed");
+		expect(result.output).toContain("The previous version is back.");
+		expect(head()).toBe(before);
+		// The fallback: up with a build — the bad image is never brought up again first.
+		expect(dockerArgs()).toContain("compose up -d --build --wait --wait-timeout 180");
+		// The name counts as back: the marker is gone, and the second name is removed.
+		expect(existsSync(markerFile())).toBe(false);
+		expect(dockerArgs()).toContain("rmi fullrag-rag-api:before-update");
+		noLock();
+	});
+
+	it("rebuilds the old image when the build failed and none was saved, keeping the marker when the rebuild fails too", async () => {
+		setup();
+		// The tag fails before the merge — no image is saved — and the build fails: the way
+		// back rebuilds the old code's image, and the rebuild fails too. The state is unknown:
+		// the marker stays, and the next run prints the way out.
+		writeFileSync(join(state, "tag-fails"), "");
+		writeFileSync(join(state, "build-fails"), "");
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("the build failed");
+		expect(result.output).toContain("the old image could not be kept; going back would rebuild it");
+		expect(result.output).toContain("could not be rebuilt");
+		expect(head()).toBe(before);
+		// The build ran twice: the update's, which failed at the new code, and the way back's,
+		// which rebuilt the old code — the sha every call saw says the order.
+		const builds = dockerLines().filter((line) => line.includes("compose build"));
+		expect(builds).toHaveLength(2);
+		expect(builds[1]?.startsWith(before)).toBe(true);
+		// The way back did not end well: the marker stays.
+		expect(existsSync(markerFile())).toBe(true);
+		noLock();
+	});
+
+	it("rebuilds the old image when a signal ends the build, and the way back ends well", async () => {
+		setup();
+		// No image is saved (the tag fails), and a signal ends the build: the way back
+		// rebuilds the old code's image, the rebuild succeeds, and the way back ends well —
+		// the marker goes away. No second name was kept, so none is removed.
+		writeFileSync(join(state, "tag-fails"), "");
+		writeFileSync(join(state, "slow-build"), "");
+		const before = head();
+		const running = runUpdate(["v0.3.0", "--yes"]);
+		await waitUntil(() => existsSync(join(state, "build-started")), "the build to start");
+		running.child.kill("SIGINT");
+		const result = await running.done;
+		expect(result.code).toBe(130);
+		expect(result.output).toContain("the update was interrupted");
+		expect(result.output).toContain("The previous version is back.");
+		expect(head()).toBe(before);
+		// The build ran twice: the interrupted one, and the way back's rebuild of the old code.
+		const builds = dockerLines().filter((line) => line.includes("compose build"));
+		expect(builds).toHaveLength(2);
+		expect(builds[1]?.startsWith(before)).toBe(true);
+		expect(existsSync(markerFile())).toBe(false);
+		expect(dockerArgs()).not.toContain("rmi");
+		noLock();
+	});
+
+	it("says the code is back and what to do when the name could not be put back, before the up", async () => {
+		setup();
+		// The save tag succeeds and the way back's tag fails, so the name does not go back;
+		// the build fails before the up begins: the way back says the code is back and prints
+		// the commands to do it by hand — and the marker stays.
+		writeFileSync(join(state, "tag-fails-second"), "");
+		writeFileSync(join(state, "build-fails"), "");
+		const before = head();
+		const result = await update(["v0.3.0", "--yes"]);
+		expect(result.code).toBe(1);
+		expect(result.output).toContain("the build failed");
+		expect(result.output).toContain(
+			"The code is back, but the old image could not be put back under its name. Do it by hand:",
+		);
+		// The block is pasteable, as the other ones are: the cd, the up with a build, and the
+		// rm of the marker — the paths quoted with %q, the test path holds a space.
+		expect(result.output).toContain(`cd ${shellQuoted(install)}`);
+		expect(result.output).toContain("docker compose up -d --build --wait --wait-timeout 180 && \\");
+		expect(result.output).toContain(`rm ${shellQuoted(markerFile())}`);
+		expect(head()).toBe(before);
+		// The way back did not end well: the marker stays.
+		expect(existsSync(markerFile())).toBe(true);
+		// The script ran no up itself: the block is for the operator to paste.
+		expect(dockerArgs()).not.toContain("compose up");
+		noLock();
 	});
 
 	it("says the files are half updated when the way back cannot reset", async () => {
