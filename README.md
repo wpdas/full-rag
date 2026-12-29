@@ -77,7 +77,8 @@ signs in with that key — the application keys do not work there. From it you l
 file, a text or several URLs, replace and delete documents, and test a search with its scores. It
 lists the API keys for reference only — they are created, replaced and revoked with `fullrag` — and
 its help covers what a tenant and each kind of key are, the command, the calls of an application
-and its errors.
+and its errors. In a session, the `fullrag` menu opens it for you: it reads the address the service
+really publishes and opens it in the browser, or only shows it over SSH.
 
 Keep it on a trusted, private network: over plain http the admin key and the session cookie travel
 unencrypted, and the panel does not keep `/admin` out of public proxies and tunnels. Publish `/v1`

@@ -51,6 +51,8 @@ are a guide; the answers are in the code and in [the system design](docs/SYSTEM_
   - save a snapshot (`make backup`) before updating;
   - check `/ready` afterwards, and go back to the previous version if it fails;
   - never touch `.env` or the data volume, and warn when a release needs new settings or reindexing.
+- [x] **Open the panel from the menu** ([#19](https://github.com/wpdas/full-rag/issues/19)): `fullrag` lists the
+  addresses the service really publishes and opens the chosen one in the browser
 - [x] **Logo**, at the top of the README
 
 ## Next: connecting applications

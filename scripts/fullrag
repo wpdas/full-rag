@@ -208,6 +208,273 @@ if [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${FULLRAG_SESSION:-}" != 1 ]; th
 	done
 fi
 
+# --- The addresses of the admin panel: the menu round reads the container's real binding -------
+# Only a menu round of a session (FULLRAG_SESSION=1, no arguments) computes these: the program
+# lists them for the operator to choose, and the round — not the program — opens the one chosen.
+# The binding is the one the running container really publishes, read with a single `docker port`
+# of its port 3333 — never API_BIND or PORT from .env, which may have changed since the service
+# came up. A one-shot command never pays for the call: it is computed only here.
+#
+# MENU_ADMIN_BASE + the index of the address chosen (0 to 7, the most offered) is the code the
+# program answers for it; the round opens that address after the exec. Named in src/cli/run.ts
+# too, as MENU_QUIT and the other codes of the session are.
+MENU_ADMIN_BASE=20
+
+# The system the launcher runs on, as `uname -s` names it: `Darwin` on macOS. Without `uname` it
+# is empty, and the launcher takes the Linux way — the safer of the two for the opener: on some
+# Linux systems `open` is another program (openvt).
+machine_system() {
+	uname -s 2>/dev/null || true
+}
+
+# Whether the address is on a real interface — not the loopback, docker, a bridge, a tunnel, a
+# VPN — and private: 10/8, 172.16/12 or 192.168/16. $1 is the interface, $2 the IPv4 address.
+is_real_private() {
+	case "$1" in
+		lo | lo0 | docker* | br-* | veth* | bridge* | vmnet* | utun* | tun* | tap* | wg* | tailscale*)
+			return 1
+			;;
+	esac
+	case "$2" in
+		10.* | 192.168.*) return 0 ;;
+		172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+# The IPv4 addresses of the machine's real interfaces, private only, one per line. The system
+# chooses the tool: `ifconfig` on macOS — some Macs have a different `ip` — and `ip -4 -o addr`
+# elsewhere, with `ifconfig` when there is no `ip`.
+machine_private_ipv4() {
+	if [ "$(machine_system)" = Darwin ]; then
+		private_ipv4_ifconfig
+	elif command -v ip >/dev/null 2>&1; then
+		private_ipv4_ip
+	else
+		private_ipv4_ifconfig
+	fi
+	return 0
+}
+
+# `ip -4 -o addr`: "1: lo    inet 127.0.0.1/8 ..." — the interface is the second field, the
+# address the fourth, without the /prefix.
+private_ipv4_ip() {
+	ip -4 -o addr 2>/dev/null | while read -r _n _iface _inet addr _rest; do
+		addr="${addr%%/*}"
+		if is_real_private "$_iface" "$addr"; then printf '%s\n' "$addr"; fi
+	done
+}
+
+# `ifconfig`: the interface on a line of its own ("en0: flags=..."), its "inet <addr>" on an
+# indented line under it. Only inet — never inet6.
+private_ipv4_ifconfig() {
+	iface=""
+	ifconfig 2>/dev/null | while IFS= read -r line; do
+		case "$line" in
+		"") ;;
+		[[:space:]]*)
+			# Indented: the words are "inet", the address, ... — never "inet6".
+			set -- $line
+			if [ "${1:-}" = inet ] && is_real_private "$iface" "${2:-}"; then
+				printf '%s\n' "$2"
+			fi
+			;;
+		*) iface="${line%%:*}" ;;
+		esac
+	done
+	return 0
+}
+
+# The addresses to offer for one binding of the container's port: $1 is the interface the port is
+# published on, $2 the port on the host. localhost for a loopback binding; localhost first, then
+# each private IPv4 of the machine, for the IPv4 wildcard; the address alone for any other. The
+# IPv6 wildcard gives localhost only: docker lists 0.0.0.0 on a line of its own when the port also
+# answers on IPv4, and without that line the IPv4 addresses of the machine do not answer.
+admin_urls_for() {
+	host_ip="$1"
+	host_port="$2"
+	case "$host_ip" in
+	127.0.0.1 | ::1 | ::)
+		printf 'http://localhost:%s/admin\n' "$host_port"
+		;;
+	0.0.0.0)
+		printf 'http://localhost:%s/admin\n' "$host_port"
+		machine_private_ipv4 | while read -r addr; do
+			printf 'http://%s:%s/admin\n' "$addr" "$host_port"
+		done
+		;;
+	*)
+		printf 'http://%s:%s/admin\n' "$host_ip" "$host_port"
+		;;
+	esac
+}
+
+# Whether the host is an IPv4 in the form the program accepts: exactly four numbers, each at most
+# 255.
+is_ipv4() {
+	host="$1"
+	case "$host" in
+	*.*.*) ;;
+	*) return 1 ;;
+	esac
+	# Exactly three dots: four numbers.
+	dots="${host//./}"
+	[ $(( ${#host} - ${#dots} )) -eq 3 ] || return 1
+	first="${host%%.*}"
+	rest="${host#*.}"
+	second="${rest%%.*}"
+	rest="${rest#*.}"
+	third="${rest%%.*}"
+	rest="${rest#*.}"
+	fourth="$rest"
+	for number in "$first" "$second" "$third" "$fourth"; do
+		case "$number" in
+		"" | *[!0-9]*) return 1 ;;
+		esac
+		[ "$number" -le 255 ] || return 1
+	done
+	return 0
+}
+
+# Whether the port is one the program accepts: a number from 1 to 65535.
+is_port() {
+	case "$1" in
+	"" | *[!0-9]*) return 1 ;;
+	esac
+	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+# Whether the address is one the program accepts: `http://localhost:<port>/admin` or
+# `http://<ipv4>:<port>/admin`, the port 1 to 65535. The program validates the list it is given
+# and drops the others — a binding on another IPv6 address, for example — numbering the rest; the
+# round numbers all of them, and the index would then open another address. Only accepted ones go.
+is_accepted_url() {
+	url="$1"
+	host=""
+	port=""
+	case "$url" in
+	http://localhost:*/admin)
+		host=localhost
+		port="${url#http://localhost:}"
+		port="${port%/admin}"
+		;;
+	http://*/*)
+		# Another host: between `http://` and the last colon, the port after it, and the
+		# `/admin` required at the end.
+		body="${url#http://}"
+		body="${body%/admin}"
+		host="${body%:*}"
+		port="${body##*:}"
+		;;
+	*)
+		return 1
+		;;
+	esac
+	case "$host" in
+	localhost) ;;
+	*) is_ipv4 "$host" || return 1 ;;
+	esac
+	is_port "$port" || return 1
+	return 0
+}
+
+# The space-separated list of admin addresses for the menu round, or empty: one `docker port` of
+# the container's published port 3333, duplicates removed, at most 8. The port prints one binding
+# per line, `<address>:<port>` — the brackets of an IPv6 address around the address — and a docker
+# that fails, or a port published on none, leaves no addresses.
+compute_admin_urls() {
+	cid="$1"
+	# One docker port. `|| true`: a docker that fails leaves no addresses, and the program then
+	# says the service publishes none.
+	bindings="$(docker port "$cid" 3333/tcp 2>/dev/null || true)"
+	seen=" "
+	count=0
+	out=""
+	# A process substitution, not a here-string: the list never touches the host's disk.
+	while read -r line; do
+		[ -n "$line" ] || continue
+		# The port is what follows the last colon; the address what comes before it — the
+		# brackets of an IPv6 address removed.
+		host_port="${line##*:}"
+		host_ip="${line%:*}"
+		case "$host_ip" in
+		"["*"]")
+			host_ip="${host_ip#"["}"
+			host_ip="${host_ip%"]"}"
+			;;
+		esac
+		[ -n "$host_ip" ] && [ -n "$host_port" ] || continue
+		for url in $(admin_urls_for "$host_ip" "$host_port"); do
+			# Only the addresses the program accepts are offered: it would drop the others
+			# and number the rest, and the index would then open another address.
+			is_accepted_url "$url" || continue
+			case "$seen" in
+			*" $url "*) continue ;;
+			esac
+			[ "$count" -lt 8 ] || continue
+			seen="$seen$url "
+			if [ -z "$out" ]; then out="$url"; else out="$out $url"; fi
+			count=$((count + 1))
+		done
+	done < <(printf '%s\n' "$bindings")
+	printf '%s' "$out"
+}
+
+# The opener of the admin address: prints it, and opens the browser when the machine can. Over
+# SSH — or without an opener — it prints only: the browser is on another machine, or there is
+# none. The system chooses the opener: `open` on macOS, `xdg-open` elsewhere — on some Linux
+# systems `open` is another program (openvt) — and `xdg-open` only with a display, in the
+# background, detached, all descriptors on /dev/null, so the menu never waits. The address is
+# always printed; a non-localhost one is plain HTTP and the warning is repeated, over SSH too.
+# The admin key is never read, printed or put here.
+open_admin_url() { # $1 = the address
+	url="$1"
+	over_ssh=false
+	if [ -n "${SSH_CONNECTION:-}" ] || [ -n "${SSH_TTY:-}" ]; then over_ssh=true; fi
+	# The warning of a non-localhost address, in full, wherever it is printed.
+	warning="plain HTTP: the admin key crosses the network unencrypted."
+	# The address is always printed.
+	printf '%s\n' "$url"
+	# Over SSH the browser is on the operator's machine, not this one: open nothing. localhost
+	# would open only on the machine that runs the service.
+	if [ "$over_ssh" = true ]; then
+		case "$url" in
+		http://localhost:*)
+			printf 'It opens only on that machine, the one running the service.\n'
+			;;
+		*)
+			# Nothing opens here, and the address would cross the network: the warning too.
+			printf '%s\n' "$warning"
+			;;
+		esac
+		return 0
+	fi
+	# Not over SSH: the opener, chosen by the system.
+	if [ "$(machine_system)" = Darwin ]; then
+		# macOS: `open` returns at once; say so when it fails at once.
+		if command -v open >/dev/null 2>&1; then
+			open "$url" 2>/dev/null || printf 'Could not open the browser.\n'
+		fi
+	elif
+		command -v xdg-open >/dev/null 2>&1 &&
+			{ [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }
+	then
+		# Linux: in the background, detached, every descriptor on /dev/null, so the menu never
+		# waits for the browser. `setsid` when it exists puts the opener in a session of its
+		# own, so a Ctrl+C at the pause — the terminal's signal — does not reach it.
+		if command -v setsid >/dev/null 2>&1; then
+			setsid xdg-open "$url" </dev/null >/dev/null 2>&1 &
+		else
+			xdg-open "$url" </dev/null >/dev/null 2>&1 &
+		fi
+	fi
+	# A non-localhost address is plain HTTP: repeat the warning.
+	case "$url" in
+	http://localhost:*) ;;
+	*) printf '%s\n' "$warning" ;;
+	esac
+}
+
 # --- The handoff file: the program writes the new keys there, inside the container ------------
 handoff="/dev/shm/fullrag-${RANDOM}-${RANDOM}"
 # An exec that needs no input reads from /dev/null, or it swallows what the user typed ahead.
@@ -272,6 +539,17 @@ if [ "${FULLRAG_SESSION:-}" = 1 ] && [ "$#" -eq 0 ] && update_check_enabled; the
 		fi
 	fi
 fi
+# The admin addresses: only the menu round of a session reads the container's real binding and
+# passes the addresses to the program, which lists them for the operator. The round keeps the list
+# to open the address the program answers for (MENU_ADMIN_BASE + the index). Computed here and only
+# here — a menu round — so a one-shot command never pays for the docker port.
+admin_urls=""
+if [ "${FULLRAG_SESSION:-}" = 1 ] && [ "$#" -eq 0 ]; then
+	admin_urls="$(compute_admin_urls "$container")"
+	if [ -n "$admin_urls" ]; then
+		exec_args+=(-e "FULLRAG_ADMIN_URLS=$admin_urls")
+	fi
+fi
 exec_args+=(rag-api node dist/cli/main.js "$@")
 status=0
 if [ -t 0 ]; then
@@ -279,6 +557,32 @@ if [ -t 0 ]; then
 else
 	# Without a terminal the program reads no questions: it must not swallow the input.
 	docker compose "${exec_args[@]}" </dev/null || status=$?
+fi
+
+# The admin address was chosen in the menu: the program answered MENU_ADMIN_BASE + the index of
+# the address. Only when the round computed addresses and the index is in the list — the program
+# numbered it the same way, since it received only the addresses it accepts — does the round open
+# the address it passed, the one the menu showed, and leave 0, so the session pauses and the menu
+# comes back. Any other case — an admin code out of a session, or an index beyond the list —
+# falls through to what the script did before: the handoff is read and the code goes on.
+if [ -n "$admin_urls" ] && [ "$status" -ge "$MENU_ADMIN_BASE" ] && [ "$status" -le $((MENU_ADMIN_BASE + 7)) ]; then
+	index=$((status - MENU_ADMIN_BASE))
+	url=""
+	n=0
+	for candidate in $admin_urls; do
+		if [ "$n" -eq "$index" ]; then
+			url="$candidate"
+			break
+		fi
+		n=$((n + 1))
+	done
+	if [ -n "$url" ]; then
+		# The admin item created no key: from here an interrupt knows the whole delivery —
+		# nothing — and does not say a key may exist.
+		handoff_read=true
+		open_admin_url "$url"
+		exit 0
+	fi
 fi
 
 # --- Read the handoff the program wrote, then remove it --------------------------------------

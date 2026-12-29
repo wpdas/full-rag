@@ -83,11 +83,26 @@ export function parseApiKeys(raw: string): ApiKey[] {
 	});
 }
 
+/** The rule a boolean setting follows: only "true" is on. The schema below and the `fullrag`
+ * menu share it, so a setting is never read two different ways. */
+const isOn = (value: string): boolean => value === "true";
+
 const flag = (fallback: boolean) =>
 	z
 		.enum(["true", "false"])
 		.default(fallback ? "true" : "false")
-		.transform((value) => value === "true");
+		.transform(isOn);
+
+/**
+ * Reads a boolean setting from its raw value — the shared rule above: only "true" is on, and an
+ * absent or empty value is `fallback`. The `fullrag` menu reads ENABLE_ADMIN with it, without
+ * loading the whole configuration, so the menu and the boot never differ on whether the panel is
+ * on. An invalid value is not "on": the schema refuses it at the boot, and here it reads as off.
+ */
+export function readFlag(raw: string | undefined, fallback: boolean): boolean {
+	if (raw === undefined || raw === "") return fallback;
+	return isOn(raw);
+}
 
 const envSchema = z
 	.object({

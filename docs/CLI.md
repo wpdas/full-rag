@@ -84,6 +84,25 @@ cleared before the title, and what was on the screen before the session goes to 
 never erased. `fullrag <command>`, and `fullrag` without a terminal, do not change: one action, the
 same output and the same exit codes.
 
+### Opening the admin panel
+
+In a session the menu offers **Open the admin panel**. It lists the addresses where this machine can
+open the panel, prints the one you choose and opens it in the browser. Then the menu comes back.
+
+- The addresses are the ones the running service really publishes, even if `.env` changed since it
+  started: `localhost` by default, `localhost` and the private IPv4 addresses of the machine with
+  `API_BIND=0.0.0.0`, or only the address set in `API_BIND`. An IPv6 binding on every
+  interface gives `localhost`; other IPv6 addresses are not listed. With no address to open, the menu
+  says so.
+- An address other than `localhost` is plain HTTP: the admin key crosses the network unencrypted. The
+  list and the message after it say so.
+- Over SSH, or without a browser to open, the address is only printed. `localhost` opens only on the
+  machine that runs the service.
+- With the panel off, it says how to turn it on: `ENABLE_ADMIN=true` and `ADMIN_KEY` in `.env`, then
+  `make up`.
+
+The admin key is never read by the launcher, printed or put in the address.
+
 ### `keys create`
 
 ```bash

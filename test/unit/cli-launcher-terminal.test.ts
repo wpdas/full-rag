@@ -78,6 +78,10 @@ beforeEach(() => {
 		if (existsSync(path)) symlinkSync(path, join(bin, tool));
 	}
 	writeTool("docker", FAKE_DOCKER);
+	// The launcher chooses the opener by `uname -s`: the tests say which system it is. The
+	// default is Darwin, the macOS way — the admin test opens with a fake `open`.
+	writeFileSync(join(state, "uname-s"), "Darwin\n");
+	writeTool("uname", `#!/usr/bin/env bash\ncat "$S/uname-s"\n`);
 	gitBefore = gitUpdateEntries();
 });
 
@@ -1315,5 +1319,57 @@ describe.skipIf(!hasPython)("the menu session updates from the menu", () => {
 		expect(at("program")).toBeLessThan(at("end"));
 		// The item appeared at the next round only — the first round had no cache to read.
 		expect(result.output.split("Update (v0.5.0 available)").length - 1).toBe(1);
+	}, 30_000);
+});
+
+describe.skipIf(!hasPython)("the admin panel, through the whole path", () => {
+	// The session's fake docker, extended for the admin panel: `docker port` answers with the
+	// binding the test configured, and the program is given ENABLE_ADMIN=true — the setting the
+	// container gets from .env — so the panel is on. No real browser is opened: `open` is a fake.
+	const ADMIN_DOCKER = FAKE_DOCKER.replace(
+		`[ "$1" = inspect ] && { printf true; exit 0; }`,
+		`if [ "$1" = inspect ]; then printf true; exit 0; fi
+if [ "$1" = port ]; then
+	# The real docker answers the published bindings, or says there are none on stderr with
+	# exit 1; this fake reads the binding the test configured.
+	if [ ! -f "$S/binding" ]; then
+		echo "no public port '3333/tcp' published for container" >&2
+		exit 1
+	fi
+	cat "$S/binding"
+	exit 0
+fi`,
+	).replace(
+		`inner=(PATH=/usr/bin:/bin "KEYS_FILE=$S/keys.json")`,
+		`inner=(PATH=/usr/bin:/bin "KEYS_FILE=$S/keys.json" "ENABLE_ADMIN=true")`,
+	);
+
+	it("opens the address the menu showed, then the menu comes back", async () => {
+		writeTool("docker", ADMIN_DOCKER);
+		// The container publishes on localhost: the round offers http://localhost:3333/admin.
+		writeFileSync(join(state, "binding"), "127.0.0.1:3333\n");
+		// The opener records the address it was asked to open; nothing real is opened.
+		writeTool("open", `#!/bin/bash\nprintf '%s\\n' "$*" >"$S/open-args"\n`);
+		const result = await runPty({
+			argv: ["/bin/bash", launcher],
+			env: env(),
+			steps: [
+				// The menu of a session round has the admin item; "6" is its number.
+				{ expect: "Open the admin panel", send: "6\r" },
+				// The address the round offered; Enter chooses it.
+				{ expect: "http://localhost:3333/admin", send: "\r" },
+				// The round opened it and printed it; the session pauses.
+				{ expect: "Press Enter to go back to the menu: ", send: "\r" },
+				// The menu came back; q leaves.
+				{ expect: "Quit", send: "q" },
+			],
+		});
+		expect(result.code).toBe(0);
+		// The opener was asked for the address that was shown.
+		expect(read("open-args")).toContain("http://localhost:3333/admin");
+		// localhost is not plain HTTP over the network: no warning.
+		expect(result.output).not.toContain("plain HTTP");
+		// The menu was drawn in both rounds.
+		expect(result.output.split("API keys and tenants").length - 1).toBe(2);
 	}, 30_000);
 });

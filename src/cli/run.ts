@@ -1,5 +1,5 @@
 import { type FileHandle, open } from "node:fs/promises";
-import { type ApiKey, apiKeyEntryName, type KeyAccess, parseApiKeys } from "../config.js";
+import { type ApiKey, apiKeyEntryName, type KeyAccess, parseApiKeys, readFlag } from "../config.js";
 import { authorizeOperator } from "../middlewares/auth.js";
 import { hashKey, type KeyStore, KeyStoreError, type UndoOutcome } from "../services/key-store.js";
 import type { AuthorizedTenant } from "../utils/tenant.js";
@@ -8,7 +8,7 @@ import { VERSION } from "../version.js";
 import { parseArgs, UsageError } from "./args.js";
 import { colorMode, dim, gradientAt, LOGO_COLORS, style } from "./color.js";
 import type { CliIo, KeyReader } from "./io.js";
-import { Interrupted, pick } from "./menu.js";
+import { Interrupted, type MenuChoice, pick } from "./menu.js";
 import { titleLines } from "./title.js";
 
 /** What the command asks for in `keys create`: one key, or a pair of them. */
@@ -825,13 +825,17 @@ async function tenantsList(args: readonly string[], deps: CliDeps): Promise<numb
  * which runs the menu as a child round marked `FULLRAG_SESSION=1` and passes `FULLRAG_MENU=1`
  * to the program) reads them to decide what comes next: quit ends the session, the way back
  * shows the menu again at once, and the Update item runs the update from the session. The
- * launcher names the same three constants in its own comment.
+ * launcher names the same constants in its own comment.
  * Without `FULLRAG_MENU=1` — `pnpm cli`, the tests — the menu answers 0, as before: the codes
  * belong to the session, not to the program.
  */
 const MENU_QUIT = 10;
 const MENU_BACK = 11;
 const MENU_UPDATE = 12;
+// Choosing an admin address answers MENU_ADMIN_BASE + its index — 0 to 7, the most addresses the
+// round offers — and the round opens that address. Named in scripts/fullrag too, as the codes
+// above are.
+const MENU_ADMIN_BASE = 20;
 
 /** A release tag, the same pattern as the scripts: v0.0.0. The launcher validates FULLRAG_UPDATE
  * before it passes it; the program validates it again before printing it. */
@@ -851,6 +855,82 @@ const MENU_ITEMS = [
 	{ label: "Help", description: "show the help of the command" },
 	{ label: "Quit", description: "leave the menu" },
 ] as const;
+
+/** An address the round may offer: `http://localhost:<port>/admin` or `http://<ipv4>:<port>/admin`.
+ * Another host, no port, a port out of range or a path after `/admin` is not one. */
+const ADMIN_URL_PATTERN =
+	/^http:\/\/(localhost|([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})):([0-9]{1,5})\/admin$/;
+
+/** The addresses of FULLRAG_ADMIN_URLS (space separated) that are a valid admin address, in the
+ * order they came; the others are dropped. The launcher only offers valid ones, so this drops
+ * nothing in practice — it is the guard against a malformed value ever reaching the menu. */
+function parseAdminUrls(raw: string | undefined): string[] {
+	if (raw === undefined || raw.trim() === "") return [];
+	const urls: string[] = [];
+	for (const candidate of raw.split(/\s+/)) {
+		if (candidate === "") continue;
+		const match = ADMIN_URL_PATTERN.exec(candidate);
+		if (match === null) continue;
+		if (match[1] !== "localhost") {
+			// An IPv4: each of the four numbers at most 255.
+			if (match.slice(2, 6).some((octet) => Number(octet) > 255)) continue;
+		}
+		const port = Number(match[6]);
+		if (port < 1 || port > 65535) continue;
+		urls.push(candidate);
+	}
+	return urls;
+}
+
+/** Whether the address is the localhost one: `http://localhost:<port>/admin`. */
+function isLocalhostUrl(url: string): boolean {
+	return url.startsWith("http://localhost:");
+}
+
+/** The menu items without the Update one: the admin one before Help when it is a session round
+ * (`FULLRAG_MENU=1`) — the launcher's round offers the addresses, and only then. The program
+ * never opens a browser itself; it answers the index and the round opens it. */
+function menuBase(deps: CliDeps): readonly MenuChoice[] {
+	if (deps.env.FULLRAG_MENU !== "1") return MENU_ITEMS;
+	const admin: MenuChoice = {
+		label: "Open the admin panel",
+		description: "open the panel in a browser",
+	};
+	const help = MENU_ITEMS.findIndex((item) => item.label === "Help");
+	return [...MENU_ITEMS.slice(0, help), admin, ...MENU_ITEMS.slice(help)];
+}
+
+/** The "Open the admin panel" item, in a session round: the addresses the round offered, as a
+ * menu. Choosing one answers MENU_ADMIN_BASE + its index and the round opens it; Esc or q goes
+ * back. The panel off and the no-address cases say so and answer 0, so the session pauses. */
+async function openAdminPanel(deps: CliDeps): Promise<number> {
+	const { io } = deps;
+	// The panel off: the same reading of ENABLE_ADMIN the boot uses (readFlag, from config.ts).
+	if (!readFlag(deps.env.ENABLE_ADMIN, false)) {
+		say(
+			io,
+			"The admin panel is off. Set ENABLE_ADMIN=true and ADMIN_KEY in .env and run `make up`.\n",
+		);
+		return 0;
+	}
+	const urls = parseAdminUrls(deps.env.FULLRAG_ADMIN_URLS);
+	if (urls.length === 0) {
+		say(io, "The service publishes no address this machine can open.\n");
+		return 0;
+	}
+	// A non-localhost address is plain HTTP: the admin key crosses the network unencrypted.
+	// Described, so the operator knows before choosing. localhost carries no warning. The
+	// description stays short enough to be read whole at 80 columns, next to the address: the
+	// menu cuts each line to the columns. The launcher prints the warning in full.
+	const choices: MenuChoice[] = urls.map((url) => ({
+		label: url,
+		description: isLocalhostUrl(url) ? undefined : "plain HTTP: the admin key is not encrypted",
+	}));
+	const chosen = await pick(io, deps.keys, choices, colorMode(deps.env, io.tty));
+	// Esc or q in the list: back to the menu without doing anything (MENU_BACK).
+	if (chosen === null) return menuExit(deps, MENU_BACK);
+	return menuExit(deps, MENU_ADMIN_BASE + chosen);
+}
 
 /** `fullrag` alone in a terminal: the title, the version and the menu. */
 async function runMenu(deps: CliDeps): Promise<number> {
@@ -879,15 +959,17 @@ async function runMenu(deps: CliDeps): Promise<number> {
 		deps.env.FULLRAG_UPDATE !== undefined && RELEASE_TAG_PATTERN.test(deps.env.FULLRAG_UPDATE)
 			? deps.env.FULLRAG_UPDATE
 			: undefined;
+	// The base items: the admin one before Help when it is a session round (menuBase).
+	const base = menuBase(deps);
 	const items =
 		update === undefined
-			? MENU_ITEMS
+			? base
 			: [
 					{
 						label: `Update (${update} available)`,
 						description: "see what changed and install it",
 					},
-					...MENU_ITEMS,
+					...base,
 				];
 	const chosen = await pick(io, keys, items, mode, update === undefined ? 0 : 1);
 	// q or Esc in the menu leaves it: that is the Quit (MENU_QUIT, named in scripts/fullrag).
@@ -895,7 +977,7 @@ async function runMenu(deps: CliDeps): Promise<number> {
 	// The Update item is first when there is one; choosing it runs the update in the session
 	// (MENU_UPDATE, named in scripts/fullrag too).
 	if (update !== undefined && chosen === 0) return menuExit(deps, MENU_UPDATE);
-	const action = MENU_ITEMS[chosen - (update === undefined ? 0 : 1)]?.label ?? "Quit";
+	const action = base[chosen - (update === undefined ? 0 : 1)]?.label ?? "Quit";
 	switch (action) {
 		case "Create keys":
 			return keysCreate([], deps);
@@ -907,11 +989,17 @@ async function runMenu(deps: CliDeps): Promise<number> {
 			return pickStoredKey(deps, "revoke");
 		case "List tenants":
 			return tenantsList([], deps);
+		case "Open the admin panel":
+			return openAdminPanel(deps);
 		case "Help":
 			io.out(helpText([]));
 			return 0;
 		case "Quit":
 			return menuExit(deps, MENU_QUIT);
+		default:
+			// Every item of the menu has a case above; this keeps the function whole for the
+			// typechecker. Unreachable: `action` is always the label of an item just drawn.
+			return 0;
 	}
 }
 
